@@ -227,10 +227,9 @@ export function ChatComposer({
             theme={theme}
           />
           <ComposerChip
-            accessibilityLabel="深度研究"
             active={deepResearchEnabled}
             icon="compass-outline"
-            label="研究"
+            label="深度研究"
             onPress={() => {
               void lightTap();
               onToggleDeepResearch?.();
@@ -379,7 +378,7 @@ type ComposerActionProps = {
 
 /**
  * Composer 主操作的统一触控盒：视觉尺寸仍由 children 决定（34px 圆形 / 20px 图标），
- * 但布局盒固定 44×44，且与相邻操作保持 8px token 间隔，不使用相互重叠的 hitSlop。
+ * 但布局盒固定 44×44，不使用相互重叠的 hitSlop。
  */
 export function ComposerAction({
   label,
@@ -411,7 +410,6 @@ export function ComposerAction({
 
 function ComposerChip({
   label,
-  accessibilityLabel,
   icon,
   active,
   muted = false,
@@ -419,7 +417,6 @@ function ComposerChip({
   theme,
 }: {
   label: string;
-  accessibilityLabel?: string;
   icon: keyof typeof MaterialCommunityIcons.glyphMap;
   active: boolean;
   muted?: boolean;
@@ -428,7 +425,7 @@ function ComposerChip({
 }) {
   return (
     <Pressable
-      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityLabel={label}
       accessibilityRole="button"
       accessibilityState={{ selected: active, disabled: muted }}
       onPress={onPress}
@@ -548,7 +545,8 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     columnGap: 4,
     flexDirection: "row",
-    paddingHorizontal: 9,
+    flexShrink: 0,
+    paddingHorizontal: 7,
     paddingVertical: 5,
   },
   chipText: {

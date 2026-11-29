@@ -28,7 +28,7 @@ vi.mock("@expo/vector-icons", () => ({ MaterialCommunityIcons: () => null }));
 vi.mock("../../native/haptics", () => ({ lightTap: vi.fn() }));
 vi.mock("../ui/UiPrimitives", () => ({ ActionMenuModal: () => null }));
 
-import { Keyboard } from "react-native";
+import { Keyboard, TextInput } from "react-native";
 import { createTheme } from "../../theme/tokens";
 import { ChatComposer, ComposerAction } from "./ChatComposer";
 
@@ -187,15 +187,17 @@ describe("ChatComposer 能力栏、占位提示与暗黑对比度", () => {
       if (el.type === ComposerAction) {
         composerActions.push(el);
       }
-      const flat = flattenStyle(el.props?.style);
-      if (flat.some((item) => item.borderRadius === 16 && item.flexDirection === "row")) {
-        inputBoxStyle = flat;
+      if (Array.isArray(el.props.children) && el.props.children.some(
+        (child: ReactElement | undefined) => child?.type === TextInput,
+      )) {
+        inputBoxStyle = flattenStyle(el.props.style);
       }
     });
 
     expect(placeholders).toContain("给 AIChat 发消息…");
-    expect(labels).toContain("研究");
-    expect(chipNodes.find((c) => c.label === "研究")?.accessibilityLabel).toBe("深度研究");
+    expect(labels).toContain("深度研究");
+    const research = chipNodes.find((chip) => chip.label === "深度研究");
+    expect(research).toBeDefined();
 
     expect(inputBoxStyle).toContainEqual(expect.objectContaining({ alignItems: "center" }));
     expect(textInputs).toHaveLength(1);

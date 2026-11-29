@@ -1,201 +1,107 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Keyboard,
   KeyboardAvoidingView,
   Platform,
   View,
-  type StyleProp,
+  type KeyboardAvoidingViewProps,
+  type KeyboardMetrics,
   type ViewProps,
-  type ViewStyle,
 } from "react-native";
 
-/** Android 键盘避让容器自身的布局坐标（相对屏幕窗口顶部） */
-export type AndroidKeyboardFrame = {
-  y: number;
-  height: number;
-};
-
-/** Android 软键盘当前在屏幕坐标系下的位置与高度 */
-export type AndroidKeyboardMetrics = {
-  screenY: number;
-  height: number;
-};
-
-/**
- * 计算 Android 端需要补充的底部内边距。
- *
- * React Native 0.85 的 KeyboardAvoidingView 在 Android 上把 keyboardDidHide 误绑到
- * _onKeyboardChange，导致首次收起键盘后仍残留 +keyboardVerticalOffset 的底部空白；
- * 这里在键盘隐藏或无高度时严格归零，并在 adjustResize 已压缩容器高度时避免双重垫高。
- */
-export function computeAndroidKeyboardPadding({
-  enabled,
-  frame,
-  keyboard,
-  keyboardVerticalOffset,
-}: {
-  enabled: boolean;
-  frame: AndroidKeyboardFrame | null;
-  keyboard: AndroidKeyboardMetrics | null;
-  keyboardVerticalOffset: number;
-}): number {
-  if (!enabled || !frame || !keyboard || keyboard.height <= 0) {
-    return 0;
-  }
-  return Math.max(
-    0,
-    Math.round(frame.y + frame.height - (keyboard.screenY - keyboardVerticalOffset)),
-  );
+/** The view bottom and keyboard top are measured in the same window coordinates. */
+export function computeAndroidKeyboardPadding(
+  windowBottom: number,
+  keyboardTop: number,
+): number {
+  return Math.max(0, Math.round(windowBottom - keyboardTop));
 }
 
-/**
- * 监听当前软键盘可见状态，兼容未实现完整 Keyboard API 的精简测试环境。
- */
-export function useKeyboardVisibility(): boolean {
-  const isIos = Platform.OS === "ios";
-  const [visible, setVisible] = useState<boolean>(() =>
-    typeof Keyboard?.isVisible === "function" ? Keyboard.isVisible() : false,
-  );
+function useKeyboardMetrics(): KeyboardMetrics | null {
+  const ios = Platform.OS === "ios";
+  const [keyboard, setKeyboard] = useState<KeyboardMetrics | null>(() => Keyboard.metrics() ?? null);
 
   useEffect(() => {
-    if (typeof Keyboard?.addListener !== "function") {
-      return;
-    }
-
-    if (isIos) {
-      const subs = [
-        Keyboard.addListener("keyboardWillShow", () => setVisible(true)),
-        Keyboard.addListener("keyboardWillHide", () => setVisible(false)),
-        Keyboard.addListener("keyboardDidHide", () => setVisible(false)),
-      ];
-      return () => {
-        for (const sub of subs) {
-          sub.remove();
-        }
-      };
-    }
-
-    const subs = [
-      Keyboard.addListener("keyboardDidShow", (event) => {
-        setVisible((event?.endCoordinates?.height ?? 1) > 0);
+    const hide = () => setKeyboard(null);
+    const subscriptions = [
+      Keyboard.addListener(ios ? "keyboardWillShow" : "keyboardDidShow", (event) => {
+        const coords = event.endCoordinates;
+        setKeyboard(coords.height > 0 ? coords : null);
       }),
-      Keyboard.addListener("keyboardDidHide", () => setVisible(false)),
+      Keyboard.addListener("keyboardDidHide", hide),
     ];
-    return () => {
-      for (const sub of subs) {
-        sub.remove();
-      }
-    };
-  }, [isIos]);
+    if (ios) subscriptions.push(Keyboard.addListener("keyboardWillHide", hide));
 
-  return visible;
+    return () => subscriptions.forEach((subscription) => subscription.remove());
+  }, [ios]);
+
+  return keyboard && keyboard.height > 0 ? keyboard : null;
 }
 
-export type KeyboardAvoidingContainerProps = Omit<
-  ViewProps,
-  "style" | "children" | "onLayout"
-> & {
-  /** iOS 透传给原生 KeyboardAvoidingView 的避让模式 */
-  behavior?: "padding" | "height" | "position";
-  /** 是否启用键盘避让 */
-  enabled?: boolean;
-  /** 容器顶部与屏幕顶部的额外偏移量 */
-  keyboardVerticalOffset?: number;
-  style?: StyleProp<ViewStyle>;
-  children?: ReactNode;
-  onLayout?: ViewProps["onLayout"];
-};
+export function useKeyboardVisibility(): boolean {
+  return useKeyboardMetrics() !== null;
+}
 
-/**
- * 跨平台键盘避让容器：iOS 沿用原生 KeyboardAvoidingView，
- * Android 直接基于容器布局与键盘事件计算 paddingBottom，避免收起后残留偏移空白。
- */
+type KeyboardAvoidingContainerProps = ViewProps &
+  Pick<KeyboardAvoidingViewProps, "behavior" | "enabled" | "keyboardVerticalOffset">;
+
 export function KeyboardAvoidingContainer({
   behavior = "padding",
   enabled = true,
   keyboardVerticalOffset = 0,
-  style,
-  children,
-  onLayout,
-  ...rest
+  ...props
 }: KeyboardAvoidingContainerProps) {
-  const isIos = Platform.OS === "ios";
-  const [frame, setFrame] = useState<AndroidKeyboardFrame | null>(null);
-  const [keyboard, setKeyboard] = useState<AndroidKeyboardMetrics | null>(null);
-
-  useEffect(() => {
-    if (isIos) {
-      return;
-    }
-
-    if (
-      typeof Keyboard?.isVisible === "function" &&
-      Keyboard.isVisible() &&
-      typeof Keyboard?.metrics === "function"
-    ) {
-      const metrics = Keyboard.metrics();
-      if (metrics && metrics.height > 0) {
-        setKeyboard({ screenY: metrics.screenY, height: metrics.height });
-      }
-    }
-
-    if (typeof Keyboard?.addListener !== "function") {
-      return;
-    }
-
-    const showSub = Keyboard.addListener("keyboardDidShow", (event) => {
-      const coords = event?.endCoordinates;
-      if (coords && coords.height > 0) {
-        setKeyboard({ screenY: coords.screenY, height: coords.height });
-      } else {
-        setKeyboard(null);
-      }
-    });
-
-    const hideSub = Keyboard.addListener("keyboardDidHide", () => {
-      setKeyboard(null);
-    });
-
-    return () => {
-      showSub.remove();
-      hideSub.remove();
-    };
-  }, [isIos]);
-
-  const handleLayout = useCallback<NonNullable<ViewProps["onLayout"]>>(
-    (event) => {
-      const { y, height } = event.nativeEvent.layout;
-      setFrame((prev) => (prev && prev.y === y && prev.height === height ? prev : { y, height }));
-      onLayout?.(event);
-    },
-    [onLayout],
-  );
-
-  if (isIos) {
+  if (Platform.OS === "ios") {
     return (
       <KeyboardAvoidingView
         behavior={behavior}
         enabled={enabled}
         keyboardVerticalOffset={keyboardVerticalOffset}
-        onLayout={onLayout}
-        style={style}
-        {...rest}
-      >
-        {children}
-      </KeyboardAvoidingView>
+        {...props}
+      />
     );
   }
 
-  const paddingBottom = computeAndroidKeyboardPadding({
-    enabled,
-    frame,
-    keyboard,
-    keyboardVerticalOffset,
-  });
+  return <AndroidKeyboardAvoidingView enabled={enabled} {...props} />;
+}
+
+function AndroidKeyboardAvoidingView({
+  enabled,
+  onLayout,
+  style,
+  ...props
+}: ViewProps & { enabled: boolean }) {
+  const keyboard = useKeyboardMetrics();
+  const keyboardTop = enabled ? keyboard?.screenY : undefined;
+  const view = useRef<View>(null);
+  const [windowBottom, setWindowBottom] = useState<number>();
+  const measure = useCallback(() => {
+    if (keyboardTop !== undefined) {
+      view.current?.measureInWindow((_x, y, _width, height) => setWindowBottom(y + height));
+    } else {
+      setWindowBottom(undefined);
+    }
+  }, [keyboardTop]);
+
+  useLayoutEffect(measure, [measure]);
+
+  // Android RN 0.85 routes keyboardDidHide through its show/change handler.
+  // Drop only the keyboard inset on hide; keep the caller’s original padding.
+  const paddingBottom =
+    windowBottom !== undefined && keyboardTop !== undefined
+      ? computeAndroidKeyboardPadding(windowBottom, keyboardTop)
+      : 0;
 
   return (
-    <View onLayout={handleLayout} style={[style, { paddingBottom }]} {...rest}>
-      {children}
-    </View>
+    <View
+      {...props}
+      collapsable={false}
+      ref={view}
+      onLayout={(event) => {
+        measure();
+        onLayout?.(event);
+      }}
+      style={paddingBottom > 0 ? [style, { paddingBottom }] : style}
+    />
   );
 }

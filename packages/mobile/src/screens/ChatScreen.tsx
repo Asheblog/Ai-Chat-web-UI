@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
+  Platform,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -1850,7 +1851,7 @@ export function ChatScreen({
         </View>
 
         <ChatComposer
-          bottomInset={isKeyboardVisible ? 0 : insets.bottom}
+          bottomInset={Platform.OS === "android" && isKeyboardVisible ? 0 : insets.bottom}
           canSend={canSend}
           canUsePythonTool={canUsePythonTool}
           canUseWebSearch={canUseWebSearch}

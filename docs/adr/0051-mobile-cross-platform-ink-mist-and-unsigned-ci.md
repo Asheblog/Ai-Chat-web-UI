@@ -18,4 +18,8 @@ status: accepted
    - **iOS 侧载**：在 `macos-15` 上以 `CODE_SIGNING_ALLOWED=NO` 编译 `arm64` Release 包并封装 `Payload/*.app`。未签名 IPA 需由侧载工具签名，或由兼容的 TrollStore 设备直接导入。
    - **发布门槛**：`mobile-ci.yml` 构建 PR / `main` 的试装产物；`mobile-release.yml` 只发布版本匹配、提交已进入 `origin/main` 的 `mobile-vX.Y.Z` Tag，不覆盖历史资产。
 
+## 原生软键盘避让
+
+Expo 的 Android 窗口使用 `resize`，弹层有各自的原生窗口。聊天、设置、登录、服务端设置、底部弹层和会话重命名统一使用 `KeyboardAvoidingContainer`。Android 按当前窗口中容器底边和键盘顶边的重叠量补齐，窗口已经缩到键盘顶部时不重复补齐；`keyboardDidHide` 清除避让，保留页面自身的留白。这样绕开 React Native 0.85 把 Android 收起事件交给键盘变化处理函数导致的残留空白。iOS 继续使用原生 `KeyboardAvoidingView`。
+
 本决定替代 [ADR 0049](0049-desktop-reuses-hosted-web-and-separates-release.md) 中暂停 Android 自动构建和发布的一条：双端需要可复验的安装产物，试装不再依赖长期证书。原 Android 发布身份、历史产物及桌面发布流程均沿用各自的约定。
