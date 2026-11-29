@@ -77,6 +77,7 @@ type ChatScreenProps = {
   isAdmin?: boolean;
   clearSignal?: number;
   theme: AppTheme;
+  brandName?: string | null;
   showDrawerTrigger: boolean;
   onOpenDrawer: () => void;
   onNewChat: () => void;
@@ -132,6 +133,7 @@ export function ChatScreen({
   isAdmin = false,
   clearSignal = 0,
   theme,
+  brandName = null,
   showDrawerTrigger,
   onOpenDrawer,
   onNewChat,
@@ -1797,6 +1799,7 @@ export function ChatScreen({
               renderItem={({ item }) => (
                 <MessageBubble
                   authToken={apiClient.getAuthToken()}
+                  brandName={brandName}
                   canStopTools={isStreaming && streamingAssistantId === item.id}
                   defaultCotExpanded={preferences.defaultCotExpanded}
                   endpoint={apiClient.getEndpoint()}
@@ -1848,6 +1851,7 @@ export function ChatScreen({
 
         <ChatComposer
           bottomInset={Platform.OS === "android" && isKeyboardVisible ? 0 : insets.bottom}
+          brandName={brandName}
           canSend={canSend}
           canUsePythonTool={canUsePythonTool}
           canUseWebSearch={canUseWebSearch}

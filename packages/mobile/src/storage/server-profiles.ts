@@ -1,5 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { BRAND_THEME_STORAGE_KEYS, type BrandThemeColors } from "@aichat/shared";
 
+import { normalizeBrandName } from "../branding";
 import type { BrandingInfo, ServerProfile } from "../types/mobile";
 import { loadServerEndpoint } from "../server-endpoint-storage";
 import { buildServerProfileId, normalizeServerEndpointKey } from "./server-identity";
@@ -17,10 +19,16 @@ export type KeyValueStorage = {
 
 const defaultStorage: KeyValueStorage = AsyncStorage;
 
+function normalizeBrandColor(value?: string | null): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export function deriveServerName(endpoint: string, brandText?: string | null): string {
-  const trimmedBrand = typeof brandText === "string" ? brandText.trim() : "";
-  if (trimmedBrand) {
-    return trimmedBrand;
+  const normalizedBrand = normalizeBrandName(brandText);
+  if (normalizedBrand) {
+    return normalizedBrand;
   }
   try {
     const parsed = new URL(endpoint);
@@ -129,24 +137,14 @@ export function upsertServerProfile(
     (p) => normalizeServerEndpointKey(p.endpoint) === endpointKey,
   );
 
+  const { brandText, brandTheme } = readProfileBranding(existing, input.branding);
   const profile: ServerProfile = {
     id: existing?.id ?? pickProfileId(profiles, endpoint),
-    name:
-      (typeof input.name === "string" && input.name.trim()) ||
-      deriveServerName(endpoint, input.branding?.brand_text ?? existing?.brandText),
+    name: input.name?.trim() || deriveServerName(endpoint, brandText),
     endpoint,
     lastConnectedAt: new Date().toISOString(),
-    brandText: input.branding?.brand_text ?? existing?.brandText ?? null,
-    brandTheme: input.branding
-      ? {
-          brand_primary: input.branding.brand_primary,
-          brand_primary_foreground: input.branding.brand_primary_foreground,
-          brand_background: input.branding.brand_background,
-          brand_surface: input.branding.brand_surface,
-          brand_foreground: input.branding.brand_foreground,
-          brand_muted_foreground: input.branding.brand_muted_foreground,
-        }
-      : existing?.brandTheme ?? null,
+    brandText,
+    brandTheme,
   };
 
   const rest = profiles.filter((p) => p.id !== profile.id);
@@ -154,6 +152,48 @@ export function upsertServerProfile(
     profiles: [profile, ...rest],
     profile,
   };
+}
+
+function readProfileBranding(profile: ServerProfile | undefined, branding?: BrandingInfo | null) {
+  const brandText = normalizeBrandName(
+    branding && Object.prototype.hasOwnProperty.call(branding, "brand_text")
+      ? branding.brand_text
+      : profile?.brandText,
+  );
+  if (!branding) return { brandText, brandTheme: profile?.brandTheme ?? null };
+
+  const theme: BrandThemeColors = {};
+  for (const key of BRAND_THEME_STORAGE_KEYS) theme[key] = normalizeBrandColor(branding[key]);
+  const unchanged = BRAND_THEME_STORAGE_KEYS.every(
+    (key) => normalizeBrandColor(profile?.brandTheme?.[key]) === theme[key],
+  );
+  return { brandText, brandTheme: unchanged ? profile?.brandTheme ?? null : theme };
+}
+
+export function updateServerProfileBranding(
+  profiles: ServerProfile[],
+  profileId: string,
+  branding: BrandingInfo,
+  markConnected = false,
+): ServerProfile[] {
+  const profile = profiles.find((item) => item.id === profileId);
+  if (!profile) return profiles;
+
+  const { brandText, brandTheme } = readProfileBranding(profile, branding);
+  const nameChanged = brandText !== normalizeBrandName(profile.brandText);
+  const themeChanged = brandTheme !== (profile.brandTheme ?? null);
+  if (!nameChanged && !themeChanged && !markConnected) return profiles;
+
+  const updated = {
+    ...profile,
+    name: nameChanged ? deriveServerName(profile.endpoint, brandText) : profile.name,
+    brandText,
+    brandTheme,
+  };
+  if (markConnected) {
+    return [{ ...updated, lastConnectedAt: new Date().toISOString() }, ...profiles.filter((item) => item.id !== profileId)];
+  }
+  return profiles.map((item) => item.id === profileId ? updated : item);
 }
 
 export function removeServerProfile(

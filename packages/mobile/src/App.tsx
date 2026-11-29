@@ -1,6 +1,13 @@
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import {
+  ActivityIndicator,
+  AppState,
+  StyleSheet,
+  Text,
+  View,
+  type AppStateStatus,
+} from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
 import type { AuthSession } from "./auth-types";
@@ -33,6 +40,7 @@ import {
   saveMobilePreferences,
 } from "./storage/preferences-storage";
 import {
+  updateServerProfileBranding,
   loadServerProfilesState,
   removeServerProfile,
   saveServerProfilesState,
@@ -40,9 +48,11 @@ import {
 } from "./storage/server-profiles";
 import { ThemeProvider, useAppTheme } from "./theme/ThemeProvider";
 import { spacing } from "./theme/tokens";
-import type { BrandingInfo, MobilePreferences, ServerProfile } from "./types/mobile";
+import type { MobilePreferences, ServerProfile } from "./types/mobile";
 
 type SaveState = "idle" | "checking" | "saved";
+
+type ProfileSelection = Awaited<ReturnType<typeof loadServerProfilesState>>;
 
 export default function App() {
   return (
@@ -64,6 +74,8 @@ function MobileRoot() {
   const profilesRef = useRef<ServerProfile[]>([]);
   const [activeProfileId, setActiveProfileIdState] = useState<string | null>(null);
   const activeProfileIdRef = useRef<string | null>(null);
+  const profileWrites = useRef(Promise.resolve());
+  const latestBrandingRequest = useRef(0);
 
   const [isEditingEndpoint, setIsEditingEndpoint] = useState(true);
   const [isLoadingStored, setIsLoadingStored] = useState(true);
@@ -89,6 +101,11 @@ function MobileRoot() {
     [activeProfileId, profiles],
   );
   const activeEndpoint = activeProfile?.endpoint ?? null;
+  const activeBrandTheme = activeProfile?.brandTheme;
+
+  useEffect(() => {
+    applyBranding(activeBrandTheme);
+  }, [activeBrandTheme, applyBranding]);
 
   const setActiveProfileId = useCallback((profileId: string | null) => {
     activeProfileIdRef.current = profileId;
@@ -138,19 +155,45 @@ function MobileRoot() {
     });
   }, [activeEndpoint, activeProfileId, handleUnauthorized]);
 
-  const saveProfiles = useCallback(async (next: ServerProfile[], activeId: string | null) => {
-    // 先落盘再提交内存状态：写入失败时界面与存储保持一致，不会出现“看着已切换、重启又回去”。
-    await saveServerProfilesState(next, activeId);
-    profilesRef.current = next;
-    setProfiles(next);
-  }, []);
+  const saveProfiles = useCallback((update: (current: ProfileSelection) => ProfileSelection | null) => {
+    // 在队列内用最新档案计算变更，并在写盘成功后再提交内存。
+    const write = profileWrites.current.then(async () => {
+      const next = update({ profiles: profilesRef.current, activeProfileId: activeProfileIdRef.current });
+      if (!next) return null;
+      await saveServerProfilesState(next.profiles, next.activeProfileId);
+      profilesRef.current = next.profiles;
+      setProfiles(next.profiles);
+      if (next.activeProfileId !== activeProfileIdRef.current) {
+        applySession(null);
+        setRestoreError(null);
+        setActiveProfileId(next.activeProfileId);
+      }
+      return next;
+    });
+    profileWrites.current = write.then(() => undefined, () => undefined);
+    return write;
+  }, [applySession, setActiveProfileId]);
 
-  const refreshProfileBranding = useCallback(async (endpoint: string, branding: BrandingInfo) => {
-    const { profiles: next } = upsertServerProfile(profilesRef.current, { endpoint, branding });
-    await saveServerProfilesState(next, activeProfileIdRef.current).catch(() => undefined);
-    profilesRef.current = next;
-    setProfiles(next);
-  }, []);
+  const refreshProfileBranding = useCallback(async (
+    client: MobileApiClient,
+    profileId: string,
+    isCancelled: () => boolean,
+    markConnected = false,
+  ) => {
+    const request = ++latestBrandingRequest.current;
+    try {
+      const branding = await client.getBranding();
+      await saveProfiles((current) => {
+        if (isCancelled() || current.activeProfileId !== profileId || request !== latestBrandingRequest.current) {
+          return null;
+        }
+        const profiles = updateServerProfileBranding(current.profiles, profileId, branding, markConnected);
+        return profiles === current.profiles ? null : { ...current, profiles };
+      });
+    } catch {
+      // 保留该站点已缓存的品牌，不因刷新失败打断登录或会话。
+    }
+  }, [saveProfiles]);
 
   useEffect(() => {
     let mounted = true;
@@ -178,7 +221,6 @@ function MobileRoot() {
         if (active) {
           setEndpointInput(active.endpoint);
           setIsEditingEndpoint(false);
-          applyBranding(active.brandTheme ?? null);
         }
       } catch {
         if (mounted) {
@@ -194,7 +236,7 @@ function MobileRoot() {
     return () => {
       mounted = false;
     };
-  }, [applyBranding, setActiveProfileId, setSyncServerBrand, setThemeMode]);
+  }, [setActiveProfileId, setSyncServerBrand, setThemeMode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -218,17 +260,11 @@ function MobileRoot() {
 
     async function restoreSession() {
       try {
-        const [tokenResult, brandingResult] = await Promise.allSettled([
+        const [tokenResult] = await Promise.allSettled([
           loadAuthToken(profileId, endpoint),
-          client.getBranding(),
+          refreshProfileBranding(client, profileId, () => cancelled, true),
         ]);
-        if (cancelled) return;
-
-        if (brandingResult.status === "fulfilled") {
-          applyBranding(brandingResult.value);
-          await refreshProfileBranding(endpoint, brandingResult.value);
-          if (cancelled) return;
-        }
+        if (cancelled || activeProfileIdRef.current !== profileId) return;
 
         const token = tokenResult.status === "fulfilled" ? tokenResult.value : null;
         if (!token) return;
@@ -237,7 +273,7 @@ function MobileRoot() {
         // 只有该 profile 的客户端能读到它。
         tokenRef.current = { profileId, token };
         const user = await client.getCurrentUser();
-        if (cancelled) return;
+        if (cancelled || activeProfileIdRef.current !== profileId) return;
         applySession({ profileId, token, user });
       } catch (error) {
         if (cancelled) return;
@@ -263,12 +299,34 @@ function MobileRoot() {
     activeEndpoint,
     activeProfileId,
     apiClient,
-    applyBranding,
     applySession,
     isEditingEndpoint,
     refreshProfileBranding,
     restoreNonce,
   ]);
+
+  useEffect(() => {
+    if (isEditingEndpoint || !apiClient || !activeProfileId) {
+      return;
+    }
+
+    let cancelled = false;
+    let prevState: AppStateStatus = AppState.currentState;
+    const profileId = activeProfileId;
+
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      const wasBackground = prevState === "background" || prevState === "inactive";
+      prevState = nextState;
+      if (wasBackground && nextState === "active") {
+        void refreshProfileBranding(apiClient, profileId, () => cancelled);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      subscription.remove();
+    };
+  }, [activeProfileId, apiClient, isEditingEndpoint, refreshProfileBranding]);
 
   const handleUpdatePreferences = useCallback(
     (patch: Partial<MobilePreferences>) => {
@@ -317,19 +375,15 @@ function MobileRoot() {
     try {
       const tempClient = new MobileApiClient({ endpoint: health.endpoint });
       const branding = await tempClient.getBranding().catch(() => null);
-      const { profiles: nextProfiles, profile } = upsertServerProfile(profilesRef.current, {
-        endpoint: health.endpoint,
-        branding,
+      await saveProfiles((current) => {
+        const { profiles, profile } = upsertServerProfile(current.profiles, {
+          endpoint: health.endpoint,
+          branding,
+        });
+        return { profiles, activeProfileId: profile.id };
       });
-      await saveProfiles(nextProfiles, profile.id);
 
-      if (profile.id !== activeProfileIdRef.current) {
-        applySession(null);
-        setRestoreError(null);
-      }
-      applyBranding(branding ?? profile.brandTheme ?? null);
-      setActiveProfileId(profile.id);
-      setEndpointInput(profile.endpoint);
+      setEndpointInput(health.endpoint);
       setIsEditingEndpoint(false);
       setSaveState("saved");
       setSuccessMessage("连接检测通过，服务端配置已保存。");
@@ -337,63 +391,49 @@ function MobileRoot() {
       setSaveState("idle");
       setErrorMessage("服务端可达，但保存到本地失败，请重试。");
     }
-  }, [applyBranding, applySession, endpointInput, saveProfiles, setActiveProfileId]);
+  }, [endpointInput, saveProfiles]);
 
   const handleSelectProfile = useCallback(
     async (profile: ServerProfile) => {
-      const switching = profile.id !== activeProfileIdRef.current;
       try {
-        await saveProfiles(profilesRef.current, profile.id);
+        const next = await saveProfiles((current) =>
+          current.profiles.some((p) => p.id === profile.id)
+            ? { ...current, activeProfileId: profile.id }
+            : null,
+        );
+        if (!next) return;
       } catch {
         setErrorMessage("切换服务器失败：无法写入本地配置，请重试。");
         return;
       }
 
-      if (switching) {
-        applySession(null);
-        setRestoreError(null);
-        applyBranding(profile.brandTheme ?? null);
-      }
-      setActiveProfileId(profile.id);
       setEndpointInput(profile.endpoint);
       setIsEditingEndpoint(false);
       setErrorMessage(null);
       setSuccessMessage(null);
     },
-    [applyBranding, applySession, saveProfiles, setActiveProfileId],
+    [saveProfiles],
   );
 
   const handleRemoveProfile = useCallback(
     async (profileId: string) => {
-      const activeId = activeProfileIdRef.current;
-      const removingActive = profileId === activeId;
-      const next = removeServerProfile(profilesRef.current, profileId, activeId);
-
-      if (removingActive) {
-        applySession(null);
-        setRestoreError(null);
-        const nextActive = next.profiles.find((p) => p.id === next.activeProfileId) ?? null;
-        applyBranding(nextActive?.brandTheme ?? null);
-      }
-
-      profilesRef.current = next.profiles;
-      setProfiles(next.profiles);
-      setActiveProfileId(next.activeProfileId);
-      if (!next.activeProfileId) {
-        setIsEditingEndpoint(true);
-        setEndpointInput("");
-      }
-      setErrorMessage(null);
-      setSuccessMessage(null);
-
-      await clearAuthToken(profileId).catch(() => undefined);
       try {
-        await saveServerProfilesState(next.profiles, next.activeProfileId);
+        const next = await saveProfiles((current) =>
+          removeServerProfile(current.profiles, profileId, current.activeProfileId),
+        );
+        const nextActive = next?.profiles.find((p) => p.id === next.activeProfileId);
+        if (!nextActive) {
+          setIsEditingEndpoint(true);
+          setEndpointInput("");
+        }
+        setErrorMessage(null);
+        setSuccessMessage(null);
+        await clearAuthToken(profileId).catch(() => undefined);
       } catch {
-        setErrorMessage("服务器已移除，但本地配置写入失败，请重启后确认。");
+        setErrorMessage("无法移除服务器：写入本地配置失败，请重试。");
       }
     },
-    [applyBranding, applySession, setActiveProfileId],
+    [saveProfiles],
   );
 
   const handleAuthenticated = useCallback(
@@ -496,6 +536,7 @@ function MobileRoot() {
       return (
         <AuthScreen
           apiClient={apiClient}
+          brandName={activeProfile.brandText ?? null}
           endpoint={activeProfile.endpoint}
           onAuthenticated={handleAuthenticated}
           onEditEndpoint={() => {
@@ -513,6 +554,11 @@ function MobileRoot() {
     return (
       <EndpointScreen
         activeProfileId={activeProfileId}
+        brandName={
+          normalizedPreview.ok && normalizedPreview.endpoint === activeEndpoint
+            ? activeProfile?.brandText ?? null
+            : null
+        }
         canSubmit={canSubmit}
         endpointInput={endpointInput}
         errorMessage={errorMessage}

@@ -2,7 +2,6 @@ import { createContext, useCallback, useContext, useMemo, useState, type ReactNo
 import { useColorScheme } from "react-native";
 import type { BrandThemeColors } from "@aichat/shared";
 
-import type { BrandingInfo } from "../types/mobile";
 import {
   createTheme,
   resolveColorScheme,
@@ -19,7 +18,7 @@ type ThemeContextValue = {
   brandTheme: BrandThemeColors | null;
   setThemeMode: (mode: ThemeMode) => void;
   setSyncServerBrand: (sync: boolean) => void;
-  applyBranding: (branding: BrandingInfo | null | undefined) => void;
+  applyBranding: (branding: BrandThemeColors | null | undefined) => void;
 };
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
@@ -50,19 +49,8 @@ export function ThemeProvider({
     [brandTheme, resolvedScheme, syncServerBrand],
   );
 
-  const applyBranding = useCallback((branding: BrandingInfo | null | undefined) => {
-    if (!branding) {
-      setBrandTheme(null);
-      return;
-    }
-    setBrandTheme({
-      brand_primary: branding.brand_primary,
-      brand_primary_foreground: branding.brand_primary_foreground,
-      brand_background: branding.brand_background,
-      brand_surface: branding.brand_surface,
-      brand_foreground: branding.brand_foreground,
-      brand_muted_foreground: branding.brand_muted_foreground,
-    });
+  const applyBranding = useCallback((branding: BrandThemeColors | null | undefined) => {
+    setBrandTheme(branding ?? null);
   }, []);
 
   const value = useMemo<ThemeContextValue>(
@@ -76,7 +64,14 @@ export function ThemeProvider({
       setSyncServerBrand,
       applyBranding,
     }),
-    [applyBranding, brandTheme, resolvedScheme, syncServerBrand, theme, themeMode],
+    [
+      applyBranding,
+      brandTheme,
+      resolvedScheme,
+      syncServerBrand,
+      theme,
+      themeMode,
+    ],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

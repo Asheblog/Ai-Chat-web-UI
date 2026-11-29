@@ -53,6 +53,8 @@ vi.mock("../theme/ThemeProvider", () => ({
     resolvedScheme: "light",
     syncServerBrand: true,
     brandTheme: null,
+    brandText: null,
+    brandName: "AIChat",
     setThemeMode: vi.fn(),
     setSyncServerBrand: vi.fn(),
     applyBranding: vi.fn(),

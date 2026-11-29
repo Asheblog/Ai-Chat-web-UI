@@ -14,6 +14,7 @@ import {
 } from "react-native";
 
 import type { MobileUser } from "../auth-types";
+import { formatWelcomeTitle, resolveBrandName } from "../branding";
 import { SessionDrawerContent } from "../components/drawer/SessionDrawer";
 import { ModelPickerSheet } from "../components/sheets/ModelPickerSheet";
 import { Button, SurfaceCard } from "../components/ui/UiPrimitives";
@@ -50,6 +51,7 @@ export function WorkspaceScreen({
   onLogout,
 }: WorkspaceScreenProps) {
   const { theme } = useAppTheme();
+  const brandName = resolveBrandName(activeServer?.brandText);
   const { width } = useWindowDimensions();
   const isTabletSplit = width >= 768;
 
@@ -554,6 +556,7 @@ export function WorkspaceScreen({
             <ChatScreen
               key={activeSession.id}
               apiClient={apiClient}
+              brandName={brandName}
               clearSignal={clearSignals[activeSession.id] ?? 0}
               isAdmin={user.role === "ADMIN"}
               models={models}
@@ -578,7 +581,7 @@ export function WorkspaceScreen({
               <SurfaceCard theme={theme}>
                 <View style={styles.emptyCard}>
                   <Text style={[styles.emptyTitle, { color: theme.foreground }]}>
-                    欢迎使用 AIChat Mobile
+                    {formatWelcomeTitle(activeServer?.brandText)}
                   </Text>
                   <Text style={[styles.emptySub, { color: theme.mutedForeground }]}>
                     当前还没有历史会话，点击下方按钮立即开启第一轮对话。

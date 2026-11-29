@@ -16,6 +16,7 @@ import type { ServerProfile } from "../types/mobile";
 import { normalizeServerEndpointKey } from "./server-identity";
 import {
   buildServerProfileId,
+  updateServerProfileBranding,
   loadServerProfilesState,
   removeServerProfile,
   saveServerProfilesState,
@@ -185,5 +186,59 @@ describe("多服务器配置与迁移", () => {
       expect(id).toMatch(/^[a-z0-9._-]+$/);
       expect(id.length).toBeLessThanOrEqual(64);
     }
+  });
+
+  it("upsertServerProfile 裁剪 brand_text、支持显式清空、并在离线时不丢失已缓存品牌名", () => {
+    const created = upsertServerProfile([], {
+      endpoint: "https://chat.example.com",
+      branding: { brand_text: "  星云智聊  ", brand_primary: "#0F766E" },
+    });
+    expect(created.profile.brandText).toBe("星云智聊");
+    expect(created.profile.name).toBe("星云智聊");
+
+    // branding 为 null/undefined（例如离线或仅重连）时保留已有 brandText 与 brandTheme
+    const offlinePreserved = upsertServerProfile(created.profiles, {
+      endpoint: "https://chat.example.com",
+      branding: null,
+    });
+    expect(offlinePreserved.profile.brandText).toBe("星云智聊");
+    expect(offlinePreserved.profile.name).toBe("星云智聊");
+    expect(offlinePreserved.profile.brandTheme?.brand_primary).toBe("#0F766E");
+
+    // 显式传入空字符串/空白 brand_text 时清除旧品牌名，name 回退为主机名
+    const cleared = upsertServerProfile(offlinePreserved.profiles, {
+      endpoint: "https://chat.example.com",
+      branding: { brand_text: "   ", brand_primary: "#0F766E" },
+    });
+    expect(cleared.profile.brandText).toBeNull();
+    expect(cleared.profile.name).toBe("chat.example.com");
+  });
+
+  it("前台同步仅更新指定站点，不改变最近连接顺序，并区分省略与清除", () => {
+    const first = upsertServerProfile([], { endpoint: "https://alpha.example.com" });
+    const { profiles } = upsertServerProfile(first.profiles, {
+      endpoint: "https://beta.example.com",
+      branding: { brand_text: "乙站", brand_primary: "#00AA55" },
+    });
+    const beta = profiles[0];
+    expect(updateServerProfileBranding(profiles, beta.id, { brand_primary: "#00AA55" })).toBe(profiles);
+    expect(updateServerProfileBranding(profiles, "removed", { brand_text: "Other" })).toBe(profiles);
+
+    const refreshed = updateServerProfileBranding(profiles, first.profile.id, { brand_text: "甲站" });
+    expect(refreshed.map((profile) => profile.id)).toEqual([beta.id, first.profile.id]);
+    expect(refreshed[0]).toBe(beta);
+    expect(refreshed[1]).toMatchObject({
+      name: "甲站",
+      brandText: "甲站",
+      lastConnectedAt: first.profile.lastConnectedAt,
+    });
+
+    // 官方接口重置到默认值时发送 AIChat；兼容旧响应里的显式空值。
+    const reset = updateServerProfileBranding(refreshed, first.profile.id, { brand_text: "AIChat" });
+    expect(reset[1]).toMatchObject({ name: "AIChat", brandText: "AIChat" });
+    const cleared = updateServerProfileBranding(reset, first.profile.id, { brand_text: null });
+    expect(cleared[1]).toMatchObject({ name: "alpha.example.com", brandText: null });
+    const reconnected = updateServerProfileBranding(profiles, first.profile.id, { brand_text: "甲站" }, true);
+    expect(reconnected.map((profile) => profile.id)).toEqual([first.profile.id, beta.id]);
   });
 });

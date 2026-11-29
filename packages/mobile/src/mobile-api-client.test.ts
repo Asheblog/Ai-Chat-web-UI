@@ -39,6 +39,34 @@ describe("MobileApiClient", () => {
     );
   });
 
+  it.each([
+    "<html>Proxy error</html>",
+    JSON.stringify({ success: true }),
+    JSON.stringify({ success: true, data: [] }),
+    JSON.stringify({ success: true, data: { brand_text: { unexpected: true } } }),
+  ])("拒绝 200 响应中的无效品牌配置：%s", async (body) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body)));
+    const client = new MobileApiClient({ endpoint: "https://chat.example.com" });
+
+    await expect(client.getBranding()).rejects.toThrow("服务端返回了无效的品牌配置。");
+  });
+
+  it("公开品牌接口不发送凭据，保留未提供与显式清空品牌名的区别", async () => {
+    const responses = [{ brand_primary: "#00AA55" }, { brand_text: null }];
+    const fetchMock = vi.fn();
+    for (const data of responses) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ success: true, data })));
+    }
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new MobileApiClient({ endpoint: "https://chat.example.com", getToken: () => "private" });
+
+    for (const data of responses) await expect(client.getBranding()).resolves.toEqual(data);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://chat.example.com/api/settings/branding",
+      expect.objectContaining({ headers: { Accept: "application/json" } }),
+    );
+  });
+
   it("保存会话 Skill 的具体版本和开关状态", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ success: true, data: {} })),
