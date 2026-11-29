@@ -51,8 +51,9 @@ describe("移动端品牌名称归一化与文案格式化", () => {
     expect(formatAssistantName(null)).toBe("AIChat 助手");
     expect(formatAssistantName("星云智聊")).toBe("星云智聊 助手");
 
-    expect(formatWelcomeTitle(null)).toBe("欢迎使用 AIChat");
-    expect(formatWelcomeTitle("  ")).toBe("欢迎使用 AIChat");
+    expect(formatWelcomeTitle(null)).toBe("欢迎使用 AIChat Mobile");
+    expect(formatWelcomeTitle("  ")).toBe("欢迎使用 AIChat Mobile");
+    expect(formatWelcomeTitle("AIChat")).toBe("欢迎使用 AIChat Mobile");
     expect(formatWelcomeTitle("星云智聊")).toBe("欢迎使用 星云智聊");
 
     expect(formatAuthTitle("login", null)).toBe("登录到工作区");

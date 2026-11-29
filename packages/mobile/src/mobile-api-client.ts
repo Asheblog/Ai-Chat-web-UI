@@ -170,7 +170,16 @@ export class MobileApiClient {
   }
 
   async getBranding(): Promise<BrandingInfo> {
-    return this.request<BrandingInfo>("/api/settings/branding");
+    const branding = await this.request<BrandingInfo | null | undefined>("/api/settings/branding");
+    if (
+      !branding ||
+      typeof branding !== "object" ||
+      Array.isArray(branding) ||
+      (branding.brand_text != null && typeof branding.brand_text !== "string")
+    ) {
+      throw new MobileApiError("服务端返回了无效的品牌配置。");
+    }
+    return branding;
   }
 
   async getAppInfo(): Promise<AppInfo> {

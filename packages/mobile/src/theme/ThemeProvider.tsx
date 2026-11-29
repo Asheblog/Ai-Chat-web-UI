@@ -2,8 +2,6 @@ import { createContext, useCallback, useContext, useMemo, useState, type ReactNo
 import { useColorScheme } from "react-native";
 import type { BrandThemeColors } from "@aichat/shared";
 
-import { normalizeBrandName, resolveBrandName } from "../branding";
-import type { BrandingInfo } from "../types/mobile";
 import {
   createTheme,
   resolveColorScheme,
@@ -18,11 +16,9 @@ type ThemeContextValue = {
   resolvedScheme: ResolvedColorScheme;
   syncServerBrand: boolean;
   brandTheme: BrandThemeColors | null;
-  brandText: string | null;
-  brandName: string;
   setThemeMode: (mode: ThemeMode) => void;
   setSyncServerBrand: (sync: boolean) => void;
-  applyBranding: (branding: BrandingInfo | null | undefined) => void;
+  applyBranding: (branding: BrandThemeColors | null | undefined) => void;
 };
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
@@ -32,21 +28,16 @@ export function ThemeProvider({
   initialMode = "system",
   initialSyncBrand = true,
   initialBrandTheme = null,
-  initialBrandText = null,
 }: {
   children: ReactNode;
   initialMode?: ThemeMode;
   initialSyncBrand?: boolean;
   initialBrandTheme?: BrandThemeColors | null;
-  initialBrandText?: string | null;
 }) {
   const systemScheme = useColorScheme();
   const [themeMode, setThemeMode] = useState<ThemeMode>(initialMode);
   const [syncServerBrand, setSyncServerBrand] = useState<boolean>(initialSyncBrand);
   const [brandTheme, setBrandTheme] = useState<BrandThemeColors | null>(initialBrandTheme);
-  const [brandText, setBrandText] = useState<string | null>(() =>
-    normalizeBrandName(initialBrandText),
-  );
 
   const resolvedScheme = useMemo(
     () => resolveColorScheme(themeMode, systemScheme),
@@ -58,34 +49,8 @@ export function ThemeProvider({
     [brandTheme, resolvedScheme, syncServerBrand],
   );
 
-  const brandName = useMemo(() => resolveBrandName(brandText), [brandText]);
-
-  const applyBranding = useCallback((branding: BrandingInfo | null | undefined) => {
-    if (!branding) {
-      setBrandTheme(null);
-      setBrandText(null);
-      return;
-    }
-    const nextBrandTheme: BrandThemeColors = {
-      brand_primary: branding.brand_primary,
-      brand_primary_foreground: branding.brand_primary_foreground,
-      brand_background: branding.brand_background,
-      brand_surface: branding.brand_surface,
-      brand_foreground: branding.brand_foreground,
-      brand_muted_foreground: branding.brand_muted_foreground,
-    };
-    setBrandTheme((prev) =>
-      prev &&
-      prev.brand_primary === nextBrandTheme.brand_primary &&
-      prev.brand_primary_foreground === nextBrandTheme.brand_primary_foreground &&
-      prev.brand_background === nextBrandTheme.brand_background &&
-      prev.brand_surface === nextBrandTheme.brand_surface &&
-      prev.brand_foreground === nextBrandTheme.brand_foreground &&
-      prev.brand_muted_foreground === nextBrandTheme.brand_muted_foreground
-        ? prev
-        : nextBrandTheme,
-    );
-    setBrandText(normalizeBrandName(branding.brand_text));
+  const applyBranding = useCallback((branding: BrandThemeColors | null | undefined) => {
+    setBrandTheme(branding ?? null);
   }, []);
 
   const value = useMemo<ThemeContextValue>(
@@ -95,16 +60,12 @@ export function ThemeProvider({
       resolvedScheme,
       syncServerBrand,
       brandTheme,
-      brandText,
-      brandName,
       setThemeMode,
       setSyncServerBrand,
       applyBranding,
     }),
     [
       applyBranding,
-      brandName,
-      brandText,
       brandTheme,
       resolvedScheme,
       syncServerBrand,

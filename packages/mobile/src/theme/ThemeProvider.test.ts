@@ -40,48 +40,23 @@ function renderProvider(props: Parameters<typeof ThemeProvider>[0]) {
   return ThemeProvider(props);
 }
 
-describe("ThemeProvider 品牌名称与品牌色独立控制", () => {
-  it("关闭 syncServerBrand 仅停用品牌色覆写，brandText 与 brandName 仍保持激活", () => {
+describe("ThemeProvider 品牌色设置", () => {
+  it("关闭同步时仍缓存服务器的最新颜色，重新打开后才应用", () => {
     stateSlots.length = 0;
     currentColorScheme = "light";
+    const props = { children: null, initialSyncBrand: false, initialBrandTheme: { brand_primary: "#FF0000" } };
+    const initial = renderProvider(props).props.value;
+    expect(initial.theme.primary).toBe(createTheme("light", null).primary);
 
-    const firstRender = renderProvider({
-      children: null,
-      initialSyncBrand: false,
-      initialBrandText: "  星云智聊  ",
-      initialBrandTheme: { brand_primary: "#FF0000" },
-    });
+    initial.applyBranding({ brand_primary: "#00AA55" });
+    const updated = renderProvider(props).props.value;
+    expect(updated.theme.primary).toBe(createTheme("light", null).primary);
 
-    const firstValue = firstRender.props.value;
-    expect(firstValue.syncServerBrand).toBe(false);
-    expect(firstValue.brandText).toBe("星云智聊");
-    expect(firstValue.brandName).toBe("星云智聊");
-    expect(firstValue.theme.primary).toBe(createTheme("light", null).primary);
+    updated.setSyncServerBrand(true);
+    const synced = renderProvider(props).props.value;
+    expect(synced.theme.primary).toBe(createTheme("light", { brand_primary: "#00AA55" }).primary);
 
-    // applyBranding 更新品牌名与品牌色；syncServerBrand=false 时仅品牌名生效
-    firstValue.applyBranding({
-      brand_text: "  新品牌  ",
-      brand_primary: "#00AA55",
-    });
-
-    const secondRender = renderProvider({
-      children: null,
-      initialSyncBrand: false,
-    });
-    const secondValue = secondRender.props.value;
-    expect(secondValue.brandText).toBe("新品牌");
-    expect(secondValue.brandName).toBe("新品牌");
-    expect(secondValue.theme.primary).toBe(createTheme("light", null).primary);
-
-    // 清空 branding 时重置 brandText 与 brandTheme，brandName 回退到 AIChat
-    secondValue.applyBranding(null);
-    const thirdRender = renderProvider({
-      children: null,
-      initialSyncBrand: false,
-    });
-    const thirdValue = thirdRender.props.value;
-    expect(thirdValue.brandText).toBeNull();
-    expect(thirdValue.brandName).toBe("AIChat");
-    expect(thirdValue.brandTheme).toBeNull();
+    synced.applyBranding(null);
+    expect(renderProvider(props).props.value.theme.primary).toBe(createTheme("light", null).primary);
   });
 });

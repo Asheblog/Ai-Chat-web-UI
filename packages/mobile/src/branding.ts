@@ -30,7 +30,7 @@ export function formatAssistantName(brandText?: string | null): string {
 }
 
 export function formatWelcomeTitle(brandText?: string | null): string {
-  return `欢迎使用 ${resolveBrandName(brandText)}`;
+  return `欢迎使用 ${formatEndpointBadge(brandText)}`;
 }
 
 export function formatAuthTitle(
