@@ -27,6 +27,7 @@ import {
   isSafeExternalUrl,
   resolveItemExpanded,
   resolveTimelineLevel,
+  shouldRequestCotDetail,
   toggleAllItemsExpanded,
   toggleSingleItemExpanded,
   toggleTimelineCollapsed,
@@ -49,6 +50,7 @@ export type CotTimelineProps = {
   reasoningDurationSeconds?: number | null;
   isLoadingDetail?: boolean;
   onRequestDetail?: () => Promise<void> | void;
+  autoRequestDetail?: boolean;
   canStopTools?: boolean;
   onStopTools?: () => void;
 };
@@ -72,6 +74,7 @@ export function CotTimeline({
   reasoningDurationSeconds = null,
   isLoadingDetail = false,
   onRequestDetail,
+  autoRequestDetail = true,
   canStopTools = false,
   onStopTools,
 }: CotTimelineProps) {
@@ -86,28 +89,37 @@ export function CotTimeline({
     [reasoningRaw, toolEvents, isStreaming, reasoningDurationSeconds],
   );
 
-  const [expandState, setExpandState] = useState(() => createInitialExpandState(defaultExpanded));
+  const [expandState, setExpandState] = useState(() => createInitialExpandState());
   const [detailSelection, setDetailSelection] = useState<DetailModalSelection | null>(null);
 
-  const level = resolveTimelineLevel(expandState, defaultExpanded, isStreaming);
+  const level = resolveTimelineLevel(expandState, defaultExpanded);
   const isOpen = level !== "collapsed";
+  const manuallyOpened = expandState.timelineLevel === "outline";
 
-  // 回调放 ref：MessageBubble 每次渲染都会新建箭头函数，若让它进依赖数组，
-  // 父级 setState 引起的重渲染会让 effect 反复重跑（hydrate 请求回路）。
+  // 回调的可用性影响是否补拉；回调身份变化本身不会开启一次新请求。
+  const canRequestDetail = viewModel.hasContent && onRequestDetail != null;
   const requestDetailRef = useRef(onRequestDetail);
   useEffect(() => {
     requestDetailRef.current = onRequestDetail;
   }, [onRequestDetail]);
 
-  // 只在「收起 → 展开」这一刻按需拉取完整详情；挂载时已展开（流式中）不请求，
-  // 此时 trace 事件本身就是完整的。
-  const wasOpenRef = useRef(isOpen);
+  // 历史消息自动展开时也需补齐详情；本地流式回复只在手动展开后补拉。
+  // 同一次打开只发起一次回调，实际请求由 ChatScreen 按消息去重。
+  const didRequestOnOpenRef = useRef(false);
   useEffect(() => {
-    if (isOpen && !wasOpenRef.current) {
+    const decision = shouldRequestCotDetail({
+      isOpen,
+      isStreaming,
+      canRequestDetail,
+      autoRequestDetail,
+      manuallyOpened,
+      didRequestOnOpen: didRequestOnOpenRef.current,
+    });
+    didRequestOnOpenRef.current = decision.nextDidRequestOnOpen;
+    if (decision.shouldRequest) {
       void requestDetailRef.current?.();
     }
-    wasOpenRef.current = isOpen;
-  }, [isOpen]);
+  }, [autoRequestDetail, canRequestDetail, isOpen, isStreaming, manuallyOpened]);
 
   if (!viewModel.hasContent) {
     return null;
@@ -118,10 +130,11 @@ export function CotTimeline({
     viewModel.expandableKeys,
     viewModel.autoExpandKeys,
     defaultExpanded,
+    viewModel.reasoningKeys,
   );
 
   const handleToggleBar = () => {
-    setExpandState((prev) => toggleTimelineCollapsed(prev, defaultExpanded, isStreaming).nextState);
+    setExpandState((prev) => toggleTimelineCollapsed(prev, defaultExpanded).nextState);
   };
 
   const handleToggleAll = () => {
@@ -131,6 +144,7 @@ export function CotTimeline({
         viewModel.expandableKeys,
         viewModel.autoExpandKeys,
         defaultExpanded,
+        viewModel.reasoningKeys,
       ),
     );
   };
@@ -142,6 +156,7 @@ export function CotTimeline({
         key,
         viewModel.autoExpandKeys.has(key),
         defaultExpanded,
+        viewModel.reasoningKeys.has(key),
       ),
     );
   };
@@ -314,6 +329,7 @@ export function CotTimeline({
                 step.key,
                 viewModel.autoExpandKeys.has(step.key),
                 defaultExpanded,
+                step.kind === "reasoning",
               );
 
               return (

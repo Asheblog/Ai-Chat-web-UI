@@ -10,6 +10,7 @@ export const DEFAULT_MOBILE_PREFERENCES: MobilePreferences = {
   hapticsEnabled: true,
   voiceLocale: "zh-CN",
   defaultReasoningEnabled: true,
+  defaultCotExpanded: false,
   // "unset" 表示未显式选择强度：请求省略 reasoningEffort，由服务端沿用系统默认（ADR-0045）。
   defaultReasoningEffort: "unset",
   defaultWebSearchEnabled: false,
@@ -29,6 +30,10 @@ export async function loadMobilePreferences(): Promise<MobilePreferences> {
     return {
       ...DEFAULT_MOBILE_PREFERENCES,
       ...parsed,
+      defaultCotExpanded:
+        typeof parsed.defaultCotExpanded === "boolean"
+          ? parsed.defaultCotExpanded
+          : DEFAULT_MOBILE_PREFERENCES.defaultCotExpanded,
     };
   } catch {
     return DEFAULT_MOBILE_PREFERENCES;

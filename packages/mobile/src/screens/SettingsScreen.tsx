@@ -397,6 +397,13 @@ export function SettingsScreen({
             value={preferences.defaultReasoningEnabled}
           />
           <SwitchRow
+            onValueChange={(next) => onUpdatePreferences({ defaultCotExpanded: next })}
+            subtitle="关闭时（默认）流式思考与历史消息均折叠为单行摘要；开启后默认展开时间轴与思考正文"
+            theme={theme}
+            title="默认展开思维链"
+            value={preferences.defaultCotExpanded}
+          />
+          <SwitchRow
             onValueChange={(next) => onUpdatePreferences({ defaultWebSearchEnabled: next })}
             subtitle="新建对话时默认启用内置联网搜索"
             theme={theme}

@@ -77,6 +77,7 @@ export type CotTimelineViewModel = {
   steps: CotTimelineStep[];
   expandableKeys: string[];
   autoExpandKeys: Set<string>;
+  reasoningKeys: Set<string>;
   lastReasoningKey: string | null;
   index: ToolOperationIndex;
 };
@@ -605,12 +606,14 @@ export function buildCotTimelineViewModel({
 
   const expandableKeys: string[] = [];
   const autoExpandKeys = new Set<string>();
+  const reasoningKeys = new Set<string>();
   let lastReasoningKey: string | null = null;
 
   for (const step of steps) {
     if (step.kind === "reasoning") {
       lastReasoningKey = step.key;
       expandableKeys.push(step.key);
+      reasoningKeys.add(step.key);
     } else if (step.kind === "tool") {
       expandableKeys.push(step.key);
       if (step.record.outcome === "in_flight") {
@@ -645,6 +648,7 @@ export function buildCotTimelineViewModel({
     steps,
     expandableKeys,
     autoExpandKeys,
+    reasoningKeys,
     lastReasoningKey,
     index,
   };
@@ -781,10 +785,10 @@ function buildSummaryView({
   };
 }
 
-export function createInitialExpandState(defaultExpanded = false): CotExpandState {
+export function createInitialExpandState(): CotExpandState {
   return {
-    timelineLevel: defaultExpanded ? "expanded" : null,
-    allItemsDefault: defaultExpanded ? true : null,
+    timelineLevel: null,
+    allItemsDefault: null,
     itemExpanded: {},
   };
 }
@@ -792,21 +796,18 @@ export function createInitialExpandState(defaultExpanded = false): CotExpandStat
 export function resolveTimelineLevel(
   state: CotExpandState,
   defaultExpanded: boolean,
-  isStreaming: boolean,
 ): CotTimelineLevel {
   return resolveCotTimelineLevel({
     preference: state.timelineLevel,
-    defaultLevel: defaultExpanded ? "expanded" : null,
-    isStreaming,
+    defaultLevel: defaultExpanded ? "outline" : "collapsed",
   });
 }
 
 export function toggleTimelineCollapsed(
   state: CotExpandState,
   defaultExpanded: boolean,
-  isStreaming: boolean,
 ): { nextState: CotExpandState; didExpand: boolean } {
-  const current = resolveTimelineLevel(state, defaultExpanded, isStreaming);
+  const current = resolveTimelineLevel(state, defaultExpanded);
   const next = toggleCotTimelineLevel(current);
   return {
     nextState: {
@@ -822,6 +823,7 @@ export function resolveItemExpanded(
   key: string,
   autoExpand: boolean,
   defaultExpanded: boolean,
+  isReasoning = false,
 ): boolean {
   if (Object.prototype.hasOwnProperty.call(state.itemExpanded, key)) {
     return state.itemExpanded[key];
@@ -829,7 +831,7 @@ export function resolveItemExpanded(
   if (state.allItemsDefault !== null) {
     return state.allItemsDefault;
   }
-  return defaultExpanded || autoExpand;
+  return autoExpand || (defaultExpanded && isReasoning);
 }
 
 export function areAllItemsExpanded(
@@ -837,10 +839,17 @@ export function areAllItemsExpanded(
   expandableKeys: readonly string[],
   autoExpandKeys: ReadonlySet<string>,
   defaultExpanded: boolean,
+  reasoningKeys: ReadonlySet<string> = new Set(),
 ): boolean {
   if (expandableKeys.length === 0) return false;
   return expandableKeys.every((key) =>
-    resolveItemExpanded(state, key, autoExpandKeys.has(key), defaultExpanded),
+    resolveItemExpanded(
+      state,
+      key,
+      autoExpandKeys.has(key),
+      defaultExpanded,
+      reasoningKeys.has(key),
+    ),
   );
 }
 
@@ -849,16 +858,18 @@ export function toggleAllItemsExpanded(
   expandableKeys: readonly string[],
   autoExpandKeys: ReadonlySet<string>,
   defaultExpanded: boolean,
+  reasoningKeys: ReadonlySet<string> = new Set(),
 ): CotExpandState {
   const currentlyAllExpanded = areAllItemsExpanded(
     state,
     expandableKeys,
     autoExpandKeys,
     defaultExpanded,
+    reasoningKeys,
   );
   const target = !currentlyAllExpanded;
   return {
-    timelineLevel: target ? "expanded" : "outline",
+    ...state,
     allItemsDefault: target,
     itemExpanded: {},
   };
@@ -869,8 +880,9 @@ export function toggleSingleItemExpanded(
   key: string,
   autoExpand: boolean,
   defaultExpanded: boolean,
+  isReasoning = false,
 ): CotExpandState {
-  const current = resolveItemExpanded(state, key, autoExpand, defaultExpanded);
+  const current = resolveItemExpanded(state, key, autoExpand, defaultExpanded, isReasoning);
   return {
     ...state,
     itemExpanded: {
@@ -878,6 +890,33 @@ export function toggleSingleItemExpanded(
       [key]: !current,
     },
   };
+}
+
+export function shouldRequestCotDetail({
+  isOpen,
+  isStreaming,
+  canRequestDetail,
+  didRequestOnOpen,
+  autoRequestDetail = true,
+  manuallyOpened = false,
+}: {
+  isOpen: boolean;
+  isStreaming: boolean;
+  canRequestDetail: boolean;
+  didRequestOnOpen: boolean;
+  autoRequestDetail?: boolean;
+  manuallyOpened?: boolean;
+}): { shouldRequest: boolean; nextDidRequestOnOpen: boolean } {
+  if (isOpen && !isStreaming && canRequestDetail && (autoRequestDetail || manuallyOpened)) {
+    if (!didRequestOnOpen) {
+      return { shouldRequest: true, nextDidRequestOnOpen: true };
+    }
+    return { shouldRequest: false, nextDidRequestOnOpen: true };
+  }
+  if (!isOpen || !canRequestDetail) {
+    return { shouldRequest: false, nextDidRequestOnOpen: false };
+  }
+  return { shouldRequest: false, nextDidRequestOnOpen: didRequestOnOpen };
 }
 
 function normalizeHits(rawHits: unknown): NormalizedSearchHit[] {

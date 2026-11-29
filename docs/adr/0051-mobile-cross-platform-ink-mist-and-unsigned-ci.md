@@ -18,6 +18,10 @@ status: accepted
    - **iOS 侧载**：在 `macos-15` 上以 `CODE_SIGNING_ALLOWED=NO` 编译 `arm64` Release 包并封装 `Payload/*.app`。未签名 IPA 需由侧载工具签名，或由兼容的 TrollStore 设备直接导入。
    - **发布门槛**：`mobile-ci.yml` 构建 PR / `main` 的试装产物；`mobile-release.yml` 只发布版本匹配、提交已进入 `origin/main` 的 `mobile-vX.Y.Z` Tag，不覆盖历史资产。
 
+## 移动端思考过程默认展示
+
+「默认展开思维链」是本机展示偏好，默认关闭。开启时，生成中与历史回复默认显示过程时间轴和思考正文，已完成的工具步骤仍保持摘要；用户对单条回复的手动选择优先。历史列表只带工具摘要，首次展开时补齐详情，成功后不因刷新或重复展开再请求；失败可下拉刷新重试。此偏好不改变模型是否深度思考，也不改变 Web 的默认展示。
+
 ## 原生软键盘避让
 
 Expo 的 Android 窗口使用 `resize`，弹层有各自的原生窗口。聊天、设置、登录、服务端设置、底部弹层和会话重命名统一使用 `KeyboardAvoidingContainer`。Android 将 Fabric 测得的容器底边换算到键盘事件所在的屏幕坐标，再补齐重叠量。应用页面使用顶部安全区校正原点，铺满系统栏的原生弹层不加这段偏移；窗口已缩到键盘顶部时不重复补齐。`keyboardDidHide` 清除避让，保留页面自身的留白。这样绕开 React Native 0.85 把 Android 收起事件交给键盘变化处理函数导致的残留空白。iOS 继续使用原生 `KeyboardAvoidingView`。

@@ -57,6 +57,8 @@ import {
   mergePagedOlderMessages,
   mergeRefreshedMessages,
   canHydrateMessageDetail,
+  resetFailedCotDetailRequests,
+  type CotDetailRequests,
   mergeRefreshedWindow,
   normalizeMessage,
   resolveSessionReasoningEffort,
@@ -155,7 +157,7 @@ export function ChatScreen({
   sessionTitleRef.current = session.title;
   const messagesRef = useRef<ChatMessage[]>([]);
   const oldestLoadedPageRef = useRef<number | null>(null);
-  const hydratedDetailIdsRef = useRef(new Set<number>());
+  const detailRequestsRef = useRef<CotDetailRequests>({});
 
   const [containerTopOffset, setContainerTopOffset] = useState(insets.top);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -166,7 +168,12 @@ export function ChatScreen({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingAssistantId, setStreamingAssistantId] = useState<number | string | null>(null);
-  const [loadingDetailIds, setLoadingDetailIds] = useState<Record<string, boolean>>({});
+  const [detailRequests, setDetailRequests] = useState<CotDetailRequests>({});
+  const updateDetailRequests = useCallback((update: (current: CotDetailRequests) => CotDetailRequests) => {
+    const next = update(detailRequestsRef.current);
+    detailRequestsRef.current = next;
+    setDetailRequests(next);
+  }, []);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [errorKind, setErrorKind] = useState<ErrorKind | null>(null);
@@ -387,23 +394,25 @@ export function ChatScreen({
         // 后发的刷新请求优先：丢弃旧请求的迟到响应，避免历史消息倒序覆盖。
         if (messageRequestRef.current !== requestId) return null;
         const normalized = (payload.messages ?? []).map(normalizeMessage).filter(Boolean);
-        // 消息内容可能随刷新更新，允许重新 hydrate 一次；同一次挂载内不会因此循环请求。
-        hydratedDetailIdsRef.current.clear();
+        // 成功补齐的详情由消息合并保留，刷新只重新开放失败的请求。
+        updateDetailRequests(resetFailedCotDetailRequests);
         if (mode === "initial") {
           setMessages(normalized);
           setOldestLoadedPage(payload.pagination?.page ?? 1);
           return { total: payload.pagination?.total, messages: normalized };
         }
-        // 用 ref 读取最新列表（setState updater 不是同步执行，不能依赖它在返回前赋值）；
-        // 同时保留已分页加载、且早于最新窗口的本地历史，窗口内被删除的旧回复不会复活。
-        const merged = mergeRefreshedMessages(messagesRef.current, normalized);
-        const window = mergeRefreshedWindow(
-          messagesRef.current,
-          merged,
-          payload.pagination?.page,
-          oldestLoadedPageRef.current,
-        );
-        setMessages(window.messages);
+        // 抽屉摘要需要同步返回；实际列表合并还要保留同批到达的过程详情。
+        const snapshot = messagesRef.current;
+        const previousOldestPage = oldestLoadedPageRef.current;
+        const mergeWindow = (current: ChatMessage[]) =>
+          mergeRefreshedWindow(
+            current,
+            mergeRefreshedMessages(current, normalized),
+            payload.pagination?.page,
+            previousOldestPage,
+          );
+        const window = mergeWindow(snapshot);
+        setMessages((current) => current === snapshot ? window.messages : mergeWindow(current).messages);
         setOldestLoadedPage(window.oldestLoadedPage);
         return { total: payload.pagination?.total, messages: window.messages };
       } catch (error) {
@@ -417,7 +426,7 @@ export function ChatScreen({
         }
       }
     },
-    [apiClient, session.id, showError],
+    [apiClient, session.id, showError, updateDetailRequests],
   );
 
   /** 同步抽屉里的消息数与最后预览：成功、停止和服务端已保存片段的场景共用。 */
@@ -607,6 +616,7 @@ export function ChatScreen({
       const assistantMessage: ChatMessage = {
         id: assistantId,
         stableKey: assistantStableKey,
+        streamedLocally: true,
         sessionId: session.id,
         role: "assistant",
         content: "",
@@ -1131,22 +1141,9 @@ export function ChatScreen({
   const handleRequestDetail = useCallback(
     async (message: ChatMessage) => {
       const messageId = message.id;
-      const key = String(messageId);
-      // CotTimeline 展开时每次渲染都会重新触发 onRequestDetail；同一消息只 hydrate 一次，
-      // 避免“请求→loading 状态变化→重渲染→再请求”的循环。失败后保持已尝试状态，
-      // 由下拉刷新重置，防止错误分支形成重试风暴。
-      if (
-        !canHydrateMessageDetail(
-          hydratedDetailIdsRef.current,
-          messageId,
-          Boolean(loadingDetailIds[key]),
-        )
-      ) {
-        return;
-      }
-      hydratedDetailIdsRef.current.add(messageId);
-
-      setLoadingDetailIds((prev) => ({ ...prev, [key]: true }));
+      // 先同步占位，防止同一消息重渲染或列表重挂载时并发重复请求。
+      if (!canHydrateMessageDetail(detailRequestsRef.current, messageId)) return;
+      updateDetailRequests((prev) => ({ ...prev, [messageId]: "loading" }));
       try {
         const detailed = await apiClient.getMessageProgress(session.id, messageId);
         setMessages((current) =>
@@ -1156,17 +1153,13 @@ export function ChatScreen({
               : item,
           ),
         );
+        updateDetailRequests((prev) => ({ ...prev, [messageId]: "loaded" }));
       } catch (error) {
-        showError(error instanceof Error ? error.message : "读取过程详情失败，请重试。");
-      } finally {
-        setLoadingDetailIds((prev) => {
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
+        updateDetailRequests((prev) => ({ ...prev, [messageId]: "failed" }));
+        showError(error instanceof Error ? error.message : "读取过程详情失败，请下拉刷新后重试。");
       }
     },
-    [apiClient, loadingDetailIds, session.id, showError],
+    [apiClient, session.id, showError, updateDetailRequests],
   );
 
   const handleRetryAssistantMessage = useCallback(
@@ -1672,6 +1665,7 @@ export function ChatScreen({
                 messages.length === 0 ? styles.emptyList : styles.messageList
               }
               data={messages}
+              extraData={preferences.defaultCotExpanded}
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
               keyExtractor={(item) =>
@@ -1804,8 +1798,9 @@ export function ChatScreen({
                 <MessageBubble
                   authToken={apiClient.getAuthToken()}
                   canStopTools={isStreaming && streamingAssistantId === item.id}
+                  defaultCotExpanded={preferences.defaultCotExpanded}
                   endpoint={apiClient.getEndpoint()}
-                  isLoadingDetail={Boolean(loadingDetailIds[String(item.id)])}
+                  isLoadingDetail={typeof item.id === "number" && detailRequests[item.id] === "loading"}
                   message={item}
                   onPreviewImage={setPreviewImageUri}
                   onReply={(msg) => {
@@ -1816,7 +1811,7 @@ export function ChatScreen({
                     setReplyToMessage(msg);
                   }}
                   onRequestDetail={
-                    typeof item.id === "number" ? handleRequestDetail : undefined
+                    canHydrateMessageDetail(detailRequests, item.id) ? handleRequestDetail : undefined
                   }
                   onResearchPlanDecision={
                     isStreaming &&
