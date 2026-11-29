@@ -1804,6 +1804,7 @@ export function ChatScreen({
                 <MessageBubble
                   authToken={apiClient.getAuthToken()}
                   canStopTools={isStreaming && streamingAssistantId === item.id}
+                  defaultCotExpanded={preferences.defaultCotExpanded}
                   endpoint={apiClient.getEndpoint()}
                   isLoadingDetail={Boolean(loadingDetailIds[String(item.id)])}
                   message={item}

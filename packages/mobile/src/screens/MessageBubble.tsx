@@ -32,6 +32,7 @@ export type MessageBubbleProps = {
   onReply?: (message: ChatMessage) => void;
   onPreviewImage?: (uri: string) => void;
   authToken?: string | null;
+  defaultCotExpanded?: boolean;
   isLoadingDetail?: boolean;
   onRequestDetail?: (message: ChatMessage) => Promise<void> | void;
   canStopTools?: boolean;
@@ -268,6 +269,7 @@ export function MessageBubble({
   onReply,
   onPreviewImage,
   authToken,
+  defaultCotExpanded = false,
   isLoadingDetail,
   onRequestDetail,
   canStopTools,
@@ -533,7 +535,7 @@ export function MessageBubble({
       {hasTimeline ? (
         <CotTimeline
           canStopTools={canStopTools}
-          defaultExpanded={false}
+          defaultExpanded={defaultCotExpanded}
           isLoadingDetail={isLoadingDetail}
           isStreaming={isStreaming}
           onRequestDetail={onRequestDetail ? () => onRequestDetail(message) : undefined}

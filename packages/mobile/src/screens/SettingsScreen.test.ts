@@ -1,4 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
+import type { ReactElement } from "react";
+
+vi.mock("react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react")>();
+  return {
+    ...actual,
+    useReducer: <S, A>(_reducer: (state: S, action: A) => S, initialArg: S) => [
+      initialArg,
+      vi.fn(),
+    ],
+    useRef: <T>(initial: T) => ({ current: initial }),
+    useState: <T>(initial: T | (() => T)) => [
+      typeof initial === "function" ? (initial as () => T)() : initial,
+      vi.fn(),
+    ],
+    useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
+    useEffect: vi.fn(),
+  };
+});
 
 vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
@@ -27,13 +46,29 @@ vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Light: "light", Medium: "medium", Heavy: "heavy" },
   NotificationFeedbackType: { Success: "success", Warning: "warning", Error: "error" },
 }));
+vi.mock("../theme/ThemeProvider", () => ({
+  useAppTheme: () => ({
+    theme: createTheme("light", null),
+    themeMode: "system",
+    resolvedScheme: "light",
+    syncServerBrand: true,
+    brandTheme: null,
+    setThemeMode: vi.fn(),
+    setSyncServerBrand: vi.fn(),
+    applyBranding: vi.fn(),
+  }),
+}));
 
+import { SwitchRow } from "../components/ui/UiPrimitives";
+import type { MobileApiClient } from "../mobile-api-client";
 import { createTheme } from "../theme/tokens";
+import type { MobilePreferences } from "../types/mobile";
 import {
   canSubmitPersonalSettings,
   InfoRow,
   initialPersonalSettingsState as initial,
   personalSettingsReducer as reduce,
+  SettingsScreen,
 } from "./SettingsScreen";
 
 function loadScoped(scope: number) {
@@ -134,5 +169,88 @@ describe("设置页个人设置同步状态", () => {
     expect(valueNode.props.style).toContainEqual(
       expect.objectContaining({ flexShrink: 1 }),
     );
+  });
+});
+
+function walkElements(node: unknown, visitor: (el: ReactElement<any>) => void) {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    for (const child of node) walkElements(child, visitor);
+    return;
+  }
+  const el = node as ReactElement<any>;
+  if (el.props) {
+    visitor(el);
+    if (el.props.children) {
+      walkElements(el.props.children, visitor);
+    }
+  }
+}
+
+function makePreferences(overrides: Partial<MobilePreferences> = {}): MobilePreferences {
+  return {
+    themeMode: "system",
+    syncServerBrand: true,
+    hapticsEnabled: true,
+    voiceLocale: "zh-CN",
+    defaultReasoningEnabled: true,
+    defaultCotExpanded: false,
+    defaultReasoningEffort: "unset",
+    defaultWebSearchEnabled: false,
+    defaultPythonToolEnabled: false,
+    defaultDeepResearchEnabled: false,
+    webSearchScope: "",
+    ...overrides,
+  };
+}
+
+describe("SettingsScreen 默认展开思维链开关", () => {
+  it("渲染默认展开思维链 SwitchRow，绑定 preferences.defaultCotExpanded 并在切换时更新偏好", () => {
+    const findCotRow = (defaultCotExpanded: boolean, onUpdatePreferences = vi.fn()) => {
+      const tree = SettingsScreen({
+        apiClient: {} as MobileApiClient,
+        user: { id: 1, username: "alice", role: "USER", status: "ACTIVE" },
+        activeServer: null,
+        preferences: makePreferences({ defaultCotExpanded }),
+        onUpdatePreferences,
+        onOpenServers: vi.fn(),
+        onLogout: vi.fn(),
+        onBack: vi.fn(),
+        isLoggingOut: false,
+      });
+      const switchRows: Array<ReactElement<any>> = [];
+      walkElements(tree, (el) => {
+        if (el.type === SwitchRow) {
+          switchRows.push(el);
+        }
+      });
+      return {
+        row: switchRows.find((el) => el.props.title === "默认展开思维链"),
+        switchRows,
+        onUpdatePreferences,
+      };
+    };
+
+    const offResult = findCotRow(false);
+    expect(offResult.row).toBeDefined();
+    expect(offResult.row?.props.value).toBe(false);
+    expect(offResult.row?.props.subtitle).toContain("折叠为单行摘要");
+
+    const reasoningIdx = offResult.switchRows.findIndex(
+      (el) => el.props.title === "新对话默认深度思考",
+    );
+    const cotIdx = offResult.switchRows.findIndex(
+      (el) => el.props.title === "默认展开思维链",
+    );
+    expect(reasoningIdx).toBeGreaterThanOrEqual(0);
+    expect(cotIdx).toBe(reasoningIdx + 1);
+
+    offResult.row?.props.onValueChange(true);
+    expect(offResult.onUpdatePreferences).toHaveBeenCalledWith({ defaultCotExpanded: true });
+
+    const onResult = findCotRow(true);
+    expect(onResult.row?.props.value).toBe(true);
+    onResult.row?.props.onValueChange(false);
+    expect(onResult.onUpdatePreferences).toHaveBeenCalledWith({ defaultCotExpanded: false });
   });
 });

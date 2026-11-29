@@ -27,6 +27,7 @@ import {
   isSafeExternalUrl,
   resolveItemExpanded,
   resolveTimelineLevel,
+  shouldRequestCotDetail,
   toggleAllItemsExpanded,
   toggleSingleItemExpanded,
   toggleTimelineCollapsed,
@@ -86,7 +87,7 @@ export function CotTimeline({
     [reasoningRaw, toolEvents, isStreaming, reasoningDurationSeconds],
   );
 
-  const [expandState, setExpandState] = useState(() => createInitialExpandState(defaultExpanded));
+  const [expandState, setExpandState] = useState(() => createInitialExpandState());
   const [detailSelection, setDetailSelection] = useState<DetailModalSelection | null>(null);
 
   const level = resolveTimelineLevel(expandState, defaultExpanded, isStreaming);
@@ -99,15 +100,20 @@ export function CotTimeline({
     requestDetailRef.current = onRequestDetail;
   }, [onRequestDetail]);
 
-  // 只在「收起 → 展开」这一刻按需拉取完整详情；挂载时已展开（流式中）不请求，
-  // 此时 trace 事件本身就是完整的。
-  const wasOpenRef = useRef(isOpen);
+  // 当时间轴处于展开态且非流式时按需拉取一次完整详情（含 defaultExpanded=true 的历史消息），
+  // 绝不在 isStreaming === true 时触发，收起后再展开可再次请求。
+  const didRequestOnOpenRef = useRef(false);
   useEffect(() => {
-    if (isOpen && !wasOpenRef.current) {
+    const decision = shouldRequestCotDetail({
+      isOpen,
+      isStreaming,
+      didRequestOnOpen: didRequestOnOpenRef.current,
+    });
+    didRequestOnOpenRef.current = decision.nextDidRequestOnOpen;
+    if (decision.shouldRequest) {
       void requestDetailRef.current?.();
     }
-    wasOpenRef.current = isOpen;
-  }, [isOpen]);
+  }, [isOpen, isStreaming]);
 
   if (!viewModel.hasContent) {
     return null;
@@ -118,6 +124,7 @@ export function CotTimeline({
     viewModel.expandableKeys,
     viewModel.autoExpandKeys,
     defaultExpanded,
+    viewModel.reasoningKeys,
   );
 
   const handleToggleBar = () => {
@@ -131,6 +138,7 @@ export function CotTimeline({
         viewModel.expandableKeys,
         viewModel.autoExpandKeys,
         defaultExpanded,
+        viewModel.reasoningKeys,
       ),
     );
   };
@@ -142,6 +150,7 @@ export function CotTimeline({
         key,
         viewModel.autoExpandKeys.has(key),
         defaultExpanded,
+        viewModel.reasoningKeys.has(key),
       ),
     );
   };
@@ -314,6 +323,7 @@ export function CotTimeline({
                 step.key,
                 viewModel.autoExpandKeys.has(step.key),
                 defaultExpanded,
+                step.kind === "reasoning",
               );
 
               return (

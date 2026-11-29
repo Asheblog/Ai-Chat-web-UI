@@ -127,6 +127,7 @@ export type MobilePreferences = {
   hapticsEnabled: boolean;
   voiceLocale: string;
   defaultReasoningEnabled: boolean;
+  defaultCotExpanded: boolean;
   defaultReasoningEffort: ReasoningEffort;
   defaultWebSearchEnabled: boolean;
   defaultPythonToolEnabled: boolean;

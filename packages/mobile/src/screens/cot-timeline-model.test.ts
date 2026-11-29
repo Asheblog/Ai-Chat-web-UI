@@ -35,6 +35,7 @@ import {
   resolveCompressedRoleLabel,
   resolveItemExpanded,
   resolveTimelineLevel,
+  shouldRequestCotDetail,
   summarizeReasoningText,
   toggleAllItemsExpanded,
   toggleSingleItemExpanded,
@@ -229,10 +230,165 @@ describe("cot-timeline-model", () => {
   });
 
   describe("expand/collapse state machine (全部展开 / 全部收起 fix)", () => {
-    it("defaults to collapsed when completed and outline when streaming", () => {
+    it("Scheme A: defaults to collapsed for both completed and streaming when defaultExpanded=false", () => {
       const state = createInitialExpandState(false);
       expect(resolveTimelineLevel(state, false, false)).toBe("collapsed");
-      expect(resolveTimelineLevel(state, false, true)).toBe("outline");
+      expect(resolveTimelineLevel(state, false, true)).toBe("collapsed");
+    });
+
+    it("resolves defaultExpanded=true to outline for both streaming and completed, expanding reasoning only", () => {
+      const vm = buildCotTimelineViewModel({
+        reasoningRaw: "先分析问题，再检索资料。",
+        toolEvents: [
+          makeToolEvent({
+            id: "done-tool",
+            callId: "call-done",
+            status: "success",
+            stage: "result",
+            details: { reasoningOffsetStart: 5 },
+          }),
+          makeToolEvent({
+            id: "run-tool",
+            callId: "call-run",
+            tool: "python_runner",
+            identifier: "python_runner",
+            status: "running",
+            stage: "start",
+            details: { reasoningOffsetStart: 5 },
+          }),
+          makeToolEvent({
+            id: "grp-read-1",
+            callId: "call-gr-1",
+            tool: "read_url",
+            identifier: "read_url",
+            status: "success",
+            stage: "result",
+            details: { reasoningOffsetStart: 12 },
+          }),
+          makeToolEvent({
+            id: "grp-read-2",
+            callId: "call-gr-2",
+            tool: "read_url",
+            identifier: "read_url",
+            status: "success",
+            stage: "result",
+            details: { reasoningOffsetStart: 12 },
+          }),
+        ],
+        isStreaming: true,
+      });
+
+      expect(vm.reasoningKeys).toEqual(new Set(["r:0", "r:5"]));
+      const state = createInitialExpandState(true);
+      expect(state).toEqual({ timelineLevel: null, allItemsDefault: null, itemExpanded: {} });
+      expect(resolveTimelineLevel(state, true, false)).toBe("outline");
+      expect(resolveTimelineLevel(state, true, true)).toBe("outline");
+
+      // Reasoning expands by default when defaultExpanded=true; completed tool & toolGroup stay compact; in_flight autoExpands
+      expect(
+        resolveItemExpanded(state, "r:0", vm.autoExpandKeys.has("r:0"), true, vm.reasoningKeys.has("r:0")),
+      ).toBe(true);
+      expect(
+        resolveItemExpanded(state, "r:5", vm.autoExpandKeys.has("r:5"), true, vm.reasoningKeys.has("r:5")),
+      ).toBe(true);
+      expect(
+        resolveItemExpanded(
+          state,
+          "op:done-tool",
+          vm.autoExpandKeys.has("op:done-tool"),
+          true,
+          vm.reasoningKeys.has("op:done-tool"),
+        ),
+      ).toBe(false);
+      expect(
+        resolveItemExpanded(
+          state,
+          "grp:read_url:12",
+          vm.autoExpandKeys.has("grp:read_url:12"),
+          true,
+          vm.reasoningKeys.has("grp:read_url:12"),
+        ),
+      ).toBe(false);
+      expect(
+        resolveItemExpanded(
+          state,
+          "op:run-tool",
+          vm.autoExpandKeys.has("op:run-tool"),
+          true,
+          vm.reasoningKeys.has("op:run-tool"),
+        ),
+      ).toBe(true);
+    });
+
+    it("reacts immediately to defaultExpanded flips on un-toggled state while preserving manual choice", () => {
+      const untouched = createInitialExpandState(false);
+      expect(resolveTimelineLevel(untouched, false, false)).toBe("collapsed");
+      expect(resolveTimelineLevel(untouched, true, false)).toBe("outline");
+      expect(resolveTimelineLevel(untouched, false, true)).toBe("collapsed");
+      expect(resolveTimelineLevel(untouched, true, true)).toBe("outline");
+
+      // User manually opens while defaultExpanded=false -> stays open even if setting stays false
+      const manuallyOpened = toggleTimelineCollapsed(untouched, false, false).nextState;
+      expect(resolveTimelineLevel(manuallyOpened, false, false)).toBe("outline");
+      expect(resolveTimelineLevel(manuallyOpened, true, false)).toBe("outline");
+
+      // User manually closes while defaultExpanded=true -> stays collapsed even while setting is true
+      const manuallyClosed = toggleTimelineCollapsed(untouched, true, false).nextState;
+      expect(resolveTimelineLevel(manuallyClosed, true, false)).toBe("collapsed");
+      expect(resolveTimelineLevel(manuallyClosed, false, false)).toBe("collapsed");
+    });
+
+    it("handles toggleAllItemsExpanded and toggleSingleItemExpanded with defaultExpanded=true and mixed steps", () => {
+      const keys = ["r:0", "op:tool-1"];
+      const autoKeys = new Set<string>();
+      const reasoningKeys = new Set<string>(["r:0"]);
+      let state = createInitialExpandState(true);
+
+      // Initially r:0 is expanded via defaultExpanded+isReasoning, op:tool-1 is compact
+      expect(resolveItemExpanded(state, "r:0", false, true, true)).toBe(true);
+      expect(resolveItemExpanded(state, "op:tool-1", false, true, false)).toBe(false);
+      expect(areAllItemsExpanded(state, keys, autoKeys, true, reasoningKeys)).toBe(false);
+
+      // If only reasoning exists, areAllItemsExpanded is already true -> button offers 全部收起
+      expect(areAllItemsExpanded(state, ["r:0"], autoKeys, true, reasoningKeys)).toBe(true);
+
+      // Click 全部展开 on mixed steps -> expands all
+      state = toggleAllItemsExpanded(state, keys, autoKeys, true, reasoningKeys);
+      expect(areAllItemsExpanded(state, keys, autoKeys, true, reasoningKeys)).toBe(true);
+      expect(resolveItemExpanded(state, "op:tool-1", false, true, false)).toBe(true);
+
+      // Click 全部收起 -> collapses all (including reasoning)
+      state = toggleAllItemsExpanded(state, keys, autoKeys, true, reasoningKeys);
+      expect(areAllItemsExpanded(state, keys, autoKeys, true, reasoningKeys)).toBe(false);
+      expect(resolveItemExpanded(state, "r:0", false, true, true)).toBe(false);
+      expect(resolveItemExpanded(state, "op:tool-1", false, true, false)).toBe(false);
+
+      // Single-step toggle on reasoning re-expands only r:0
+      state = toggleSingleItemExpanded(state, "r:0", false, true, true);
+      expect(resolveItemExpanded(state, "r:0", false, true, true)).toBe(true);
+      expect(resolveItemExpanded(state, "op:tool-1", false, true, false)).toBe(false);
+    });
+
+    it("hydrates full detail only when isOpen && !isStreaming, once per open session", () => {
+      // Never hydrate while streaming even when open
+      expect(
+        shouldRequestCotDetail({ isOpen: true, isStreaming: true, didRequestOnOpen: false }),
+      ).toEqual({ shouldRequest: false, nextDidRequestOnOpen: false });
+
+      // Completed & open -> hydrates once
+      expect(
+        shouldRequestCotDetail({ isOpen: true, isStreaming: false, didRequestOnOpen: false }),
+      ).toEqual({ shouldRequest: true, nextDidRequestOnOpen: true });
+
+      // Subsequent renders while still open -> do not repeat
+      expect(
+        shouldRequestCotDetail({ isOpen: true, isStreaming: false, didRequestOnOpen: true }),
+      ).toEqual({ shouldRequest: false, nextDidRequestOnOpen: true });
+
+      // Collapsing resets the guard so re-opening can hydrate again
+      expect(
+        shouldRequestCotDetail({ isOpen: false, isStreaming: false, didRequestOnOpen: true }),
+      ).toEqual({ shouldRequest: false, nextDidRequestOnOpen: false });
     });
 
     it("fires didExpand=true only when opening from collapsed", () => {
@@ -249,37 +405,38 @@ describe("cot-timeline-model", () => {
     it("toggling one item after 全部展开 does NOT snap other items back to collapsed", () => {
       const keys = ["r:0", "op:tool-1", "op:tool-2"];
       const autoKeys = new Set<string>();
+      const reasoningKeys = new Set<string>(["r:0"]);
       let state = createInitialExpandState(false);
 
       // Click 全部展开
-      state = toggleAllItemsExpanded(state, keys, autoKeys, false);
-      expect(areAllItemsExpanded(state, keys, autoKeys, false)).toBe(true);
-      expect(resolveItemExpanded(state, "r:0", false, false)).toBe(true);
-      expect(resolveItemExpanded(state, "op:tool-1", false, false)).toBe(true);
-      expect(resolveItemExpanded(state, "op:tool-2", false, false)).toBe(true);
+      state = toggleAllItemsExpanded(state, keys, autoKeys, false, reasoningKeys);
+      expect(areAllItemsExpanded(state, keys, autoKeys, false, reasoningKeys)).toBe(true);
+      expect(resolveItemExpanded(state, "r:0", false, false, true)).toBe(true);
+      expect(resolveItemExpanded(state, "op:tool-1", false, false, false)).toBe(true);
+      expect(resolveItemExpanded(state, "op:tool-2", false, false, false)).toBe(true);
 
       // Toggle ONLY op:tool-1 to collapse it
-      state = toggleSingleItemExpanded(state, "op:tool-1", false, false);
-      expect(resolveItemExpanded(state, "op:tool-1", false, false)).toBe(false);
+      state = toggleSingleItemExpanded(state, "op:tool-1", false, false, false);
+      expect(resolveItemExpanded(state, "op:tool-1", false, false, false)).toBe(false);
       // Other items MUST stay expanded!
-      expect(resolveItemExpanded(state, "r:0", false, false)).toBe(true);
-      expect(resolveItemExpanded(state, "op:tool-2", false, false)).toBe(true);
-      expect(areAllItemsExpanded(state, keys, autoKeys, false)).toBe(false);
+      expect(resolveItemExpanded(state, "r:0", false, false, true)).toBe(true);
+      expect(resolveItemExpanded(state, "op:tool-2", false, false, false)).toBe(true);
+      expect(areAllItemsExpanded(state, keys, autoKeys, false, reasoningKeys)).toBe(false);
 
       // Click 全部展开 again -> expands all including op:tool-1
-      state = toggleAllItemsExpanded(state, keys, autoKeys, false);
-      expect(areAllItemsExpanded(state, keys, autoKeys, false)).toBe(true);
+      state = toggleAllItemsExpanded(state, keys, autoKeys, false, reasoningKeys);
+      expect(areAllItemsExpanded(state, keys, autoKeys, false, reasoningKeys)).toBe(true);
 
       // Click 全部收起 -> collapses all
-      state = toggleAllItemsExpanded(state, keys, autoKeys, false);
-      expect(areAllItemsExpanded(state, keys, autoKeys, false)).toBe(false);
-      expect(resolveItemExpanded(state, "r:0", false, false)).toBe(false);
-      expect(resolveItemExpanded(state, "op:tool-1", false, false)).toBe(false);
+      state = toggleAllItemsExpanded(state, keys, autoKeys, false, reasoningKeys);
+      expect(areAllItemsExpanded(state, keys, autoKeys, false, reasoningKeys)).toBe(false);
+      expect(resolveItemExpanded(state, "r:0", false, false, true)).toBe(false);
+      expect(resolveItemExpanded(state, "op:tool-1", false, false, false)).toBe(false);
 
       // Expand single item -> only that item opens
-      state = toggleSingleItemExpanded(state, "op:tool-2", false, false);
-      expect(resolveItemExpanded(state, "op:tool-2", false, false)).toBe(true);
-      expect(resolveItemExpanded(state, "r:0", false, false)).toBe(false);
+      state = toggleSingleItemExpanded(state, "op:tool-2", false, false, false);
+      expect(resolveItemExpanded(state, "op:tool-2", false, false, false)).toBe(true);
+      expect(resolveItemExpanded(state, "r:0", false, false, true)).toBe(false);
     });
   });
 
