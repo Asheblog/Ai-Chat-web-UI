@@ -298,6 +298,7 @@ export function mergeRefreshedMessages(
     return {
       ...server,
       stableKey: prev.stableKey ?? server.stableKey,
+      streamedLocally: prev.streamedLocally,
       content: preserveLocalStreamingContent ? prev.content : server.content,
       reasoning,
       reasoningDurationSeconds:
@@ -356,22 +357,22 @@ export function resolveSessionReasoningEffort(
   return systemEffort ?? "unset";
 }
 
-/**
- * 过程详情 hydration 去重：同一消息在一次挂载内只请求一次。
- * CotTimeline 每次展开渲染都会重新触发回调，这里挡住“请求 → loading 状态变化 → 重渲染 → 再请求”的循环。
- */
+export type CotDetailRequests = Readonly<Partial<Record<number, "loading" | "loaded" | "failed">>>;
+
 export function canHydrateMessageDetail(
-  attemptedIds: ReadonlySet<number>,
+  requests: CotDetailRequests,
   messageId: number | string,
-  loading: boolean,
 ): messageId is number {
   return (
     typeof messageId === "number" &&
     Number.isInteger(messageId) &&
     messageId > 0 &&
-    !loading &&
-    !attemptedIds.has(messageId)
+    requests[messageId] === undefined
   );
+}
+
+export function resetFailedCotDetailRequests(requests: CotDetailRequests): CotDetailRequests {
+  return Object.fromEntries(Object.entries(requests).filter(([, status]) => status !== "failed"));
 }
 
 /**

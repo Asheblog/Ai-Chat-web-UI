@@ -23,6 +23,7 @@ export type ChatMessageMetrics = {
 export type ChatMessage = {
   id: number | string;
   stableKey?: string;
+  streamedLocally?: true;
   sessionId: number;
   role: ChatMessageRole | string;
   content: string;

@@ -785,7 +785,7 @@ function buildSummaryView({
   };
 }
 
-export function createInitialExpandState(_defaultExpanded = false): CotExpandState {
+export function createInitialExpandState(): CotExpandState {
   return {
     timelineLevel: null,
     allItemsDefault: null,
@@ -796,21 +796,18 @@ export function createInitialExpandState(_defaultExpanded = false): CotExpandSta
 export function resolveTimelineLevel(
   state: CotExpandState,
   defaultExpanded: boolean,
-  isStreaming: boolean,
 ): CotTimelineLevel {
   return resolveCotTimelineLevel({
     preference: state.timelineLevel,
     defaultLevel: defaultExpanded ? "outline" : "collapsed",
-    isStreaming,
   });
 }
 
 export function toggleTimelineCollapsed(
   state: CotExpandState,
   defaultExpanded: boolean,
-  isStreaming: boolean,
 ): { nextState: CotExpandState; didExpand: boolean } {
-  const current = resolveTimelineLevel(state, defaultExpanded, isStreaming);
+  const current = resolveTimelineLevel(state, defaultExpanded);
   const next = toggleCotTimelineLevel(current);
   return {
     nextState: {
@@ -872,7 +869,7 @@ export function toggleAllItemsExpanded(
   );
   const target = !currentlyAllExpanded;
   return {
-    timelineLevel: target ? "expanded" : "outline",
+    ...state,
     allItemsDefault: target,
     itemExpanded: {},
   };
@@ -898,19 +895,25 @@ export function toggleSingleItemExpanded(
 export function shouldRequestCotDetail({
   isOpen,
   isStreaming,
+  canRequestDetail,
   didRequestOnOpen,
+  autoRequestDetail = true,
+  manuallyOpened = false,
 }: {
   isOpen: boolean;
   isStreaming: boolean;
+  canRequestDetail: boolean;
   didRequestOnOpen: boolean;
+  autoRequestDetail?: boolean;
+  manuallyOpened?: boolean;
 }): { shouldRequest: boolean; nextDidRequestOnOpen: boolean } {
-  if (isOpen && !isStreaming) {
+  if (isOpen && !isStreaming && canRequestDetail && (autoRequestDetail || manuallyOpened)) {
     if (!didRequestOnOpen) {
       return { shouldRequest: true, nextDidRequestOnOpen: true };
     }
     return { shouldRequest: false, nextDidRequestOnOpen: true };
   }
-  if (!isOpen) {
+  if (!isOpen || !canRequestDetail) {
     return { shouldRequest: false, nextDidRequestOnOpen: false };
   }
   return { shouldRequest: false, nextDidRequestOnOpen: didRequestOnOpen };

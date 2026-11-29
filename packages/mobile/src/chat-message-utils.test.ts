@@ -8,6 +8,7 @@ import {
   buildComposerSkillsPayload,
   buildWorkspaceFileManifest,
   canHydrateMessageDetail,
+  resetFailedCotDetailRequests,
   deriveSessionTitle,
   findReplyTargetUserId,
   formatQuotedReplyContent,
@@ -176,6 +177,7 @@ describe("chat-message-utils", () => {
         ...baseMessage,
         id: 42,
         stableKey: "local-assistant-1",
+        streamedLocally: true,
         clientMessageId: "assistant-client-42",
         reasoning: "完整思考链",
         reasoningDurationSeconds: 12,
@@ -221,6 +223,7 @@ describe("chat-message-utils", () => {
     const merged = mergeRefreshedMessages(inMemory, fromServer);
     expect(merged).toHaveLength(1);
     expect(merged[0].stableKey).toBe("local-assistant-1");
+    expect(merged[0].streamedLocally).toBe(true);
     expect(merged[0].reasoning).toBe("完整思考链");
     expect(merged[0].reasoningDurationSeconds).toBe(12);
     expect(merged[0].toolEvents?.[0].hits).toEqual([{ title: "Hit 1", url: "https://example.com" }]);
@@ -372,14 +375,19 @@ describe("chat-message-utils", () => {
   });
 
   it("过程详情只 hydrate 一次，挡住展开面板的重复请求", () => {
-    const attempted = new Set<number>();
-    expect(canHydrateMessageDetail(attempted, 12, false)).toBe(true);
-    attempted.add(12);
-    expect(canHydrateMessageDetail(attempted, 12, false)).toBe(false);
-    expect(canHydrateMessageDetail(attempted, 13, true)).toBe(false);
-    expect(canHydrateMessageDetail(attempted, "local-assistant-1", false)).toBe(false);
-    expect(canHydrateMessageDetail(attempted, 0, false)).toBe(false);
-    expect(canHydrateMessageDetail(attempted, 1.5, false)).toBe(false);
+    const requests = { 12: "loaded", 13: "loading", 14: "failed" } as const;
+    expect(canHydrateMessageDetail(requests, 11)).toBe(true);
+    expect(canHydrateMessageDetail(requests, 12)).toBe(false);
+    expect(canHydrateMessageDetail(requests, 13)).toBe(false);
+    expect(canHydrateMessageDetail(requests, 14)).toBe(false);
+    expect(canHydrateMessageDetail(requests, "local-assistant-1")).toBe(false);
+    expect(canHydrateMessageDetail(requests, 0)).toBe(false);
+    expect(canHydrateMessageDetail(requests, 1.5)).toBe(false);
+  });
+
+  it("刷新只重新开放失败的过程详情请求，保留完成和在途请求", () => {
+    const requests = { 12: "loaded", 13: "loading", 14: "failed" } as const;
+    expect(resetFailedCotDetailRequests(requests)).toEqual({ 12: "loaded", 13: "loading" });
   });
 
   it("刷新最新页保留已加载的更早历史，不复活窗口内被删除的回复", () => {

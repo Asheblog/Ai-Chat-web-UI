@@ -534,6 +534,7 @@ export function MessageBubble({
 
       {hasTimeline ? (
         <CotTimeline
+          autoRequestDetail={!message.streamedLocally}
           canStopTools={canStopTools}
           defaultExpanded={defaultCotExpanded}
           isLoadingDetail={isLoadingDetail}
