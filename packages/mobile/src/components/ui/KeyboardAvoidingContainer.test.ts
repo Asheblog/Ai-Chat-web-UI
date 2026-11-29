@@ -121,19 +121,24 @@ describe("KeyboardAvoidingContainer", () => {
     });
   });
 
-  it("Android 忽略 iOS 偏移；resize 后不重复垫高，隐藏后恢复原样式", () => {
+  it("Android 页面以安全区修正测量原点；resize 后不重复垫高，隐藏后恢复原样式", () => {
     const style = { flex: 1, paddingBottom: 16 };
     const onLayout = vi.fn();
-    const container = KeyboardAvoidingContainer({ style, onLayout, keyboardVerticalOffset: 40 });
+    const container = KeyboardAvoidingContainer({
+      style,
+      onLayout,
+      keyboardVerticalOffset: 60,
+      androidWindowTopInset: 40,
+    });
     const view = () => render(() => container.type(container.props));
     expect(view().type).toBe(View);
     expect(view().props.style).toBe(style);
 
     emit("keyboardDidShow", 498, 294);
     view();
-    expect(view().props.style).toEqual([style, { paddingBottom: 254 }]);
+    expect(view().props.style).toEqual([style, { paddingBottom: 294 }]);
 
-    setWindowBottom(498);
+    setWindowBottom(458);
     view().props.onLayout(layout);
     expect(onLayout).toHaveBeenCalledWith(layout);
     expect(view().props.style).toBe(style);

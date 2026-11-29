@@ -61,6 +61,7 @@ export function EndpointScreen({
 
   return (
     <KeyboardAvoidingContainer
+      androidWindowTopInset={insets.top}
       behavior="padding"
       keyboardVerticalOffset={insets.top}
       style={[styles.flex, { backgroundColor: theme.background }]}

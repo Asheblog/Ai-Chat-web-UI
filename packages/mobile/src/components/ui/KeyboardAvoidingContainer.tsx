@@ -43,12 +43,16 @@ export function useKeyboardVisibility(): boolean {
 }
 
 type KeyboardAvoidingContainerProps = ViewProps &
-  Pick<KeyboardAvoidingViewProps, "behavior" | "enabled" | "keyboardVerticalOffset">;
+  Pick<KeyboardAvoidingViewProps, "behavior" | "enabled" | "keyboardVerticalOffset"> & {
+    /** Top inset omitted by Fabric when measuring the app window; full-screen modals use 0. */
+    androidWindowTopInset?: number;
+  };
 
 export function KeyboardAvoidingContainer({
   behavior = "padding",
   enabled = true,
   keyboardVerticalOffset = 0,
+  androidWindowTopInset = 0,
   ...props
 }: KeyboardAvoidingContainerProps) {
   if (Platform.OS === "ios") {
@@ -62,15 +66,16 @@ export function KeyboardAvoidingContainer({
     );
   }
 
-  return <AndroidKeyboardAvoidingView enabled={enabled} {...props} />;
+  return <AndroidKeyboardAvoidingView enabled={enabled} windowTopInset={androidWindowTopInset} {...props} />;
 }
 
 function AndroidKeyboardAvoidingView({
   enabled,
   onLayout,
   style,
+  windowTopInset,
   ...props
-}: ViewProps & { enabled: boolean }) {
+}: ViewProps & { enabled: boolean; windowTopInset: number }) {
   const keyboard = useKeyboardMetrics();
   const keyboardTop = enabled ? keyboard?.screenY : undefined;
   const view = useRef<View>(null);
@@ -89,7 +94,7 @@ function AndroidKeyboardAvoidingView({
   // Drop only the keyboard inset on hide; keep the caller’s original padding.
   const paddingBottom =
     windowBottom !== undefined && keyboardTop !== undefined
-      ? computeAndroidKeyboardPadding(windowBottom, keyboardTop)
+      ? computeAndroidKeyboardPadding(windowBottom + windowTopInset, keyboardTop)
       : 0;
 
   return (

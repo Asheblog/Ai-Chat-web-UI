@@ -1652,6 +1652,7 @@ export function ChatScreen({
       ) : null}
 
       <KeyboardAvoidingContainer
+        androidWindowTopInset={insets.top}
         behavior="padding"
         keyboardVerticalOffset={containerTopOffset}
         style={styles.flex}

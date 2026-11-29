@@ -196,7 +196,6 @@ export function ChatComposer({
         >
           <ComposerChip
             active={reasoningEnabled}
-            icon="star-four-points"
             label="思考"
             onPress={() => {
               void lightTap();
@@ -206,7 +205,6 @@ export function ChatComposer({
           />
           <ComposerChip
             active={canUseWebSearch && webSearchEnabled}
-            icon="web"
             label="联网"
             muted={!canUseWebSearch}
             onPress={() => {
@@ -217,7 +215,6 @@ export function ChatComposer({
           />
           <ComposerChip
             active={canUsePythonTool && pythonToolEnabled}
-            icon="language-python"
             label="Python"
             muted={!canUsePythonTool}
             onPress={() => {
@@ -228,7 +225,6 @@ export function ChatComposer({
           />
           <ComposerChip
             active={deepResearchEnabled}
-            icon="compass-outline"
             label="深度研究"
             onPress={() => {
               void lightTap();
@@ -417,7 +413,7 @@ function ComposerChip({
   theme,
 }: {
   label: string;
-  icon: keyof typeof MaterialCommunityIcons.glyphMap;
+  icon?: keyof typeof MaterialCommunityIcons.glyphMap;
   active: boolean;
   muted?: boolean;
   onPress: () => void;
@@ -438,11 +434,13 @@ function ComposerChip({
         },
       ]}
     >
-      <MaterialCommunityIcons
-        color={active ? theme.signalText : theme.mutedForeground}
-        name={icon}
-        size={13}
-      />
+      {icon ? (
+        <MaterialCommunityIcons
+          color={active ? theme.signalText : theme.mutedForeground}
+          name={icon}
+          size={13}
+        />
+      ) : null}
       <Text
         numberOfLines={1}
         style={[

@@ -20,6 +20,6 @@ status: accepted
 
 ## 原生软键盘避让
 
-Expo 的 Android 窗口使用 `resize`，弹层有各自的原生窗口。聊天、设置、登录、服务端设置、底部弹层和会话重命名统一使用 `KeyboardAvoidingContainer`。Android 按当前窗口中容器底边和键盘顶边的重叠量补齐，窗口已经缩到键盘顶部时不重复补齐；`keyboardDidHide` 清除避让，保留页面自身的留白。这样绕开 React Native 0.85 把 Android 收起事件交给键盘变化处理函数导致的残留空白。iOS 继续使用原生 `KeyboardAvoidingView`。
+Expo 的 Android 窗口使用 `resize`，弹层有各自的原生窗口。聊天、设置、登录、服务端设置、底部弹层和会话重命名统一使用 `KeyboardAvoidingContainer`。Android 将 Fabric 测得的容器底边换算到键盘事件所在的屏幕坐标，再补齐重叠量。应用页面使用顶部安全区校正原点，铺满系统栏的原生弹层不加这段偏移；窗口已缩到键盘顶部时不重复补齐。`keyboardDidHide` 清除避让，保留页面自身的留白。这样绕开 React Native 0.85 把 Android 收起事件交给键盘变化处理函数导致的残留空白。iOS 继续使用原生 `KeyboardAvoidingView`。
 
 本决定替代 [ADR 0049](0049-desktop-reuses-hosted-web-and-separates-release.md) 中暂停 Android 自动构建和发布的一条：双端需要可复验的安装产物，试装不再依赖长期证书。原 Android 发布身份、历史产物及桌面发布流程均沿用各自的约定。

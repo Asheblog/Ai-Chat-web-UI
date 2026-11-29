@@ -165,7 +165,7 @@ describe("ChatComposer 能力栏、占位提示与暗黑对比度", () => {
     const composerActions: Array<ReactElement<any>> = [];
     const textInputs: Array<ReactElement<any>> = [];
     let inputBoxStyle: StyleRecord[] = [];
-    const chipNodes: Array<{ label: string; accessibilityLabel?: string }> = [];
+    const chipNodes: Array<ReactElement<any>> = [];
 
     walkElements(tree, (el) => {
       if (typeof el.props?.placeholder === "string") {
@@ -176,10 +176,7 @@ describe("ChatComposer 能力栏、占位提示与暗黑对比度", () => {
         labels.push(el.props.label);
       }
       if (typeof el.type === "function" && el.type.name === "ComposerChip") {
-        chipNodes.push({
-          label: el.props.label,
-          accessibilityLabel: el.props.accessibilityLabel,
-        });
+        chipNodes.push(el);
       }
       if (el.props?.accessibilityLabel === "取消引用") {
         replyCloseBtns.push(el);
@@ -196,8 +193,11 @@ describe("ChatComposer 能力栏、占位提示与暗黑对比度", () => {
 
     expect(placeholders).toContain("给 AIChat 发消息…");
     expect(labels).toContain("深度研究");
-    const research = chipNodes.find((chip) => chip.label === "深度研究");
-    expect(research).toBeDefined();
+    const toolsChip = chipNodes.find((chip) => chip.props.label.startsWith("工具"));
+    expect(toolsChip?.props.icon).toBe("tune-variant");
+    for (const chip of chipNodes.filter((chip) => chip !== toolsChip)) {
+      expect(chip.props.icon, chip.props.label).toBeUndefined();
+    }
 
     expect(inputBoxStyle).toContainEqual(expect.objectContaining({ alignItems: "center" }));
     expect(textInputs).toHaveLength(1);

@@ -225,6 +225,7 @@ export function SettingsScreen({
 
   return (
     <KeyboardAvoidingContainer
+      androidWindowTopInset={insets.top}
       behavior="padding"
       keyboardVerticalOffset={insets.top}
       style={[styles.container, { backgroundColor: theme.background }]}
