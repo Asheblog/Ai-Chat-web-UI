@@ -3,7 +3,27 @@ import type { GeneratedImage, ToolCallStatus } from "@aichat/shared/chat-stream-
 import type { ToolEvent } from "@aichat/shared/tool-events";
 import type { Pagination } from "@aichat/shared/api-contract";
 
-export type ReasoningEffort = "low" | "medium" | "high" | "max" | "xhigh";
+export type ReasoningEffort = "low" | "medium" | "high" | "max" | "xhigh" | "unset";
+
+export type MobileSystemSettings = {
+  pythonToolEnable: boolean;
+  webSearchAgentEnable: boolean;
+  webSearchHasApiKey: boolean;
+  webSearchEnabledEngines: string[];
+  webSearchHasApiKeyMetaso: boolean;
+  webSearchScope: string;
+  webSearchIncludeSummary: boolean;
+  webSearchIncludeRaw: boolean;
+  titleSummaryEnabled: boolean;
+  titleSummaryMaxLength: number;
+  taskTraceEnabled: boolean;
+  taskTraceDefaultOn: boolean;
+  reasoningEnabled: boolean;
+  openaiReasoningEffort: ReasoningEffort;
+  ragEnabled?: boolean;
+  knowledgeBaseEnabled?: boolean;
+  chatMaxConcurrentStreams?: number;
+};
 
 export type ServerProfile = {
   id: string;
@@ -84,6 +104,8 @@ export type SessionDocumentItem = {
   fileSize: number;
   status: string;
   chunkCount?: number;
+  workspacePath?: string;
+  source?: "rag" | "workspace";
 };
 
 export type PendingImageAttachment = {
@@ -103,6 +125,9 @@ export type MobilePreferences = {
   defaultReasoningEnabled: boolean;
   defaultReasoningEffort: ReasoningEffort;
   defaultWebSearchEnabled: boolean;
+  defaultPythonToolEnabled: boolean;
+  defaultDeepResearchEnabled: boolean;
+  webSearchScope: string;
 };
 
 export type MobileMessageListMeta = {

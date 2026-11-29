@@ -1,7 +1,9 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useMemo, useState } from "react";
 import {
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -10,6 +12,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { MobileUser } from "../../auth-types";
 import { lightTap } from "../../native/haptics";
@@ -17,7 +20,42 @@ import type { ChatSession } from "../../session-types";
 import type { AppTheme } from "../../theme/tokens";
 import { radii, spacing } from "../../theme/tokens";
 import type { ServerProfile } from "../../types/mobile";
-import { ActionMenuModal, Button, type ActionMenuItem } from "../ui/UiPrimitives";
+import { ActionMenuModal, Button, IconButton, type ActionMenuItem } from "../ui/UiPrimitives";
+
+type DateBucket = {
+  key: "today" | "week" | "earlier";
+  label: string;
+  items: ChatSession[];
+};
+
+function groupRecentSessionsByDate(sessions: ChatSession[], now = new Date()): DateBucket[] {
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfSevenDays = startOfToday - 6 * 24 * 60 * 60 * 1000;
+
+  const today: ChatSession[] = [];
+  const week: ChatSession[] = [];
+  const earlier: ChatSession[] = [];
+
+  for (const session of sessions) {
+    const rawDate = session.lastMessageAt || session.createdAt;
+    const timestamp = rawDate ? new Date(rawDate).getTime() : Number.NaN;
+    if (!Number.isFinite(timestamp)) {
+      earlier.push(session);
+    } else if (timestamp >= startOfToday) {
+      today.push(session);
+    } else if (timestamp >= startOfSevenDays) {
+      week.push(session);
+    } else {
+      earlier.push(session);
+    }
+  }
+
+  const buckets: DateBucket[] = [];
+  if (today.length > 0) buckets.push({ key: "today", label: "今天", items: today });
+  if (week.length > 0) buckets.push({ key: "week", label: "近 7 天", items: week });
+  if (earlier.length > 0) buckets.push({ key: "earlier", label: "更早", items: earlier });
+  return buckets;
+}
 
 type SessionDrawerContentProps = {
   theme: AppTheme;
@@ -65,6 +103,7 @@ export function SessionDrawerContent({
   onOpenServers,
   onClose,
 }: SessionDrawerContentProps) {
+  const insets = useSafeAreaInsets();
   const [search, setSearch] = useState("");
   const [actionTarget, setActionTarget] = useState<ChatSession | null>(null);
   const [renameTarget, setRenameTarget] = useState<ChatSession | null>(null);
@@ -72,7 +111,7 @@ export function SessionDrawerContent({
   const [renameError, setRenameError] = useState<string | null>(null);
   const [isRenaming, setIsRenaming] = useState(false);
 
-  const { pinned, recent } = useMemo(() => {
+  const { pinned, recentBuckets, recentCount } = useMemo(() => {
     const query = search.trim().toLowerCase();
     const filtered = query
       ? sessions.filter((s) =>
@@ -82,9 +121,11 @@ export function SessionDrawerContent({
         )
       : sessions;
 
+    const recentList = filtered.filter((s) => !s.pinnedAt);
     return {
       pinned: filtered.filter((s) => Boolean(s.pinnedAt)),
-      recent: filtered.filter((s) => !s.pinnedAt),
+      recentBuckets: groupRecentSessionsByDate(recentList),
+      recentCount: recentList.length,
     };
   }, [search, sessions]);
 
@@ -157,14 +198,16 @@ export function SessionDrawerContent({
             </Text>
           </View>
           {onClose ? (
-            <Pressable
-              accessibilityLabel="关闭会话列表"
-              accessibilityRole="button"
-              hitSlop={8}
+            <IconButton
+              backgroundColor="transparent"
+              color={theme.tertiaryForeground}
+              icon="close"
+              label="关闭会话列表"
               onPress={onClose}
-            >
-              <MaterialCommunityIcons color={theme.tertiaryForeground} name="close" size={20} />
-            </Pressable>
+              size={20}
+              style={styles.closeBtn}
+              theme={theme}
+            />
           ) : null}
         </View>
 
@@ -278,30 +321,45 @@ export function SessionDrawerContent({
           </View>
         ) : null}
 
-        <View style={styles.group}>
-          <Text style={[styles.groupTitle, { color: theme.tertiaryForeground }]}>
-            最近对话 ({recent.length})
-          </Text>
-          {recent.length === 0 ? (
+        {recentCount === 0 ? (
+          <View style={styles.group}>
+            <Text style={[styles.groupTitle, { color: theme.tertiaryForeground }]}>
+              最近对话 (0)
+            </Text>
             <Text style={[styles.emptyText, { color: theme.tertiaryForeground }]}>
               {search ? "未找到匹配的会话" : "暂无会话，点击上方按钮开始"}
             </Text>
-          ) : (
-            recent.map((s) => (
-              <DrawerRow
-                key={s.id}
-                active={s.id === activeSessionId}
-                onMore={() => setActionTarget(s)}
-                onPress={() => onSelectSession(s)}
-                session={s}
-                theme={theme}
-              />
-            ))
-          )}
-        </View>
+          </View>
+        ) : (
+          recentBuckets.map((bucket) => (
+            <View key={bucket.key} style={styles.group}>
+              <Text style={[styles.groupTitle, { color: theme.tertiaryForeground }]}>
+                {bucket.label} ({bucket.items.length})
+              </Text>
+              {bucket.items.map((s) => (
+                <DrawerRow
+                  key={s.id}
+                  active={s.id === activeSessionId}
+                  onMore={() => setActionTarget(s)}
+                  onPress={() => onSelectSession(s)}
+                  session={s}
+                  theme={theme}
+                />
+              ))}
+            </View>
+          ))
+        )}
       </ScrollView>
 
-      <View style={[styles.footer, { borderTopColor: theme.border }]}>
+      <View
+        style={[
+          styles.footer,
+          {
+            borderTopColor: theme.border,
+            paddingBottom: Math.max(spacing.md, insets.bottom + spacing.xs),
+          },
+        ]}
+      >
         <Pressable
           onPress={onOpenServers}
           style={[styles.serverPill, { backgroundColor: theme.surfaceSubtle, borderColor: theme.border }]}
@@ -356,14 +414,20 @@ export function SessionDrawerContent({
         transparent
         visible={Boolean(renameTarget)}
       >
-        <View style={[styles.renameOverlay, { backgroundColor: theme.scrim }]}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "padding"}
+          style={[styles.renameOverlay, { backgroundColor: theme.scrim }]}
+        >
+          <Pressable onPress={closeRename} style={StyleSheet.absoluteFill} />
           <View style={[styles.renameCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
             <Text style={[styles.renameTitle, { color: theme.foreground }]}>重命名会话</Text>
             <TextInput
               autoFocus
               onChangeText={setRenameText}
+              onSubmitEditing={() => void handleConfirmRename()}
               placeholder="输入新的会话标题"
               placeholderTextColor={theme.tertiaryForeground}
+              returnKeyType="done"
               style={[
                 styles.renameInput,
                 { backgroundColor: theme.background, borderColor: theme.borderStrong, color: theme.foreground },
@@ -397,7 +461,7 @@ export function SessionDrawerContent({
               />
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
@@ -500,6 +564,10 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: "800",
   },
+  closeBtn: {
+    height: 44,
+    width: 44,
+  },
   searchBox: {
     alignItems: "center",
     borderRadius: radii.md,
@@ -562,10 +630,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     borderRadius: radii.md,
     borderWidth: StyleSheet.hairlineWidth,
-    columnGap: 8,
+    columnGap: 4,
     flexDirection: "row",
-    paddingHorizontal: 10,
-    paddingVertical: 10,
+    paddingLeft: 10,
+    paddingRight: 2,
+    paddingVertical: 6,
   },
   rowTextCol: {
     flex: 1,
@@ -584,7 +653,10 @@ const styles = StyleSheet.create({
     fontSize: 11,
   },
   moreBtn: {
-    padding: 4,
+    alignItems: "center",
+    height: 44,
+    justifyContent: "center",
+    width: 44,
   },
   footer: {
     borderTopWidth: StyleSheet.hairlineWidth,
@@ -645,9 +717,9 @@ const styles = StyleSheet.create({
   settingsBtn: {
     alignItems: "center",
     borderRadius: radii.md,
-    height: 36,
+    height: 44,
     justifyContent: "center",
-    width: 36,
+    width: 44,
   },
   renameOverlay: {
     alignItems: "center",

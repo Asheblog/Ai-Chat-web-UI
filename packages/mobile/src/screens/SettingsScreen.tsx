@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Constants from "expo-constants";
 
 import type { MobileUser } from "../auth-types";
@@ -132,6 +134,7 @@ export function SettingsScreen({
   isLoggingOut: boolean;
 }) {
   const { theme, themeMode, setThemeMode, syncServerBrand, setSyncServerBrand } = useAppTheme();
+  const insets = useSafeAreaInsets();
 
   const [personal, dispatchPersonal] = useReducer(
     personalSettingsReducer,
@@ -206,6 +209,13 @@ export function SettingsScreen({
     }
   }, [apiClient, personal]);
 
+  const handleLogoutPress = useCallback(() => {
+    Alert.alert("退出当前账号", "确定要退出当前账号吗？本地保存的登录凭证将被清除。", [
+      { text: "取消", style: "cancel" },
+      { text: "退出", style: "destructive", onPress: onLogout },
+    ]);
+  }, [onLogout]);
+
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
       <View
@@ -220,7 +230,10 @@ export function SettingsScreen({
       </View>
 
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: Math.max(spacing["2xl"], insets.bottom + spacing.lg) },
+        ]}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
@@ -260,7 +273,7 @@ export function SettingsScreen({
           </Text>
           {personal.status === "loading" ? (
             <SurfaceCard theme={theme}>
-              <View style={styles.promptWrap}>
+              <View style={styles.personalLoadingWrap}>
                 <ActivityIndicator color={theme.primary} />
                 <Text style={[styles.statusText, { color: theme.tertiaryForeground }]}>
                   正在读取服务端个人设置…
@@ -415,7 +428,7 @@ export function SettingsScreen({
             icon="logout"
             label="退出当前账号"
             loading={isLoggingOut}
-            onPress={onLogout}
+            onPress={handleLogoutPress}
             theme={theme}
             variant="danger"
           />
@@ -425,7 +438,7 @@ export function SettingsScreen({
   );
 }
 
-function InfoRow({
+export function InfoRow({
   label,
   value,
   theme,
@@ -437,7 +450,7 @@ function InfoRow({
   return (
     <View style={styles.infoRow}>
       <Text style={[styles.infoLabel, { color: theme.tertiaryForeground }]}>{label}</Text>
-      <Text numberOfLines={1} style={[styles.infoValue, { color: theme.foreground }]}>
+      <Text numberOfLines={2} style={[styles.infoValue, { color: theme.foreground }]}>
         {value}
       </Text>
     </View>
@@ -478,6 +491,12 @@ const styles = StyleSheet.create({
   promptWrap: {
     rowGap: 10,
   },
+  personalLoadingWrap: {
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: 220,
+    rowGap: 10,
+  },
   promptLabel: {
     fontSize: 13,
     fontWeight: "600",
@@ -499,18 +518,22 @@ const styles = StyleSheet.create({
     rowGap: 10,
   },
   infoRow: {
-    alignItems: "center",
+    alignItems: "flex-start",
     columnGap: 12,
     flexDirection: "row",
     justifyContent: "space-between",
   },
   infoLabel: {
+    flexShrink: 0,
     fontSize: 13,
+    lineHeight: 19,
   },
   infoValue: {
     flex: 1,
+    flexShrink: 1,
     fontSize: 13,
     fontWeight: "600",
+    lineHeight: 19,
     textAlign: "right",
   },
 });

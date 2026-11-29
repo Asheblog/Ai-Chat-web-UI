@@ -2,16 +2,18 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import type { ReactNode } from "react";
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   View,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { AppTheme } from "../../theme/tokens";
 import { radii, spacing } from "../../theme/tokens";
@@ -115,6 +117,7 @@ export function IconButton({
   backgroundColor,
   size = 20,
   disabled = false,
+  style,
 }: {
   icon: keyof typeof MaterialCommunityIcons.glyphMap;
   label: string;
@@ -124,6 +127,7 @@ export function IconButton({
   backgroundColor?: string;
   size?: number;
   disabled?: boolean;
+  style?: StyleProp<ViewStyle>;
 }) {
   return (
     <Pressable
@@ -139,6 +143,7 @@ export function IconButton({
             backgroundColor ?? (pressed ? theme.surfaceHover : theme.surfaceSubtle),
           opacity: disabled ? 0.45 : 1,
         },
+        style,
       ]}
     >
       <MaterialCommunityIcons
@@ -242,6 +247,10 @@ export function SegmentedControl<T extends string>({
             ]}
           >
             <Text
+              adjustsFontSizeToFit
+              maxFontSizeMultiplier={1.15}
+              minimumFontScale={0.8}
+              numberOfLines={1}
               style={[
                 styles.segmentedText,
                 {
@@ -282,6 +291,45 @@ export function buildSwitchRowAccessibility({
   };
 }
 
+export function CapsuleSwitch({
+  value,
+  theme,
+  accessible,
+  accessibilityElementsHidden,
+  importantForAccessibility,
+  pointerEvents,
+}: {
+  value: boolean;
+  theme: AppTheme;
+  accessible?: boolean;
+  accessibilityElementsHidden?: boolean;
+  importantForAccessibility?: "auto" | "yes" | "no" | "no-hide-descendants";
+  pointerEvents?: "box-none" | "none" | "box-only" | "auto";
+}) {
+  const inactiveTrack = theme.scheme === "dark" ? "#3E4638" : "#C9CBC3";
+  const trackColor = value ? theme.primary : inactiveTrack;
+  const trackBorder = value ? theme.primary : theme.borderStrong;
+
+  return (
+    <View
+      accessibilityElementsHidden={accessibilityElementsHidden}
+      accessible={accessible}
+      importantForAccessibility={importantForAccessibility}
+      pointerEvents={pointerEvents}
+      style={[
+        styles.capsuleTrack,
+        {
+          alignItems: value ? "flex-end" : "flex-start",
+          backgroundColor: trackColor,
+          borderColor: trackBorder,
+        },
+      ]}
+    >
+      <View style={styles.capsuleThumb} />
+    </View>
+  );
+}
+
 export function SwitchRow({
   title,
   subtitle,
@@ -319,15 +367,12 @@ export function SwitchRow({
           </Text>
         ) : null}
       </View>
-      <Switch
+      <CapsuleSwitch
         accessibilityElementsHidden
         accessible={false}
-        disabled={disabled}
         importantForAccessibility="no-hide-descendants"
-        onValueChange={onValueChange}
         pointerEvents="none"
-        thumbColor={theme.surface}
-        trackColor={{ false: theme.borderStrong, true: theme.primary }}
+        theme={theme}
         value={value}
       />
     </Pressable>
@@ -351,6 +396,8 @@ export function BottomSheetModal({
   children: ReactNode;
   headerRight?: ReactNode;
 }) {
+  const insets = useSafeAreaInsets();
+
   return (
     <Modal
       animationType="slide"
@@ -359,12 +406,19 @@ export function BottomSheetModal({
       transparent
       visible={visible}
     >
-      <View style={[styles.sheetOverlay, { backgroundColor: theme.scrim }]}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "padding" : "padding"}
+        style={[styles.sheetOverlay, { backgroundColor: theme.scrim }]}
+      >
         <Pressable onPress={onClose} style={styles.sheetBackdrop} />
         <View
           style={[
             styles.sheetContainer,
-            { backgroundColor: theme.surface, borderColor: theme.border },
+            {
+              backgroundColor: theme.surface,
+              borderColor: theme.border,
+              paddingBottom: Math.max(24, insets.bottom + spacing.sm),
+            },
           ]}
         >
           <View style={[styles.sheetHandle, { backgroundColor: theme.borderStrong }]} />
@@ -390,7 +444,7 @@ export function BottomSheetModal({
             {children}
           </ScrollView>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -416,6 +470,8 @@ export function ActionMenuModal({
   onClose: () => void;
   theme: AppTheme;
 }) {
+  const insets = useSafeAreaInsets();
+
   return (
     <Modal
       animationType="fade"
@@ -427,43 +483,70 @@ export function ActionMenuModal({
         <Pressable onPress={onClose} style={StyleSheet.absoluteFill} />
         <View
           style={[
-            styles.menuCard,
-            { backgroundColor: theme.surface, borderColor: theme.border },
+            styles.menuSheet,
+            {
+              backgroundColor: theme.surface,
+              borderColor: theme.border,
+              paddingBottom: Math.max(spacing.md, insets.bottom + spacing.xs),
+            },
           ]}
         >
+          <View style={[styles.sheetHandle, { backgroundColor: theme.borderStrong }]} />
           {title ? (
-            <Text style={[styles.menuTitle, { color: theme.tertiaryForeground }]}>
-              {title}
-            </Text>
-          ) : null}
-          {items.map((item, idx) => (
-            <Pressable
-              key={item.id}
-              onPress={() => {
-                onClose();
-                item.onPress();
-              }}
-              style={({ pressed }) => [
-                styles.menuItem,
-                idx > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.border } : null,
-                pressed ? { backgroundColor: theme.surfaceSubtle } : null,
-              ]}
-            >
-              <MaterialCommunityIcons
-                color={item.destructive ? theme.danger : theme.foreground}
-                name={item.icon}
-                size={20}
-              />
+            <View style={[styles.menuHeader, { borderBottomColor: theme.border }]}>
               <Text
-                style={[
-                  styles.menuItemText,
-                  { color: item.destructive ? theme.danger : theme.foreground },
+                numberOfLines={2}
+                style={[styles.menuTitle, { color: theme.tertiaryForeground }]}
+              >
+                {title}
+              </Text>
+            </View>
+          ) : null}
+          <View style={styles.menuList}>
+            {items.map((item, idx) => (
+              <Pressable
+                key={item.id}
+                accessibilityRole="button"
+                onPress={() => {
+                  onClose();
+                  item.onPress();
+                }}
+                style={({ pressed }) => [
+                  styles.menuItem,
+                  idx > 0
+                    ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.border }
+                    : null,
+                  pressed ? { backgroundColor: theme.surfaceSubtle } : null,
                 ]}
               >
-                {item.label}
-              </Text>
-            </Pressable>
-          ))}
+                <MaterialCommunityIcons
+                  color={item.destructive ? theme.danger : theme.foreground}
+                  name={item.icon}
+                  size={20}
+                />
+                <Text
+                  style={[
+                    styles.menuItemText,
+                    { color: item.destructive ? theme.danger : theme.foreground },
+                  ]}
+                >
+                  {item.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <View style={[styles.menuCancelDivider, { backgroundColor: theme.backgroundAlt }]} />
+          <Pressable
+            accessibilityLabel="取消"
+            accessibilityRole="button"
+            onPress={onClose}
+            style={({ pressed }) => [
+              styles.menuCancelBtn,
+              pressed ? { backgroundColor: theme.surfaceSubtle } : null,
+            ]}
+          >
+            <Text style={[styles.menuCancelText, { color: theme.mutedForeground }]}>取消</Text>
+          </Pressable>
         </View>
       </View>
     </Modal>
@@ -520,10 +603,30 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: "center",
     minHeight: 36,
-    paddingHorizontal: 8,
+    paddingHorizontal: 4,
   },
   segmentedText: {
     fontSize: 13,
+    textAlign: "center",
+  },
+  capsuleTrack: {
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    height: 24,
+    justifyContent: "center",
+    padding: 2,
+    width: 44,
+  },
+  capsuleThumb: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 10,
+    elevation: 2,
+    height: 20,
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.18,
+    shadowRadius: 2,
+    width: 20,
   },
   switchRow: {
     alignItems: "center",
@@ -597,23 +700,29 @@ const styles = StyleSheet.create({
     rowGap: spacing.md,
   },
   menuOverlay: {
-    alignItems: "center",
     flex: 1,
-    justifyContent: "center",
-    padding: spacing.xl,
+    justifyContent: "flex-end",
   },
-  menuCard: {
-    borderRadius: radii.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    maxWidth: 340,
+  menuSheet: {
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    borderTopWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
     width: "100%",
+  },
+  menuHeader: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
   },
   menuTitle: {
     fontSize: 12,
     fontWeight: "600",
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.md,
+    lineHeight: 18,
+    textAlign: "center",
+  },
+  menuList: {
+    paddingHorizontal: spacing.xs,
   },
   menuItem: {
     alignItems: "center",
@@ -624,7 +733,24 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.md,
   },
   menuItemText: {
+    flex: 1,
+    flexShrink: 1,
     fontSize: 15,
     fontWeight: "500",
+    lineHeight: 20,
+  },
+  menuCancelDivider: {
+    height: 6,
+  },
+  menuCancelBtn: {
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: 50,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+  },
+  menuCancelText: {
+    fontSize: 15,
+    fontWeight: "600",
   },
 });

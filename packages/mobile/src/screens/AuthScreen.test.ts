@@ -8,12 +8,14 @@ vi.mock("react-native", () => ({
   Pressable: () => null,
   ScrollView: () => null,
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
-  Switch: () => null,
   Text: () => null,
   TextInput: () => null,
   View: () => null,
 }));
 vi.mock("@expo/vector-icons", () => ({ MaterialCommunityIcons: () => null }));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 24, left: 0, right: 0 }),
+}));
 vi.mock("expo-haptics", () => ({
   impactAsync: vi.fn(),
   notificationAsync: vi.fn(),

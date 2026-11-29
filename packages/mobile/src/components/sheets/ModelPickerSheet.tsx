@@ -1,5 +1,5 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { selectionTap } from "../../native/haptics";
@@ -12,6 +12,8 @@ export function ModelPickerSheet({
   visible,
   models,
   selectedModelId,
+  selectedConnectionId,
+  disabled = false,
   onSelectModel,
   onClose,
   theme,
@@ -19,11 +21,24 @@ export function ModelPickerSheet({
   visible: boolean;
   models: ModelItem[];
   selectedModelId: string | null;
+  selectedConnectionId?: number | null;
+  disabled?: boolean;
   onSelectModel: (model: ModelItem) => void;
   onClose: () => void;
   theme: AppTheme;
 }) {
   const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    if (!visible) {
+      setQuery("");
+    }
+  }, [visible]);
+
+  const usableCount = useMemo(
+    () => models.filter((m) => m.modelType !== "embedding" && m.accessDecision !== "deny").length,
+    [models],
+  );
 
   const grouped = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -51,7 +66,7 @@ export function ModelPickerSheet({
   return (
     <BottomSheetModal
       onClose={onClose}
-      subtitle={`共 ${models.filter((m) => m.modelType !== "embedding" && m.accessDecision !== "deny").length} 个可用模型`}
+      subtitle={`共 ${usableCount} 个可用模型`}
       theme={theme}
       title="选择对话模型"
       visible={visible}
@@ -64,12 +79,29 @@ export function ModelPickerSheet({
       >
         <MaterialCommunityIcons color={theme.tertiaryForeground} name="magnify" size={18} />
         <TextInput
+          multiline={false}
           onChangeText={setQuery}
-          placeholder="搜索 DeepSeek / Claude / GPT / Gemini…"
+          placeholder="搜索模型名称或通道…"
           placeholderTextColor={theme.tertiaryForeground}
+          returnKeyType="search"
           style={[styles.searchInput, { color: theme.foreground }]}
           value={query}
         />
+        {query.length > 0 ? (
+          <Pressable
+            accessibilityLabel="清除搜索"
+            accessibilityRole="button"
+            hitSlop={8}
+            onPress={() => setQuery("")}
+            style={styles.clearBtn}
+          >
+            <MaterialCommunityIcons
+              color={theme.tertiaryForeground}
+              name="close-circle"
+              size={16}
+            />
+          </Pressable>
+        ) : null}
       </View>
 
       {grouped.length === 0 ? (
@@ -83,12 +115,20 @@ export function ModelPickerSheet({
               {groupName}
             </Text>
             {items.map((model) => {
-              const active =
+              const matchesId =
                 model.id === selectedModelId || model.rawId === selectedModelId;
+              const matchesConnection =
+                selectedConnectionId === undefined || selectedConnectionId === null
+                  ? true
+                  : model.connectionId === selectedConnectionId;
+              const active = Boolean(selectedModelId) && matchesId && matchesConnection;
+
               return (
                 <Pressable
                   key={`${model.connectionId ?? "x"}-${model.id}`}
+                  disabled={disabled}
                   onPress={() => {
+                    if (disabled) return;
                     void selectionTap();
                     onSelectModel(model);
                     onClose();
@@ -98,6 +138,7 @@ export function ModelPickerSheet({
                     {
                       backgroundColor: active ? theme.primarySurface : theme.background,
                       borderColor: active ? theme.primary : theme.border,
+                      opacity: disabled ? 0.55 : 1,
                     },
                   ]}
                 >
@@ -147,12 +188,21 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     columnGap: 8,
     flexDirection: "row",
-    minHeight: 42,
+    height: 44,
     paddingHorizontal: 12,
   },
   searchInput: {
     flex: 1,
     fontSize: 14,
+    includeFontPadding: false,
+    paddingVertical: 0,
+    textAlignVertical: "center",
+  },
+  clearBtn: {
+    alignItems: "center",
+    height: 32,
+    justifyContent: "center",
+    width: 32,
   },
   emptyText: {
     fontSize: 14,

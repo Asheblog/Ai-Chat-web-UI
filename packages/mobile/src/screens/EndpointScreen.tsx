@@ -1,8 +1,8 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useState } from "react";
 import {
+  Alert,
   KeyboardAvoidingView,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,6 +10,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Badge, Button, SurfaceCard } from "../components/ui/UiPrimitives";
 import { lightTap } from "../native/haptics";
@@ -55,18 +56,23 @@ export function EndpointScreen({
   onRemoveProfile,
   onCancelEdit,
 }: EndpointScreenProps) {
+  const insets = useSafeAreaInsets();
   const [showTips, setShowTips] = useState(false);
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
+      behavior="padding"
       style={[styles.flex, { backgroundColor: theme.background }]}
     >
       <ScrollView
-        contentContainerStyle={styles.container}
+        contentContainerStyle={[
+          styles.container,
+          { paddingBottom: Math.max(spacing.xl, insets.bottom + spacing.lg) },
+        ]}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
+        <View style={styles.inner}>
         <View style={styles.hero}>
           <View style={styles.brandRow}>
             <View style={[styles.brandPill, { backgroundColor: theme.primarySurface }]}>
@@ -100,6 +106,12 @@ export function EndpointScreen({
               autoCorrect={false}
               keyboardType="url"
               onChangeText={onEndpointChange}
+              onSubmitEditing={() => {
+                if (canSubmit && !isLoadingStored) {
+                  void lightTap();
+                  onSaveEndpoint();
+                }
+              }}
               placeholder="例如 http://192.168.1.20:3001 或 https://chat.example.com"
               placeholderTextColor={theme.tertiaryForeground}
               returnKeyType="done"
@@ -215,8 +227,23 @@ export function EndpointScreen({
                   </View>
                   <Pressable
                     accessibilityLabel={`移除服务器 ${profile.name}`}
+                    accessibilityRole="button"
                     hitSlop={8}
-                    onPress={() => onRemoveProfile(profile.id)}
+                    onPress={() => {
+                      Alert.alert(
+                        "移除服务器",
+                        `确定要移除「${profile.name}」吗？该服务器的本地登录凭证也会一并清除。`,
+                        [
+                          { text: "取消", style: "cancel" },
+                          {
+                            text: "移除",
+                            style: "destructive",
+                            onPress: () => onRemoveProfile(profile.id),
+                          },
+                        ],
+                      );
+                    }}
+                    style={styles.removeBtn}
                   >
                     <MaterialCommunityIcons
                       color={theme.tertiaryForeground}
@@ -253,6 +280,7 @@ export function EndpointScreen({
             </Text>
           ) : null}
         </Pressable>
+        </View>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -264,7 +292,12 @@ const styles = StyleSheet.create({
   },
   container: {
     padding: spacing.lg,
+  },
+  inner: {
+    alignSelf: "center",
+    maxWidth: 480,
     rowGap: spacing.lg,
+    width: "100%",
   },
   hero: {
     paddingTop: spacing.sm,
@@ -360,6 +393,12 @@ const styles = StyleSheet.create({
   profileUrl: {
     fontFamily: "monospace",
     fontSize: 12,
+  },
+  removeBtn: {
+    alignItems: "center",
+    height: 36,
+    justifyContent: "center",
+    width: 36,
   },
   tipsToggle: {
     borderRadius: radii.md,

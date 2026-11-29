@@ -22,8 +22,9 @@ import { lightTap, successTap } from "../native/haptics";
 import type { ChatSession, ModelItem } from "../session-types";
 import { useAppTheme } from "../theme/ThemeProvider";
 import { spacing } from "../theme/tokens";
-import type { MobilePreferences, ServerProfile } from "../types/mobile";
+import type { MobilePreferences, MobileSystemSettings, ServerProfile } from "../types/mobile";
 import { ChatScreen } from "./ChatScreen";
+import { isDefaultSessionTitle } from "./chat-message-utils";
 import { SettingsScreen } from "./SettingsScreen";
 import { loadAllSessions } from "./workspace-session-loader";
 
@@ -54,7 +55,10 @@ export function WorkspaceScreen({
 
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [models, setModels] = useState<ModelItem[]>([]);
+  const [systemSettings, setSystemSettings] = useState<MobileSystemSettings | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<number | null>(null);
+  const [streamingSessionIds, setStreamingSessionIds] = useState<Record<number, boolean>>({});
+  const [clearSignals, setClearSignals] = useState<Record<number, number>>({});
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshingSessions, setIsRefreshingSessions] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
@@ -109,9 +113,10 @@ export function WorkspaceScreen({
     setErrorMessage(null);
     setErrorKind("load");
 
-    const [sessionRes, modelRes] = await Promise.allSettled([
+    const [sessionRes, modelRes, settingsRes] = await Promise.allSettled([
       loadAllSessions(apiClient),
       apiClient.getModels(),
+      apiClient.getSystemSettings(),
     ]);
 
     const problems: string[] = [];
@@ -147,6 +152,10 @@ export function WorkspaceScreen({
           ? `模型列表加载失败：${modelRes.reason.message}`
           : "模型列表加载失败。",
       );
+    }
+
+    if (settingsRes.status === "fulfilled") {
+      setSystemSettings(settingsRes.value);
     }
 
     if (problems.length > 0) {
@@ -198,10 +207,40 @@ export function WorkspaceScreen({
   }, [loadWorkspace]);
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
+  const isStreamingActiveSession = Boolean(activeSession && streamingSessionIds[activeSession.id]);
+
+  const handleStreamingChange = useCallback((sessionId: number, streaming: boolean) => {
+    setStreamingSessionIds((prev) => {
+      if (Boolean(prev[sessionId]) === streaming) return prev;
+      if (!streaming) {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      }
+      return { ...prev, [sessionId]: true };
+    });
+  }, []);
 
   const handleCreateSession = useCallback(
     async (preferredModel?: ModelItem) => {
       if (creatingRef.current) return;
+
+      if (!preferredModel) {
+        const existingEmpty = sessions.find(
+          (s) =>
+            isDefaultSessionTitle(s.title) &&
+            (s._count?.messages ?? 0) === 0 &&
+            !s.lastMessageAt &&
+            !s.lastMessagePreview &&
+            !streamingSessionIds[s.id],
+        );
+        if (existingEmpty) {
+          setActiveSessionId(existingEmpty.id);
+          setView("chat");
+          setDrawerOpen(false);
+          return;
+        }
+      }
 
       creatingRef.current = true;
       setIsCreating(true);
@@ -222,7 +261,27 @@ export function WorkspaceScreen({
         const usableModels = availableModels.filter(
           (m) => m.modelType !== "embedding" && m.accessDecision !== "deny",
         );
-        const targetModel = preferredModel ?? usableModels[0];
+        const preferredFromUser = user.preferredModel
+          ? usableModels.find((m) => {
+              if (
+                user.preferredModel?.connectionId != null &&
+                user.preferredModel?.rawId
+              ) {
+                return (
+                  m.connectionId === user.preferredModel.connectionId &&
+                  m.rawId === user.preferredModel.rawId
+                );
+              }
+              if (user.preferredModel?.modelId && m.id === user.preferredModel.modelId) {
+                return true;
+              }
+              if (user.preferredModel?.rawId && m.rawId === user.preferredModel.rawId) {
+                return true;
+              }
+              return false;
+            })
+          : undefined;
+        const targetModel = preferredModel ?? preferredFromUser ?? usableModels[0];
         if (!targetModel) {
           showError("暂时无法读取可用对话模型，请稍后重试或检查服务端模型配置。");
           return;
@@ -230,10 +289,14 @@ export function WorkspaceScreen({
 
         const created = await apiClient.createSession({
           modelId: targetModel.id,
+          title: "新的对话",
           rawId: targetModel.rawId,
           connectionId: targetModel.connectionId ?? undefined,
           reasoningEnabled: preferences.defaultReasoningEnabled,
-          reasoningEffort: preferences.defaultReasoningEffort,
+          reasoningEffort:
+            preferences.defaultReasoningEffort !== "unset"
+              ? preferences.defaultReasoningEffort
+              : undefined,
         });
         await successTap();
         setSessions((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
@@ -252,7 +315,10 @@ export function WorkspaceScreen({
       models,
       preferences.defaultReasoningEffort,
       preferences.defaultReasoningEnabled,
+      sessions,
       showError,
+      streamingSessionIds,
+      user.preferredModel,
     ],
   );
 
@@ -260,6 +326,10 @@ export function WorkspaceScreen({
     async (model: ModelItem) => {
       if (!activeSession) {
         await handleCreateSession(model);
+        return;
+      }
+      if (streamingSessionIds[activeSession.id]) {
+        showError("回复生成中，请先停止生成后再切换模型。");
         return;
       }
       try {
@@ -275,7 +345,7 @@ export function WorkspaceScreen({
         showError(error instanceof Error ? error.message : "切换模型失败。");
       }
     },
-    [activeSession, apiClient, handleCreateSession, showError],
+    [activeSession, apiClient, handleCreateSession, showError, streamingSessionIds],
   );
 
   const handleTogglePin = useCallback(
@@ -321,7 +391,24 @@ export function WorkspaceScreen({
           onPress: () => {
             void apiClient
               .clearSessionMessages(session.id)
-              .then(() => loadWorkspace())
+              .then(() => {
+                setSessions((prev) =>
+                  prev.map((item) =>
+                    item.id === session.id
+                      ? {
+                          ...item,
+                          _count: { messages: 0 },
+                          lastMessagePreview: null,
+                          lastMessageAt: null,
+                        }
+                      : item,
+                  ),
+                );
+                setClearSignals((prev) => ({
+                  ...prev,
+                  [session.id]: (prev[session.id] ?? 0) + 1,
+                }));
+              })
               .catch((err) =>
                 showError(err instanceof Error ? err.message : "清空消息失败。"),
               );
@@ -329,7 +416,7 @@ export function WorkspaceScreen({
         },
       ]);
     },
-    [apiClient, loadWorkspace, showError],
+    [apiClient, showError],
   );
 
   const handleDeleteSession = useCallback(
@@ -358,22 +445,6 @@ export function WorkspaceScreen({
     },
     [activeSessionId, apiClient, sessions, showError],
   );
-
-  if (view === "settings") {
-    return (
-      <SettingsScreen
-        activeServer={activeServer}
-        apiClient={apiClient}
-        isLoggingOut={isLoggingOut}
-        onBack={() => setView("chat")}
-        onLogout={onLogout}
-        onOpenServers={onOpenServers}
-        onUpdatePreferences={onUpdatePreferences}
-        preferences={preferences}
-        user={user}
-      />
-    );
-  }
 
   const drawerContent = (
     <SessionDrawerContent
@@ -412,151 +483,186 @@ export function WorkspaceScreen({
   );
 
   return (
-    <View style={[styles.root, { backgroundColor: theme.background }]}>
-      {isTabletSplit ? (
-        <View style={[styles.tabletSidebar, { borderRightColor: theme.border }]}>
-          {drawerContent}
-        </View>
-      ) : null}
-
-      <View style={styles.mainStage}>
-        {errorMessage && !isTabletSplit && !drawerOpen ? (
-          <View
-            accessibilityLiveRegion="polite"
-            accessibilityRole="alert"
-            style={[
-              styles.errorBanner,
-              {
-                backgroundColor: theme.dangerSurface,
-                borderBottomColor: theme.danger,
-              },
-            ]}
-          >
-            <MaterialCommunityIcons
-              color={theme.danger}
-              name="alert-circle-outline"
-              size={16}
-            />
-            <Text style={[styles.errorBannerText, { color: theme.danger }]}>
-              {errorMessage}
-            </Text>
-            {errorKind === "load" && !activeSession ? (
-              <Pressable
-                accessibilityLabel="重新加载工作区"
-                accessibilityRole="button"
-                onPress={() => void loadWorkspace()}
-                style={styles.bannerAction}
-              >
-                <MaterialCommunityIcons color={theme.danger} name="reload" size={16} />
-              </Pressable>
-            ) : null}
-            <Pressable
-              accessibilityLabel="关闭错误提示"
-              accessibilityRole="button"
-              onPress={() => setErrorMessage(null)}
-              style={styles.bannerAction}
-            >
-              <MaterialCommunityIcons color={theme.danger} name="close" size={16} />
-            </Pressable>
+    <View style={styles.container}>
+      <View
+        style={[
+          styles.root,
+          { backgroundColor: theme.background },
+          view === "settings" ? styles.hidden : null,
+        ]}
+      >
+        {isTabletSplit ? (
+          <View style={[styles.tabletSidebar, { borderRightColor: theme.border }]}>
+            {drawerContent}
           </View>
         ) : null}
 
-        {isLoading ? (
-          <View style={styles.centered}>
-            <ActivityIndicator color={theme.primary} />
-            <Text style={[styles.statusText, { color: theme.mutedForeground }]}>
-              正在同步会话与模型列表…
-            </Text>
-          </View>
-        ) : activeSession ? (
-          <ChatScreen
-            key={activeSession.id}
-            apiClient={apiClient}
-            models={models}
-            onNewChat={() => void handleCreateSession()}
-            onOpenDrawer={() => setDrawerOpen(true)}
-            onOpenModelPicker={() => setModelPickerOpen(true)}
-            onSessionUpdated={(updated) =>
-              setSessions((prev) =>
-                prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
-              )
-            }
-            preferences={preferences}
-            session={activeSession}
-            showDrawerTrigger={!isTabletSplit}
-            theme={theme}
-          />
-        ) : (
-          <View style={styles.emptyStage}>
-            <SurfaceCard theme={theme}>
-              <View style={styles.emptyCard}>
-                <Text style={[styles.emptyTitle, { color: theme.foreground }]}>
-                  欢迎使用 AIChat Mobile
-                </Text>
-                <Text style={[styles.emptySub, { color: theme.mutedForeground }]}>
-                  当前还没有历史会话，点击下方按钮立即开启第一轮对话。
-                </Text>
-                <View style={styles.emptyActions}>
-                  <Button
-                    disabled={isCreating}
-                    icon="plus"
-                    label="新建对话"
-                    loading={isCreating}
-                    onPress={() => void handleCreateSession()}
-                    theme={theme}
-                  />
-                  {!isTabletSplit ? (
+        <View style={styles.mainStage}>
+          {errorMessage && !isTabletSplit && !drawerOpen ? (
+            <View
+              accessibilityLiveRegion="polite"
+              accessibilityRole="alert"
+              style={[
+                styles.errorBanner,
+                {
+                  backgroundColor: theme.dangerSurface,
+                  borderBottomColor: theme.danger,
+                },
+              ]}
+            >
+              <MaterialCommunityIcons
+                color={theme.danger}
+                name="alert-circle-outline"
+                size={16}
+              />
+              <Text style={[styles.errorBannerText, { color: theme.danger }]}>
+                {errorMessage}
+              </Text>
+              {errorKind === "load" && !activeSession ? (
+                <Pressable
+                  accessibilityLabel="重新加载工作区"
+                  accessibilityRole="button"
+                  onPress={() => void loadWorkspace()}
+                  style={styles.bannerAction}
+                >
+                  <MaterialCommunityIcons color={theme.danger} name="reload" size={16} />
+                </Pressable>
+              ) : null}
+              <Pressable
+                accessibilityLabel="关闭错误提示"
+                accessibilityRole="button"
+                onPress={() => setErrorMessage(null)}
+                style={styles.bannerAction}
+              >
+                <MaterialCommunityIcons color={theme.danger} name="close" size={16} />
+              </Pressable>
+            </View>
+          ) : null}
+
+          {isLoading ? (
+            <View style={styles.centered}>
+              <ActivityIndicator color={theme.primary} />
+              <Text style={[styles.statusText, { color: theme.mutedForeground }]}>
+                正在同步会话与模型列表…
+              </Text>
+            </View>
+          ) : activeSession ? (
+            <ChatScreen
+              key={activeSession.id}
+              apiClient={apiClient}
+              clearSignal={clearSignals[activeSession.id] ?? 0}
+              isAdmin={user.role === "ADMIN"}
+              models={models}
+              onNewChat={() => void handleCreateSession()}
+              onOpenDrawer={() => setDrawerOpen(true)}
+              onOpenModelPicker={() => setModelPickerOpen(true)}
+              onSessionUpdated={(updated) =>
+                setSessions((prev) =>
+                  prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
+                )
+              }
+              onStreamingChange={handleStreamingChange}
+              onUpdatePreferences={onUpdatePreferences}
+              preferences={preferences}
+              session={activeSession}
+              showDrawerTrigger={!isTabletSplit}
+              systemSettings={systemSettings}
+              theme={theme}
+            />
+          ) : (
+            <View style={styles.emptyStage}>
+              <SurfaceCard theme={theme}>
+                <View style={styles.emptyCard}>
+                  <Text style={[styles.emptyTitle, { color: theme.foreground }]}>
+                    欢迎使用 AIChat Mobile
+                  </Text>
+                  <Text style={[styles.emptySub, { color: theme.mutedForeground }]}>
+                    当前还没有历史会话，点击下方按钮立即开启第一轮对话。
+                  </Text>
+                  <View style={styles.emptyActions}>
                     <Button
-                      icon="cog-outline"
-                      label="打开设置"
-                      onPress={() => {
-                        void lightTap();
-                        setView("settings");
-                      }}
+                      disabled={isCreating}
+                      icon="plus"
+                      label="新建对话"
+                      loading={isCreating}
+                      onPress={() => void handleCreateSession()}
                       theme={theme}
-                      variant="secondary"
                     />
-                  ) : null}
+                    {!isTabletSplit ? (
+                      <Button
+                        icon="cog-outline"
+                        label="打开设置"
+                        onPress={() => {
+                          void lightTap();
+                          setView("settings");
+                        }}
+                        theme={theme}
+                        variant="secondary"
+                      />
+                    ) : null}
+                  </View>
                 </View>
-              </View>
-            </SurfaceCard>
+              </SurfaceCard>
+            </View>
+          )}
+        </View>
+
+        {!isTabletSplit && drawerOpen ? (
+          <View style={StyleSheet.absoluteFill}>
+            <Pressable
+              onPress={() => setDrawerOpen(false)}
+              style={[StyleSheet.absoluteFill, { backgroundColor: theme.scrim }]}
+            />
+            <Animated.View
+              style={[
+                styles.mobileDrawer,
+                {
+                  width: drawerWidth,
+                  transform: [{ translateX: slideAnim }],
+                },
+              ]}
+            >
+              {drawerContent}
+            </Animated.View>
           </View>
-        )}
+        ) : null}
+
+        <ModelPickerSheet
+          disabled={isStreamingActiveSession}
+          models={models}
+          onClose={() => setModelPickerOpen(false)}
+          onSelectModel={(model) => void handleSelectModel(model)}
+          selectedConnectionId={activeSession?.connectionId ?? null}
+          selectedModelId={activeSession?.modelRawId ?? null}
+          theme={theme}
+          visible={modelPickerOpen}
+        />
       </View>
 
-      {!isTabletSplit && drawerOpen ? (
-        <View style={StyleSheet.absoluteFill}>
-          <Pressable
-            onPress={() => setDrawerOpen(false)}
-            style={[StyleSheet.absoluteFill, { backgroundColor: theme.scrim }]}
-          />
-          <Animated.View
-            style={[
-              styles.mobileDrawer,
-              {
-                width: drawerWidth,
-                transform: [{ translateX: slideAnim }],
-              },
-            ]}
-          >
-            {drawerContent}
-          </Animated.View>
-        </View>
+      {view === "settings" ? (
+        <SettingsScreen
+          activeServer={activeServer}
+          apiClient={apiClient}
+          isLoggingOut={isLoggingOut}
+          onBack={() => setView("chat")}
+          onLogout={onLogout}
+          onOpenServers={onOpenServers}
+          onUpdatePreferences={onUpdatePreferences}
+          preferences={preferences}
+          user={user}
+        />
       ) : null}
-
-      <ModelPickerSheet
-        models={models}
-        onClose={() => setModelPickerOpen(false)}
-        onSelectModel={(model) => void handleSelectModel(model)}
-        selectedModelId={activeSession?.modelRawId ?? null}
-        theme={theme}
-        visible={modelPickerOpen}
-      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+  },
+  hidden: {
+    display: "none",
+  },
   root: {
     flex: 1,
     flexDirection: "row",

@@ -539,7 +539,10 @@ function MobileRoot() {
   })();
 
   return (
-    <SafeAreaView style={[styles.safeArea, { backgroundColor: theme.background }]}>
+    <SafeAreaView
+      edges={["top", "left", "right"]}
+      style={[styles.safeArea, { backgroundColor: theme.background }]}
+    >
       <StatusBar style={theme.statusBarStyle} />
       {content}
       <ServerManagerSheet

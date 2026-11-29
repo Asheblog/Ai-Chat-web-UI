@@ -1,5 +1,5 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { lightTap } from "../../native/haptics";
 import type { AppTheme } from "../../theme/tokens";
@@ -72,8 +72,23 @@ export function ServerManagerSheet({
                 </View>
                 <Pressable
                   accessibilityLabel={`删除服务器 ${profile.name}`}
+                  accessibilityRole="button"
                   hitSlop={8}
-                  onPress={() => onRemoveProfile(profile.id)}
+                  onPress={() => {
+                    Alert.alert(
+                      "移除服务器",
+                      `确定要移除「${profile.name}」吗？该服务器的本地登录凭证也会一并清除。`,
+                      [
+                        { text: "取消", style: "cancel" },
+                        {
+                          text: "移除",
+                          style: "destructive",
+                          onPress: () => onRemoveProfile(profile.id),
+                        },
+                      ],
+                    );
+                  }}
+                  style={styles.deleteBtn}
                 >
                   <MaterialCommunityIcons
                     color={theme.tertiaryForeground}
@@ -136,5 +151,11 @@ const styles = StyleSheet.create({
   endpoint: {
     fontFamily: "monospace",
     fontSize: 12,
+  },
+  deleteBtn: {
+    alignItems: "center",
+    height: 36,
+    justifyContent: "center",
+    width: 36,
   },
 });

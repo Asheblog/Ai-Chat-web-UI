@@ -3,7 +3,7 @@ import type { ApiResponse } from "@aichat/shared/api-contract";
 
 import type { AuthSession, MobileUser, RegisterResult } from "./auth-types";
 import { parseStreamLines } from "./chat-stream-parser";
-import type { ChatStreamChunk, MessageListPayload, StreamMessagePayload } from "./chat-types";
+import type { ChatMessage, ChatStreamChunk, MessageListPayload, StreamMessagePayload } from "./chat-types";
 import type {
   ChatSession,
   CreateSessionPayload,
@@ -17,7 +17,9 @@ import type {
   BrandingInfo,
   KnowledgeBaseItem,
   McpSessionTool,
+  MobileSystemSettings,
   PersonalSettings,
+  ReasoningEffort,
   SessionDocumentItem,
   SkillOptionItem,
 } from "./types/mobile";
@@ -55,6 +57,162 @@ export type PersonalSettingsUpdatePayload = {
   username?: string;
 };
 
+export type StopToolsResult = {
+  accepted: boolean;
+  reason?: string;
+};
+
+export type WorkspaceFileUploadResult = {
+  filename: string;
+  originalName: string;
+  mimeType: string;
+  fileSize: number;
+  workspacePath: string;
+};
+
+export const DEFAULT_MOBILE_SYSTEM_SETTINGS: MobileSystemSettings = {
+  pythonToolEnable: false,
+  webSearchAgentEnable: false,
+  webSearchHasApiKey: false,
+  webSearchEnabledEngines: [],
+  webSearchHasApiKeyMetaso: false,
+  webSearchScope: "webpage",
+  webSearchIncludeSummary: false,
+  webSearchIncludeRaw: false,
+  titleSummaryEnabled: false,
+  titleSummaryMaxLength: 20,
+  taskTraceEnabled: false,
+  taskTraceDefaultOn: false,
+  reasoningEnabled: true,
+  openaiReasoningEffort: "unset",
+  ragEnabled: false,
+  knowledgeBaseEnabled: false,
+  chatMaxConcurrentStreams: 1,
+};
+
+function normalizeReasoningEffort(value: unknown): ReasoningEffort {
+  if (
+    value === "low" ||
+    value === "medium" ||
+    value === "high" ||
+    value === "max" ||
+    value === "xhigh" ||
+    value === "unset"
+  ) {
+    return value;
+  }
+  return "unset";
+}
+
+function normalizeBoolean(value: unknown, fallback = false): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const lower = value.trim().toLowerCase();
+    if (lower === "true" || lower === "1") return true;
+    if (lower === "false" || lower === "0") return false;
+  }
+  return fallback;
+}
+
+function normalizeNumber(value: unknown, fallback: number): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+function normalizeStringArray(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      .map((item) => item.trim().toLowerCase());
+  }
+  if (typeof value === "string" && value.trim()) {
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) {
+        return normalizeStringArray(parsed);
+      }
+    } catch {
+      return value
+        .split(",")
+        .map((item) => item.trim().toLowerCase())
+        .filter(Boolean);
+    }
+  }
+  return [];
+}
+
+/** 将 `/api/settings/system` 返回的 snake_case / camelCase 字段归一化为移动端统一结构。 */
+export function normalizeSystemSettings(raw: Record<string, unknown> | null | undefined): MobileSystemSettings {
+  if (!raw || typeof raw !== "object") {
+    return { ...DEFAULT_MOBILE_SYSTEM_SETTINGS };
+  }
+  const hasTavily = normalizeBoolean(raw.web_search_has_api_key_tavily ?? raw.webSearchHasApiKeyTavily, false);
+  const hasBrave = normalizeBoolean(raw.web_search_has_api_key_brave ?? raw.webSearchHasApiKeyBrave, false);
+  const hasMetaso = normalizeBoolean(
+    raw.web_search_has_api_key_metaso ?? raw.webSearchHasApiKeyMetaso ?? raw.web_search_has_api_key ?? raw.webSearchHasApiKey,
+    false,
+  );
+  const hasExa = normalizeBoolean(raw.web_search_has_api_key_exa ?? raw.webSearchHasApiKeyExa, false);
+  const hasDeepseek = normalizeBoolean(raw.web_search_has_api_key_deepseek ?? raw.webSearchHasApiKeyDeepseek, false);
+  const hasApiKey =
+    normalizeBoolean(raw.web_search_has_api_key ?? raw.webSearchHasApiKey, false) ||
+    hasTavily ||
+    hasBrave ||
+    hasMetaso ||
+    hasExa ||
+    hasDeepseek;
+
+  const scopeRaw = raw.web_search_scope ?? raw.webSearchScope;
+  const webSearchScope =
+    typeof scopeRaw === "string" && scopeRaw.trim().length > 0 ? scopeRaw.trim() : "webpage";
+
+  return {
+    pythonToolEnable: normalizeBoolean(raw.python_tool_enable ?? raw.pythonToolEnable, false),
+    webSearchAgentEnable: normalizeBoolean(raw.web_search_agent_enable ?? raw.webSearchAgentEnable, false),
+    webSearchHasApiKey: hasApiKey,
+    webSearchEnabledEngines: normalizeStringArray(
+      raw.web_search_enabled_engines ?? raw.webSearchEnabledEngines,
+    ),
+    webSearchHasApiKeyMetaso: hasMetaso,
+    webSearchScope,
+    webSearchIncludeSummary: normalizeBoolean(
+      raw.web_search_include_summary ?? raw.webSearchIncludeSummary,
+      false,
+    ),
+    webSearchIncludeRaw: normalizeBoolean(
+      raw.web_search_include_raw ?? raw.webSearchIncludeRaw,
+      false,
+    ),
+    titleSummaryEnabled: normalizeBoolean(
+      raw.title_summary_enabled ?? raw.titleSummaryEnabled,
+      false,
+    ),
+    titleSummaryMaxLength: normalizeNumber(
+      raw.title_summary_max_length ?? raw.titleSummaryMaxLength,
+      20,
+    ),
+    taskTraceEnabled: normalizeBoolean(raw.task_trace_enabled ?? raw.taskTraceEnabled, false),
+    taskTraceDefaultOn: normalizeBoolean(raw.task_trace_default_on ?? raw.taskTraceDefaultOn, false),
+    reasoningEnabled: normalizeBoolean(raw.reasoning_enabled ?? raw.reasoningEnabled, true),
+    openaiReasoningEffort: normalizeReasoningEffort(
+      raw.openai_reasoning_effort ?? raw.reasoning_effort_fallback ?? raw.openaiReasoningEffort,
+    ),
+    ragEnabled: normalizeBoolean(raw.rag_enabled ?? raw.ragEnabled, false),
+    knowledgeBaseEnabled: normalizeBoolean(
+      raw.knowledge_base_enabled ?? raw.knowledgeBaseEnabled,
+      false,
+    ),
+    chatMaxConcurrentStreams: normalizeNumber(
+      raw.chat_max_concurrent_streams ?? raw.chatMaxConcurrentStreams,
+      1,
+    ),
+  };
+}
+
 export class MobileApiError extends Error {
   constructor(
     message: string,
@@ -87,12 +245,30 @@ export class MobileApiClient {
     return this.endpoint;
   }
 
+  getAuthToken(): string | null {
+    return this.getToken?.() ?? null;
+  }
+
   async getBranding(): Promise<BrandingInfo> {
     return this.request<BrandingInfo>("/api/settings/branding");
   }
 
   async getAppInfo(): Promise<AppInfo> {
     return this.request<AppInfo>("/api/settings/app-info");
+  }
+
+  async getSystemSettings(): Promise<MobileSystemSettings> {
+    try {
+      const raw = await this.request<Record<string, unknown>>("/api/settings/system", {
+        authenticated: true,
+      });
+      return normalizeSystemSettings(raw);
+    } catch (error) {
+      if (error instanceof MobileApiError && (error.status === 404 || error.status === 403)) {
+        return { ...DEFAULT_MOBILE_SYSTEM_SETTINGS };
+      }
+      throw error;
+    }
   }
 
   async login(username: string, password: string): Promise<AuthSession> {
@@ -201,11 +377,31 @@ export class MobileApiClient {
     });
   }
 
-  async getMessages(sessionId: number, limit = 100): Promise<MessageListPayload> {
+  async getMessages(
+    sessionId: number,
+    limit = 100,
+    page: number | "latest" = "latest",
+  ): Promise<MessageListPayload> {
     return this.request<MessageListPayload>(
-      `/api/chat/sessions/${sessionId}/messages?page=latest&limit=${limit}`,
+      `/api/chat/sessions/${sessionId}/messages?page=${page}&limit=${limit}`,
       { authenticated: true },
     );
+  }
+
+  async getMessageProgress(sessionId: number, messageId: number): Promise<ChatMessage> {
+    const data = await this.request<{ message: ChatMessage }>(
+      `/api/chat/sessions/${sessionId}/messages/${messageId}/progress`,
+      { authenticated: true },
+    );
+    return data.message;
+  }
+
+  async summarizeSessionTitle(sessionId: number, content: string): Promise<{ title: string }> {
+    return this.request<{ title: string }>(`/api/chat/sessions/${sessionId}/summarize-title`, {
+      method: "POST",
+      authenticated: true,
+      body: { content },
+    });
   }
 
   async *streamMessage(options: StreamRequestOptions): AsyncGenerator<ChatStreamChunk, void, unknown> {
@@ -278,18 +474,26 @@ export class MobileApiClient {
     });
   }
 
-  async stopTools(sessionId: number, clientMessageId?: string, messageId?: number | null): Promise<void> {
+  async stopTools(
+    sessionId: number,
+    clientMessageId?: string,
+    messageId?: number | null,
+  ): Promise<StopToolsResult> {
     const body: Record<string, unknown> = { sessionId };
     if (clientMessageId) body.clientMessageId = clientMessageId;
     if (typeof messageId === "number" && Number.isFinite(messageId)) {
       body.messageId = messageId;
     }
 
-    await this.request<void>("/api/chat/stream/stop-tools", {
+    const data = await this.request<StopToolsResult | undefined>("/api/chat/stream/stop-tools", {
       method: "POST",
       authenticated: true,
       body,
     });
+    return {
+      accepted: Boolean(data?.accepted),
+      reason: typeof data?.reason === "string" ? data.reason : undefined,
+    };
   }
 
   async regenerateMessage(sessionId: number, messageId: number): Promise<{ userMessageId: number }> {
@@ -304,11 +508,6 @@ export class MobileApiClient {
     file: { uri: string; name: string; mimeType?: string },
     sessionId?: number,
   ): Promise<{ documentId: number; filename?: string; originalName?: string }> {
-    const token = this.getToken?.() ?? null;
-    if (!token) {
-      throw new UnauthorizedApiError();
-    }
-
     const formData = new FormData();
     formData.append("file", {
       uri: file.uri,
@@ -320,9 +519,57 @@ export class MobileApiClient {
       formData.append("sessionId", String(sessionId));
     }
 
+    return this.uploadMultipart<{ documentId: number; filename?: string; originalName?: string }>(
+      "/api/documents/upload",
+      formData,
+      "上传文档失败，请检查网络和服务端地址。",
+      "文档上传失败",
+    );
+  }
+
+  async uploadWorkspaceFile(
+    sessionId: number,
+    file: { uri: string; name: string; mimeType?: string },
+  ): Promise<WorkspaceFileUploadResult> {
+    const formData = new FormData();
+    formData.append("file", {
+      uri: file.uri,
+      name: file.name,
+      type: file.mimeType || "application/octet-stream",
+    } as unknown as Blob);
+
+    return this.uploadMultipart<WorkspaceFileUploadResult>(
+      `/api/chat/sessions/${sessionId}/files`,
+      formData,
+      "上传工作区文件失败，请检查网络和服务端地址。",
+      "文件上传失败",
+    );
+  }
+
+  async deleteWorkspaceFile(sessionId: number, workspacePath: string): Promise<void> {
+    await this.request<void>(
+      `/api/chat/sessions/${sessionId}/files?path=${encodeURIComponent(workspacePath)}`,
+      {
+        method: "DELETE",
+        authenticated: true,
+      },
+    );
+  }
+
+  private async uploadMultipart<T>(
+    path: string,
+    formData: FormData,
+    networkErrorMessage: string,
+    fallbackErrorPrefix: string,
+  ): Promise<T> {
+    const token = this.getToken?.() ?? null;
+    if (!token) {
+      throw new UnauthorizedApiError();
+    }
+
     let response: Response;
     try {
-      response = await fetch(`${this.endpoint}/api/documents/upload`, {
+      response = await fetch(`${this.endpoint}${path}`, {
         method: "POST",
         headers: {
           Accept: "application/json",
@@ -331,12 +578,12 @@ export class MobileApiClient {
         body: formData,
       });
     } catch {
-      throw new MobileApiError("上传文档失败，请检查网络和服务端地址。");
+      throw new MobileApiError(networkErrorMessage);
     }
 
-    let body: ApiResponse<{ documentId: number; filename?: string; originalName?: string }> | null = null;
+    let body: ApiResponse<T> | null = null;
     try {
-      body = (await response.json()) as ApiResponse<{ documentId: number; filename?: string; originalName?: string }>;
+      body = (await response.json()) as ApiResponse<T>;
     } catch {
       body = null;
     }
@@ -347,7 +594,10 @@ export class MobileApiClient {
     }
 
     if (!response.ok || body?.success === false || !body?.data) {
-      throw new MobileApiError(body?.error ?? `文档上传失败（${response.status}）。`, response.status);
+      throw new MobileApiError(
+        body?.error ?? `${fallbackErrorPrefix}（${response.status}）。`,
+        response.status,
+      );
     }
 
     return body.data;

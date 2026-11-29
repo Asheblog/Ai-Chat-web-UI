@@ -2,17 +2,22 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
+  Alert: { alert: vi.fn() },
+  KeyboardAvoidingView: () => null,
   Modal: () => null,
+  Platform: { OS: "android" },
   Pressable: () => null,
   ScrollView: () => null,
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
-  Switch: () => null,
   Text: () => null,
   TextInput: () => null,
   View: () => null,
   useColorScheme: () => "light",
 }));
 vi.mock("@expo/vector-icons", () => ({ MaterialCommunityIcons: () => null }));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 24, left: 0, right: 0 }),
+}));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "1.0.0" } } }));
 vi.mock("expo-haptics", () => ({
   impactAsync: vi.fn(),
@@ -22,8 +27,10 @@ vi.mock("expo-haptics", () => ({
   NotificationFeedbackType: { Success: "success", Warning: "warning", Error: "error" },
 }));
 
+import { createTheme } from "../theme/tokens";
 import {
   canSubmitPersonalSettings,
+  InfoRow,
   initialPersonalSettingsState as initial,
   personalSettingsReducer as reduce,
 } from "./SettingsScreen";
@@ -112,5 +119,19 @@ describe("设置页个人设置同步状态", () => {
     expect(failed.saving).toBe(false);
     expect(failed.error).toBe("请求超时");
     expect(canSubmitPersonalSettings(failed)).toBe(true);
+  });
+
+  it("InfoRow 允许最多两行换行展示长版本号", () => {
+    const row = InfoRow({
+      label: "服务端版本",
+      value: "v2.4.0-rc.1+20261129",
+      theme: createTheme("light", null),
+    });
+    const children = row.props.children as Array<{ props: Record<string, unknown> }>;
+    const valueNode = children[1];
+    expect(valueNode.props.numberOfLines).toBe(2);
+    expect(valueNode.props.style).toContainEqual(
+      expect.objectContaining({ flexShrink: 1 }),
+    );
   });
 });

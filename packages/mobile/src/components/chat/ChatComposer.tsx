@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   Image,
+  Keyboard,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -30,6 +31,13 @@ type ChatComposerProps = {
   onToggleReasoning: () => void;
   webSearchEnabled: boolean;
   onToggleWebSearch: () => void;
+  canUseWebSearch?: boolean;
+  pythonToolEnabled?: boolean;
+  onTogglePythonTool?: () => void;
+  canUsePythonTool?: boolean;
+  deepResearchEnabled?: boolean;
+  onToggleDeepResearch?: () => void;
+  isVisionEnabled?: boolean;
   selectedKbCount: number;
   selectedSkillsCount: number;
   onOpenExtensions: () => void;
@@ -60,6 +68,13 @@ export function ChatComposer({
   onToggleReasoning,
   webSearchEnabled,
   onToggleWebSearch,
+  canUseWebSearch = true,
+  pythonToolEnabled = false,
+  onTogglePythonTool,
+  canUsePythonTool = false,
+  deepResearchEnabled = false,
+  onToggleDeepResearch,
+  isVisionEnabled = true,
   selectedKbCount,
   selectedSkillsCount,
   onOpenExtensions,
@@ -78,6 +93,7 @@ export function ChatComposer({
   bottomInset = 0,
 }: ChatComposerProps) {
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const extCount = selectedKbCount + selectedSkillsCount;
 
   return (
     <View
@@ -101,7 +117,12 @@ export function ChatComposer({
           <Text numberOfLines={1} style={[styles.replyText, { color: theme.mutedForeground }]}>
             引用：{replyToMessage.content.trim() || "历史消息"}
           </Text>
-          <Pressable hitSlop={8} onPress={onClearReply}>
+          <Pressable
+            accessibilityLabel="取消引用"
+            accessibilityRole="button"
+            onPress={onClearReply}
+            style={styles.replyCloseBtn}
+          >
             <MaterialCommunityIcons color={theme.tertiaryForeground} name="close" size={16} />
           </Pressable>
         </View>
@@ -111,6 +132,7 @@ export function ChatComposer({
         <ScrollView
           contentContainerStyle={styles.attachmentStrip}
           horizontal
+          keyboardShouldPersistTaps="handled"
           showsHorizontalScrollIndicator={false}
         >
           {pendingImages.map((img) => (
@@ -163,52 +185,70 @@ export function ChatComposer({
         </ScrollView>
       ) : null}
 
-      <ScrollView
-        contentContainerStyle={styles.chipRow}
-        horizontal
-        showsHorizontalScrollIndicator={false}
-      >
-        <ComposerChip
-          active={reasoningEnabled}
-          icon="star-four-points"
-          label="深度思考"
-          onPress={() => {
-            void lightTap();
-            onToggleReasoning();
-          }}
-          theme={theme}
-        />
-        <ComposerChip
-          active={webSearchEnabled}
-          icon="web"
-          label="联网搜索"
-          onPress={() => {
-            void lightTap();
-            onToggleWebSearch();
-          }}
-          theme={theme}
-        />
-        <ComposerChip
-          active={selectedKbCount > 0}
-          icon="book-open-outline"
-          label={selectedKbCount > 0 ? `知识库(${selectedKbCount})` : "知识库"}
-          onPress={() => {
-            void lightTap();
-            onOpenExtensions();
-          }}
-          theme={theme}
-        />
-        <ComposerChip
-          active={selectedSkillsCount > 0}
-          icon="tune-variant"
-          label={selectedSkillsCount > 0 ? `扩展(${selectedSkillsCount})` : "扩展与参数"}
-          onPress={() => {
-            void lightTap();
-            onOpenExtensions();
-          }}
-          theme={theme}
-        />
-      </ScrollView>
+      <View style={styles.capabilityBar}>
+        <ScrollView
+          contentContainerStyle={styles.chipRow}
+          horizontal
+          keyboardShouldPersistTaps="handled"
+          showsHorizontalScrollIndicator={false}
+          style={styles.chipScroll}
+        >
+          <ComposerChip
+            active={reasoningEnabled}
+            icon="star-four-points"
+            label="思考"
+            onPress={() => {
+              void lightTap();
+              onToggleReasoning();
+            }}
+            theme={theme}
+          />
+          <ComposerChip
+            active={canUseWebSearch && webSearchEnabled}
+            icon="web"
+            label="联网"
+            muted={!canUseWebSearch}
+            onPress={() => {
+              void lightTap();
+              onToggleWebSearch();
+            }}
+            theme={theme}
+          />
+          <ComposerChip
+            active={canUsePythonTool && pythonToolEnabled}
+            icon="language-python"
+            label="Python"
+            muted={!canUsePythonTool}
+            onPress={() => {
+              void lightTap();
+              onTogglePythonTool?.();
+            }}
+            theme={theme}
+          />
+          <ComposerChip
+            active={deepResearchEnabled}
+            icon="compass-outline"
+            label="深度研究"
+            onPress={() => {
+              void lightTap();
+              onToggleDeepResearch?.();
+            }}
+            theme={theme}
+          />
+        </ScrollView>
+        <View style={styles.toolsFixedWrap}>
+          <ComposerChip
+            active={extCount > 0}
+            icon="tune-variant"
+            label={extCount > 0 ? `工具(${extCount})` : "工具"}
+            onPress={() => {
+              void lightTap();
+              onOpenExtensions();
+            }}
+            theme={theme}
+          />
+        </View>
+      </View>
 
       <View
         style={[
@@ -219,6 +259,7 @@ export function ChatComposer({
         <ComposerAction
           label="添加图片或文档"
           onPress={() => {
+            Keyboard.dismiss();
             void lightTap();
             setAttachMenuOpen(true);
           }}
@@ -236,7 +277,7 @@ export function ChatComposer({
         <TextInput
           multiline
           onChangeText={onChangeText}
-          placeholder="输入消息、粘贴链接或附带图片文档…"
+          placeholder="给 AIChat 发消息…"
           placeholderTextColor={theme.tertiaryForeground}
           style={[styles.input, { color: theme.foreground }]}
           textAlignVertical="center"
@@ -276,13 +317,14 @@ export function ChatComposer({
               style={[
                 styles.sendBtn,
                 {
-                  backgroundColor: canSend ? theme.primary : theme.borderStrong,
-                  opacity: canSend ? 1 : 0.65,
+                  backgroundColor: canSend ? theme.primary : theme.surfaceHover,
+                  borderColor: canSend ? theme.primary : theme.borderStrong,
+                  borderWidth: canSend ? 0 : StyleSheet.hairlineWidth,
                 },
               ]}
             >
               <MaterialCommunityIcons
-                color={canSend ? theme.primaryForeground : theme.surface}
+                color={canSend ? theme.primaryForeground : theme.mutedForeground}
                 name="arrow-up"
                 size={18}
               />
@@ -295,13 +337,17 @@ export function ChatComposer({
         items={[
           {
             id: "camera",
-            label: "拍照并发送图片",
+            label: isVisionEnabled
+              ? "拍照并发送图片"
+              : "拍照并发送图片（当前模型不支持视觉）",
             icon: "camera-outline",
             onPress: onPickCamera,
           },
           {
             id: "gallery",
-            label: "从相册选择图片（支持多选）",
+            label: isVisionEnabled
+              ? "从相册选择图片（支持多选）"
+              : "从相册选择图片（当前模型不支持视觉）",
             icon: "image-multiple-outline",
             onPress: onPickGallery,
           },
@@ -365,25 +411,28 @@ function ComposerChip({
   label,
   icon,
   active,
+  muted = false,
   onPress,
   theme,
 }: {
   label: string;
   icon: keyof typeof MaterialCommunityIcons.glyphMap;
   active: boolean;
+  muted?: boolean;
   onPress: () => void;
   theme: AppTheme;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{ selected: active }}
+      accessibilityState={{ selected: active, disabled: muted }}
       onPress={onPress}
       style={[
         styles.chip,
         {
           backgroundColor: active ? theme.primarySurface : theme.surfaceSubtle,
           borderColor: active ? theme.primary : theme.border,
+          opacity: muted && !active ? 0.52 : 1,
         },
       ]}
     >
@@ -393,6 +442,7 @@ function ComposerChip({
         size={13}
       />
       <Text
+        numberOfLines={1}
         style={[
           styles.chipText,
           { color: active ? theme.signalText : theme.mutedForeground },
@@ -415,14 +465,21 @@ const styles = StyleSheet.create({
     alignItems: "center",
     borderRadius: radii.sm,
     borderWidth: StyleSheet.hairlineWidth,
-    columnGap: 8,
+    columnGap: 6,
     flexDirection: "row",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    minHeight: 44,
+    paddingLeft: 10,
+    paddingRight: 2,
   },
   replyText: {
     flex: 1,
     fontSize: 12,
+  },
+  replyCloseBtn: {
+    alignItems: "center",
+    height: 44,
+    justifyContent: "center",
+    width: 44,
   },
   attachmentStrip: {
     alignItems: "center",
@@ -463,10 +520,22 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "500",
   },
-  chipRow: {
+  capabilityBar: {
     alignItems: "center",
     columnGap: 8,
     flexDirection: "row",
+  },
+  chipScroll: {
+    flex: 1,
+  },
+  chipRow: {
+    alignItems: "center",
+    columnGap: 6,
+    flexDirection: "row",
+    paddingRight: 2,
+  },
+  toolsFixedWrap: {
+    flexShrink: 0,
   },
   chip: {
     alignItems: "center",
@@ -475,7 +544,7 @@ const styles = StyleSheet.create({
     columnGap: 5,
     flexDirection: "row",
     paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingVertical: 6,
   },
   chipText: {
     fontSize: 12,

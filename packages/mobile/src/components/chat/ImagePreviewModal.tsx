@@ -1,18 +1,18 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Image,
   Modal,
   Pressable,
-  SafeAreaView,
   StyleSheet,
   Text,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { saveImageToLibrary, shareImageFile } from "../../native/media";
 import { successTap } from "../../native/haptics";
+import { saveImageToLibrary, shareImageFile } from "../../native/media";
 import type { AppTheme } from "../../theme/tokens";
 import { radii, spacing } from "../../theme/tokens";
 
@@ -27,8 +27,18 @@ export function ImagePreviewModal({
   onClose: () => void;
   theme: AppTheme;
 }) {
+  const insets = useSafeAreaInsets();
   const [busy, setBusy] = useState<"save" | "share" | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [imageState, setImageState] = useState<"loading" | "loaded" | "error">("loading");
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  useEffect(() => {
+    if (visible && imageUri) {
+      setImageState("loading");
+      setStatusMessage(null);
+    }
+  }, [imageUri, visible]);
 
   if (!imageUri) {
     return null;
@@ -57,16 +67,37 @@ export function ImagePreviewModal({
     }
   };
 
+  const handleRetryImage = () => {
+    setImageState("loading");
+    setReloadNonce((n) => n + 1);
+  };
+
   return (
     <Modal animationType="fade" onRequestClose={onClose} transparent visible={visible}>
-      <SafeAreaView style={styles.overlay}>
-        <View style={styles.topBar}>
-          <Pressable onPress={onClose} style={styles.topBtn}>
+      <View style={[styles.overlay, { paddingBottom: insets.bottom }]}>
+        <View
+          style={[
+            styles.topBar,
+            { paddingTop: Math.max(spacing.md, insets.top + spacing.xs) },
+          ]}
+        >
+          <Pressable
+            accessibilityLabel="关闭图片预览"
+            accessibilityRole="button"
+            onPress={onClose}
+            style={styles.topBtn}
+          >
             <MaterialCommunityIcons color="#FFFFFF" name="close" size={22} />
             <Text style={styles.topBtnText}>关闭</Text>
           </Pressable>
           <View style={styles.topActions}>
-            <Pressable disabled={busy !== null} onPress={handleSave} style={styles.topBtn}>
+            <Pressable
+              accessibilityLabel="保存图片"
+              accessibilityRole="button"
+              disabled={busy !== null}
+              onPress={handleSave}
+              style={styles.topBtn}
+            >
               {busy === "save" ? (
                 <ActivityIndicator color="#FFFFFF" size="small" />
               ) : (
@@ -74,7 +105,13 @@ export function ImagePreviewModal({
               )}
               <Text style={styles.topBtnText}>保存</Text>
             </Pressable>
-            <Pressable disabled={busy !== null} onPress={handleShare} style={styles.topBtn}>
+            <Pressable
+              accessibilityLabel="分享图片"
+              accessibilityRole="button"
+              disabled={busy !== null}
+              onPress={handleShare}
+              style={styles.topBtn}
+            >
               {busy === "share" ? (
                 <ActivityIndicator color="#FFFFFF" size="small" />
               ) : (
@@ -86,7 +123,42 @@ export function ImagePreviewModal({
         </View>
 
         <View style={styles.imageStage}>
-          <Image resizeMode="contain" source={{ uri: imageUri }} style={styles.fullImage} />
+          {imageState === "error" ? (
+            <View style={styles.errorState}>
+              <MaterialCommunityIcons
+                color="rgba(255,255,255,0.72)"
+                name="image-broken-variant"
+                size={44}
+              />
+              <Text style={styles.errorText}>图片加载失败，请检查网络或图片地址</Text>
+              <Pressable
+                accessibilityLabel="重新加载图片"
+                accessibilityRole="button"
+                onPress={handleRetryImage}
+                style={styles.retryBtn}
+              >
+                <MaterialCommunityIcons color="#FFFFFF" name="refresh" size={18} />
+                <Text style={styles.topBtnText}>重试</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <>
+              <Image
+                key={`${imageUri}:${reloadNonce}`}
+                onError={() => setImageState("error")}
+                onLoad={() => setImageState("loaded")}
+                onLoadStart={() => setImageState("loading")}
+                resizeMode="contain"
+                source={{ uri: imageUri }}
+                style={styles.fullImage}
+              />
+              {imageState === "loading" ? (
+                <View pointerEvents="none" style={styles.loadingOverlay}>
+                  <ActivityIndicator color="#FFFFFF" size="large" />
+                </View>
+              ) : null}
+            </>
+          )}
         </View>
 
         {statusMessage ? (
@@ -94,7 +166,7 @@ export function ImagePreviewModal({
             <Text style={[styles.toastText, { color: theme.foreground }]}>{statusMessage}</Text>
           </View>
         ) : null}
-      </SafeAreaView>
+      </View>
     </Modal>
   );
 }
@@ -109,8 +181,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     flexDirection: "row",
     justifyContent: "space-between",
+    paddingBottom: spacing.md,
     paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
   },
   topActions: {
     columnGap: spacing.sm,
@@ -122,6 +194,7 @@ const styles = StyleSheet.create({
     borderRadius: radii.pill,
     columnGap: 6,
     flexDirection: "row",
+    minHeight: 40,
     paddingHorizontal: 14,
     paddingVertical: 8,
   },
@@ -139,6 +212,36 @@ const styles = StyleSheet.create({
   fullImage: {
     height: "100%",
     width: "100%",
+  },
+  loadingOverlay: {
+    alignItems: "center",
+    bottom: 0,
+    justifyContent: "center",
+    left: 0,
+    position: "absolute",
+    right: 0,
+    top: 0,
+  },
+  errorState: {
+    alignItems: "center",
+    paddingHorizontal: spacing.xl,
+    rowGap: spacing.md,
+  },
+  errorText: {
+    color: "rgba(255,255,255,0.82)",
+    fontSize: 14,
+    lineHeight: 20,
+    textAlign: "center",
+  },
+  retryBtn: {
+    alignItems: "center",
+    backgroundColor: "rgba(255,255,255,0.18)",
+    borderRadius: radii.pill,
+    columnGap: 6,
+    flexDirection: "row",
+    minHeight: 42,
+    paddingHorizontal: 18,
+    paddingVertical: 9,
   },
   toast: {
     alignSelf: "center",

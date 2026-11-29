@@ -12,6 +12,9 @@ export const DEFAULT_MOBILE_PREFERENCES: MobilePreferences = {
   defaultReasoningEnabled: true,
   defaultReasoningEffort: "medium",
   defaultWebSearchEnabled: false,
+  defaultPythonToolEnabled: false,
+  defaultDeepResearchEnabled: false,
+  webSearchScope: "webpage",
 };
 
 export async function loadMobilePreferences(): Promise<MobilePreferences> {

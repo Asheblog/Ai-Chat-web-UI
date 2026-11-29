@@ -39,6 +39,7 @@
     "android": {
       "package": "com.aichat.mobile",
       "versionCode": 2,
+      "softwareKeyboardLayoutMode": "resize",
       "usesCleartextTraffic": true,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",

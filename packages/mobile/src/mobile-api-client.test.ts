@@ -87,4 +87,154 @@ describe("MobileApiClient", () => {
     await expect(client.login("user", "wrong-password")).rejects.toThrow("Invalid credentials");
     expect(onUnauthorized).not.toHaveBeenCalled();
   });
+
+  it("归一化 /api/settings/system 的 snake_case 与 camelCase 字段，并在 404/403 时安全回退", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              python_tool_enable: true,
+              web_search_agent_enable: true,
+              web_search_has_api_key: false,
+              web_search_has_api_key_metaso: true,
+              web_search_enabled_engines: ["metaso", "tavily"],
+              web_search_scope: "scholar",
+              web_search_include_summary: true,
+              title_summary_enabled: true,
+              task_trace_enabled: true,
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+    const client = new MobileApiClient({
+      endpoint: "https://chat.example.com",
+      getToken: () => "token",
+    });
+
+    const settings = await client.getSystemSettings();
+    expect(settings).toMatchObject({
+      pythonToolEnable: true,
+      webSearchAgentEnable: true,
+      webSearchHasApiKey: true,
+      webSearchEnabledEngines: ["metaso", "tavily"],
+      webSearchHasApiKeyMetaso: true,
+      webSearchScope: "scholar",
+      webSearchIncludeSummary: true,
+      titleSummaryEnabled: true,
+      taskTraceEnabled: true,
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: false, error: "Forbidden" }), { status: 403 }),
+      ),
+    );
+    const fallback = await client.getSystemSettings();
+    expect(fallback.pythonToolEnable).toBe(false);
+    expect(fallback.webSearchAgentEnable).toBe(false);
+  });
+
+  it("支持标题总结、消息详情拉取、分页参数、stopTools 返回值与工作区文件上传/删除", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: true, data: { title: "自动总结标题" } })),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { message: { id: 88, sessionId: 5, role: "assistant", content: "ok", clientMessageId: null, createdAt: "2026-01-01" } },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { messages: [], pagination: { page: 2, limit: 50, total: 100, totalPages: 2 } },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ success: true, data: { accepted: true, reason: "requested" } }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              filename: "data.csv",
+              originalName: "data.csv",
+              mimeType: "text/csv",
+              fileSize: 128,
+              workspacePath: "input/data.csv",
+            },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ success: true, data: null })));
+
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new MobileApiClient({
+      endpoint: "https://chat.example.com",
+      getToken: () => "token",
+    });
+
+    await expect(client.summarizeSessionTitle(5, "hello world")).resolves.toEqual({
+      title: "自动总结标题",
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "https://chat.example.com/api/chat/sessions/5/summarize-title",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ content: "hello world" }) }),
+    );
+
+    const progressMsg = await client.getMessageProgress(5, 88);
+    expect(progressMsg.id).toBe(88);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "https://chat.example.com/api/chat/sessions/5/messages/88/progress",
+      expect.objectContaining({ method: "GET" }),
+    );
+
+    await client.getMessages(5, 50, 2);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      "https://chat.example.com/api/chat/sessions/5/messages?page=2&limit=50",
+      expect.objectContaining({ method: "GET" }),
+    );
+
+    await expect(client.stopTools(5, "client-1", 88)).resolves.toEqual({
+      accepted: true,
+      reason: "requested",
+    });
+
+    const uploaded = await client.uploadWorkspaceFile(5, {
+      uri: "file:///data.csv",
+      name: "data.csv",
+      mimeType: "text/csv",
+    });
+    expect(uploaded.workspacePath).toBe("input/data.csv");
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      5,
+      "https://chat.example.com/api/chat/sessions/5/files",
+      expect.objectContaining({ method: "POST" }),
+    );
+
+    await client.deleteWorkspaceFile(5, "input/data.csv");
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      6,
+      "https://chat.example.com/api/chat/sessions/5/files?path=input%2Fdata.csv",
+      expect.objectContaining({ method: "DELETE" }),
+    );
+  });
 });

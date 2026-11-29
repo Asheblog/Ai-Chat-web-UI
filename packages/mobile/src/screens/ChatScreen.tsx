@@ -4,7 +4,6 @@ import {
   ActivityIndicator,
   FlatList,
   KeyboardAvoidingView,
-  Platform,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -17,7 +16,7 @@ import type { ChatMessage } from "../chat-types";
 import { ChatComposer } from "../components/chat/ChatComposer";
 import { ImagePreviewModal } from "../components/chat/ImagePreviewModal";
 import { SessionExtensionsSheet } from "../components/sheets/SessionExtensionsSheet";
-import type { MobileApiClient } from "../mobile-api-client";
+import { MobileApiError, type MobileApiClient } from "../mobile-api-client";
 import { lightTap, successTap, warningTap } from "../native/haptics";
 import { pickDocumentFile, pickImagesFromLibrary, takePhotoWithCamera } from "../native/media";
 import { useIncomingSharedText } from "../native/share-intent";
@@ -29,22 +28,30 @@ import type {
   KnowledgeBaseItem,
   McpSessionTool,
   MobilePreferences,
+  MobileSystemSettings,
   PendingImageAttachment,
   ReasoningEffort,
   SessionDocumentItem,
   SkillOptionItem,
 } from "../types/mobile";
 import { mergePendingImages } from "./chat-attachment-utils";
-import { resolveSkillBindingVersion } from "./chat-skill-utils";
 import {
   appendAssistantContent,
   appendAssistantGeneratedImages,
   appendAssistantReasoning,
   appendAssistantToolCall,
+  buildComposerSkillsPayload,
+  buildWorkspaceFileManifest,
+  deriveSessionTitle,
   findReplyTargetUserId,
+  formatQuotedReplyContent,
+  isDefaultSessionTitle,
+  mergePagedOlderMessages,
+  mergeRefreshedMessages,
   normalizeMessage,
 } from "./chat-message-utils";
 import { ChatStreamCoordinator } from "./chat-stream-coordinator";
+import { resolveSkillBindingVersion } from "./chat-skill-utils";
 import { MessageBubble } from "./MessageBubble";
 
 type ChatScreenProps = {
@@ -52,12 +59,17 @@ type ChatScreenProps = {
   session: ChatSession;
   models: ModelItem[];
   preferences: MobilePreferences;
+  systemSettings?: MobileSystemSettings | null;
+  isAdmin?: boolean;
+  clearSignal?: number;
   theme: AppTheme;
   showDrawerTrigger: boolean;
   onOpenDrawer: () => void;
   onNewChat: () => void;
   onOpenModelPicker: () => void;
-  onSessionUpdated: (session: ChatSession) => void;
+  onSessionUpdated: (session: Partial<ChatSession> & { id: number }) => void;
+  onUpdatePreferences?: (patch: Partial<MobilePreferences>) => void;
+  onStreamingChange?: (sessionId: number, streaming: boolean) => void;
 };
 
 type StreamState = {
@@ -83,26 +95,39 @@ type ExecuteStreamOptions = {
   restoreReplyTo?: ChatMessage | null;
   /** 重新生成时服务端复用已有提问，不再追加本地用户气泡。 */
   appendUserMessage?: boolean;
+  /** 本地展示在用户气泡里的正文（当发送正文拼有工作区清单时可保持简洁展示）。 */
+  displayContent?: string;
+  /** 用于首条消息自动命名的纯文本。 */
+  autoTitleSeed?: string;
   /** 流成功、最终刷新前执行（例如清理被替换的旧回复）。 */
   onStreamCompleted?: () => Promise<void>;
 };
 
+const MESSAGE_PAGE_SIZE = 50;
 /** 图片-only 消息的回退指令，与 Web 端 buildAttachmentFallbackPrompt 保持一致。 */
 const IMAGE_ONLY_FALLBACK_PROMPT = "请查看这些图片";
+/** 工作区文件-only 消息的回退指令，与 Web 端 buildAttachmentFallbackPrompt 保持一致。 */
+const FILE_ONLY_FALLBACK_PROMPT = "请分析工作区中的文件";
 
 export function ChatScreen({
   apiClient,
   session,
   models,
   preferences,
+  systemSettings = null,
+  isAdmin = false,
+  clearSignal = 0,
   theme,
   showDrawerTrigger,
   onOpenDrawer,
   onNewChat,
   onOpenModelPicker,
   onSessionUpdated,
+  onUpdatePreferences,
+  onStreamingChange,
 }: ChatScreenProps) {
   const insets = useSafeAreaInsets();
+  const containerRef = useRef<View>(null);
   const listRef = useRef<FlatList<ChatMessage>>(null);
   const coordinatorRef = useRef(new ChatStreamCoordinator());
   const abortRef = useRef<AbortController | null>(null);
@@ -111,25 +136,46 @@ export function ChatScreen({
   const extensionsRequestRef = useRef(0);
   const updatingSkillIdsRef = useRef(new Set<number>());
   const shouldFollowStreamRef = useRef(true);
+  const isUserScrollingRef = useRef(false);
+  const prevClearSignalRef = useRef(clearSignal);
+  const sessionTitleRef = useRef(session.title);
+  sessionTitleRef.current = session.title;
 
+  const [containerTopOffset, setContainerTopOffset] = useState(insets.top);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [oldestLoadedPage, setOldestLoadedPage] = useState<number | null>(null);
+  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [streamingAssistantId, setStreamingAssistantId] = useState<number | string | null>(null);
+  const [loadingDetailIds, setLoadingDetailIds] = useState<Record<string, boolean>>({});
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [errorKind, setErrorKind] = useState<ErrorKind | null>(null);
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
 
   const [reasoningEnabled, setReasoningEnabled] = useState(
-    session.reasoningEnabled ?? preferences.defaultReasoningEnabled,
+    session.reasoningEnabled ?? systemSettings?.reasoningEnabled ?? preferences.defaultReasoningEnabled,
   );
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(
-    session.reasoningEffort ?? preferences.defaultReasoningEffort,
+    session.reasoningEffort ?? preferences.defaultReasoningEffort ?? systemSettings?.openaiReasoningEffort ?? "unset",
   );
   const [webSearchEnabled, setWebSearchEnabled] = useState(
     preferences.defaultWebSearchEnabled,
+  );
+  const [pythonToolEnabled, setPythonToolEnabled] = useState(
+    preferences.defaultPythonToolEnabled,
+  );
+  const [deepResearchEnabled, setDeepResearchEnabled] = useState(
+    preferences.defaultDeepResearchEnabled,
+  );
+  const [webSearchScope, setWebSearchScope] = useState(
+    preferences.webSearchScope || systemSettings?.webSearchScope || "webpage",
+  );
+  const [traceEnabled, setTraceEnabled] = useState(
+    Boolean(isAdmin && systemSettings?.taskTraceEnabled && systemSettings?.taskTraceDefaultOn),
   );
 
   const [pendingImages, setPendingImages] = useState<PendingImageAttachment[]>([]);
@@ -151,22 +197,116 @@ export function ChatScreen({
     ? session.knowledgeBaseIds.join(",")
     : "";
 
+  const activeModel = useMemo(() => {
+    if (session.connectionId != null && session.modelRawId) {
+      const exact = models.find(
+        (m) => m.connectionId === session.connectionId && m.rawId === session.modelRawId,
+      );
+      if (exact) return exact;
+    }
+    return (
+      models.find(
+        (m) => m.rawId === session.modelRawId || m.id === session.modelRawId,
+      ) ?? null
+    );
+  }, [models, session.connectionId, session.modelRawId]);
+
+  const isVisionEnabled = useMemo(() => {
+    const cap = activeModel?.capabilities?.vision;
+    return typeof cap === "boolean" ? cap : true;
+  }, [activeModel]);
+
+  const canUseWebSearch = Boolean(
+    systemSettings?.webSearchAgentEnable && systemSettings?.webSearchHasApiKey,
+  );
+  const webSearchDisabledNote = useMemo(() => {
+    if (!systemSettings?.webSearchAgentEnable) return "管理员未启用联网搜索";
+    if (!systemSettings?.webSearchHasApiKey) return "尚未配置搜索 API Key";
+    return undefined;
+  }, [systemSettings?.webSearchAgentEnable, systemSettings?.webSearchHasApiKey]);
+
+  const canUsePythonTool = Boolean(systemSettings?.pythonToolEnable);
+  const pythonToolDisabledNote = !systemSettings?.pythonToolEnable
+    ? "管理员未开启 Python 工具"
+    : undefined;
+
+  const isMetasoEngine = Boolean(
+    systemSettings?.webSearchEnabledEngines?.includes("metaso") &&
+      systemSettings?.webSearchHasApiKeyMetaso,
+  );
+  const showWebSearchScope = canUseWebSearch && isMetasoEngine;
+  const canUseTrace = Boolean(isAdmin && systemSettings?.taskTraceEnabled);
+
+  useEffect(() => {
+    setContainerTopOffset((prev) => (prev < insets.top ? insets.top : prev));
+  }, [insets.top]);
+
   // 只同步服务端已保存的会话开关；不再因为会话对象刷新而清空草稿、附件或引用。
   // 会话切换由 WorkspaceScreen 的 key 触发组件重挂载，附件天然按会话隔离。
   useEffect(() => {
-    setReasoningEnabled(session.reasoningEnabled ?? preferences.defaultReasoningEnabled);
-    setReasoningEffort(session.reasoningEffort ?? preferences.defaultReasoningEffort);
+    setReasoningEnabled(
+      session.reasoningEnabled ?? systemSettings?.reasoningEnabled ?? preferences.defaultReasoningEnabled,
+    );
+    setReasoningEffort(
+      session.reasoningEffort ??
+        preferences.defaultReasoningEffort ??
+        systemSettings?.openaiReasoningEffort ??
+        "unset",
+    );
   }, [
     preferences.defaultReasoningEffort,
     preferences.defaultReasoningEnabled,
     session.id,
     session.reasoningEffort,
     session.reasoningEnabled,
+    systemSettings?.openaiReasoningEffort,
+    systemSettings?.reasoningEnabled,
   ]);
 
   useEffect(() => {
     setSelectedKbIds(Array.isArray(session.knowledgeBaseIds) ? session.knowledgeBaseIds : []);
   }, [knowledgeBaseKey, session.id]);
+
+  useEffect(() => {
+    if (!canUseTrace) {
+      setTraceEnabled(false);
+    } else if (systemSettings?.taskTraceDefaultOn) {
+      setTraceEnabled(true);
+    }
+  }, [canUseTrace, systemSettings?.taskTraceDefaultOn]);
+
+  useEffect(() => {
+    if (!canUseWebSearch && webSearchEnabled) {
+      setWebSearchEnabled(false);
+    }
+  }, [canUseWebSearch, webSearchEnabled]);
+
+  useEffect(() => {
+    if (!canUsePythonTool && pythonToolEnabled) {
+      setPythonToolEnabled(false);
+    }
+  }, [canUsePythonTool, pythonToolEnabled]);
+
+  useEffect(() => {
+    onStreamingChange?.(session.id, isStreaming);
+  }, [isStreaming, onStreamingChange, session.id]);
+
+  useEffect(() => {
+    return () => {
+      onStreamingChange?.(session.id, false);
+    };
+  }, [onStreamingChange, session.id]);
+
+  useEffect(() => {
+    if (prevClearSignalRef.current === clearSignal) return;
+    prevClearSignalRef.current = clearSignal;
+    setMessages([]);
+    setOldestLoadedPage(1);
+    setReplyToMessage(null);
+    setErrorMessage(null);
+    setErrorKind(null);
+    setNoticeMessage("已清空当前会话历史消息。");
+  }, [clearSignal]);
 
   // 卸载（含切换会话导致的 key 重挂载、退出登录、切换服务端）时中止本地流，
   // 并尽力通知服务端取消，避免遗留仍在生成的后台任务。
@@ -196,7 +336,9 @@ export function ChatScreen({
   }, []);
 
   const loadMessages = useCallback(
-    async (mode: "initial" | "refresh" = "refresh") => {
+    async (
+      mode: "initial" | "refresh" = "refresh",
+    ): Promise<{ total?: number; messages: ChatMessage[] } | null> => {
       const requestId = ++messageRequestRef.current;
       if (mode === "initial") {
         setIsLoading(true);
@@ -207,13 +349,29 @@ export function ChatScreen({
       setErrorKind(null);
 
       try {
-        const payload = await apiClient.getMessages(session.id, 100);
+        const payload = await apiClient.getMessages(session.id, MESSAGE_PAGE_SIZE, "latest");
         // 后发的刷新请求优先：丢弃旧请求的迟到响应，避免历史消息倒序覆盖。
-        if (messageRequestRef.current !== requestId) return;
-        setMessages((payload.messages ?? []).map(normalizeMessage).filter(Boolean));
+        if (messageRequestRef.current !== requestId) return null;
+        const normalized = (payload.messages ?? []).map(normalizeMessage).filter(Boolean);
+        let nextList: ChatMessage[] = normalized;
+        if (mode === "initial") {
+          setMessages(normalized);
+          setOldestLoadedPage(payload.pagination?.page ?? 1);
+        } else {
+          setMessages((prev) => {
+            nextList = mergeRefreshedMessages(prev, normalized);
+            return nextList;
+          });
+          setOldestLoadedPage((prev) => prev ?? payload.pagination?.page ?? 1);
+        }
+        return {
+          total: payload.pagination?.total,
+          messages: nextList,
+        };
       } catch (error) {
-        if (messageRequestRef.current !== requestId) return;
+        if (messageRequestRef.current !== requestId) return null;
         showError(error instanceof Error ? error.message : "加载消息失败，请重试。", "load");
+        return null;
       } finally {
         if (messageRequestRef.current === requestId) {
           setIsLoading(false);
@@ -223,6 +381,25 @@ export function ChatScreen({
     },
     [apiClient, session.id, showError],
   );
+
+  const hasOlderMessages = typeof oldestLoadedPage === "number" && oldestLoadedPage > 1;
+
+  const handleLoadOlderMessages = useCallback(async () => {
+    if (!hasOlderMessages || isLoadingOlder || isLoading || isStreaming || oldestLoadedPage == null) {
+      return;
+    }
+    const targetPage = oldestLoadedPage - 1;
+    setIsLoadingOlder(true);
+    try {
+      const payload = await apiClient.getMessages(session.id, MESSAGE_PAGE_SIZE, targetPage);
+      setMessages((prev) => mergePagedOlderMessages(payload.messages ?? [], prev));
+      setOldestLoadedPage(payload.pagination?.page ?? targetPage);
+    } catch (error) {
+      showError(error instanceof Error ? error.message : "加载更早消息失败，请重试。");
+    } finally {
+      setIsLoadingOlder(false);
+    }
+  }, [hasOlderMessages, isLoading, isLoadingOlder, isStreaming, oldestLoadedPage, session.id, showError]);
 
   const loadExtensions = useCallback(async () => {
     const requestId = ++extensionsRequestRef.current;
@@ -234,7 +411,11 @@ export function ChatScreen({
     ]);
     if (extensionsRequestRef.current !== requestId) return;
     if (docsRes.status === "fulfilled") {
-      setSessionDocuments(docsRes.value);
+      setSessionDocuments((prev) => {
+        const workspaceDocs = prev.filter((item) => item.source === "workspace");
+        const ragDocs = docsRes.value.map((item) => ({ ...item, source: "rag" as const }));
+        return [...ragDocs, ...workspaceDocs];
+      });
     }
     if (kbRes.status === "fulfilled") {
       setKnowledgeBases(kbRes.value);
@@ -274,10 +455,42 @@ export function ChatScreen({
   });
 
   const scrollToBottom = useCallback((animated = true) => {
+    isUserScrollingRef.current = false;
     shouldFollowStreamRef.current = true;
     setShowScrollToBottom(false);
     listRef.current?.scrollToEnd({ animated });
   }, []);
+
+  const triggerAutoTitle = useCallback(
+    async (seedText: string) => {
+      const trimmed = seedText.trim();
+      if (!trimmed) return;
+
+      const applyFallback = () => {
+        const fallback = deriveSessionTitle(trimmed);
+        if (!fallback) return;
+        onSessionUpdated({ id: session.id, title: fallback });
+        void apiClient.updateSession(session.id, { title: fallback }).catch(() => {});
+      };
+
+      if (systemSettings?.titleSummaryEnabled) {
+        try {
+          const result = await apiClient.summarizeSessionTitle(
+            session.id,
+            trimmed.slice(0, 5000),
+          );
+          if (result?.title?.trim()) {
+            onSessionUpdated({ id: session.id, title: result.title.trim() });
+            return;
+          }
+        } catch {
+          // 智能总结失败时回退到本地截断
+        }
+      }
+      applyFallback();
+    },
+    [apiClient, onSessionUpdated, session.id, systemSettings?.titleSummaryEnabled],
+  );
 
   const markAssistantById = useCallback(
     (targetId: number | string, status: string, streamError?: string) => {
@@ -314,14 +527,22 @@ export function ChatScreen({
       const generation = coordinatorRef.current.begin(session.id);
       if (generation == null) return "busy";
 
+      const autoTitleSeed = (options.autoTitleSeed ?? content).trim();
+      const shouldAutoTitle =
+        appendUserMessage &&
+        Boolean(autoTitleSeed) &&
+        isDefaultSessionTitle(sessionTitleRef.current) &&
+        messages.filter((m) => m.role === "user").length === 0;
+
       const clientMessageId = createClientMessageId();
       const now = new Date().toISOString();
       const userMessage: ChatMessage | null = appendUserMessage
         ? {
             id: `local-user-${clientMessageId}`,
+            stableKey: `local-user-${clientMessageId}`,
             sessionId: session.id,
             role: "user",
-            content,
+            content: options.displayContent ?? content,
             clientMessageId,
             images: images.map((img) => `data:${img.mime};base64,${img.data}`),
             replyToMessageId: replyToId ?? null,
@@ -329,8 +550,10 @@ export function ChatScreen({
           }
         : null;
       const assistantId = `local-assistant-${clientMessageId}`;
+      const assistantStableKey = `local-assistant-${clientMessageId}`;
       const assistantMessage: ChatMessage = {
         id: assistantId,
+        stableKey: assistantStableKey,
         sessionId: session.id,
         role: "assistant",
         content: "",
@@ -348,7 +571,9 @@ export function ChatScreen({
         generation,
         sessionId: session.id,
       };
+      setStreamingAssistantId(assistantId);
       let streamStarted = false;
+      isUserScrollingRef.current = false;
       shouldFollowStreamRef.current = true;
 
       if (restoreDraftOnError) {
@@ -365,12 +590,26 @@ export function ChatScreen({
         assistantMessage,
       ]);
 
-      const enabledSkillItems = skills
-        .filter((s) => enabledSkillIds.includes(s.id) && s.defaultVersion?.id)
-        .map((s) => ({
-          skillId: s.id,
-          versionId: s.defaultVersion!.id,
-        }));
+      if (shouldAutoTitle) {
+        void triggerAutoTitle(autoTitleSeed);
+      }
+
+      const hasWorkspaceFiles = sessionDocuments.some(
+        (doc) => doc.source === "workspace" && Boolean(doc.workspacePath),
+      );
+      const skillsPayload = buildComposerSkillsPayload({
+        webSearchEnabled,
+        canUseWebSearch,
+        pythonToolEnabled,
+        canUsePythonTool,
+        deepResearchEnabled,
+        hasWorkspaceFiles,
+        isMetasoEngine,
+        webSearchScope,
+        systemSettings,
+        skills,
+        enabledSkillIds,
+      });
 
       try {
         for await (const chunk of apiClient.streamMessage({
@@ -384,14 +623,10 @@ export function ChatScreen({
                 ? images.map((img) => ({ data: img.data, mime: img.mime }))
                 : undefined,
             reasoningEnabled,
-            reasoningEffort,
-            skills:
-              webSearchEnabled || enabledSkillItems.length > 0
-                ? {
-                    builtin: webSearchEnabled ? ["web-search"] : undefined,
-                    enabled: enabledSkillItems.length > 0 ? enabledSkillItems : undefined,
-                  }
-                : undefined,
+            reasoningEffort: reasoningEffort !== "unset" ? reasoningEffort : undefined,
+            saveReasoning: reasoningEnabled ? true : undefined,
+            traceEnabled: canUseTrace ? traceEnabled : undefined,
+            skills: skillsPayload,
             knowledgeBaseIds: selectedKbIds.length > 0 ? selectedKbIds : undefined,
           },
           signal: controller.signal,
@@ -412,6 +647,7 @@ export function ChatScreen({
               generation,
               sessionId: session.id,
             };
+            setStreamingAssistantId(nextId);
             setMessages((current) =>
               current.map((message) => {
                 if (message.id === prevId || message.id === assistantId) {
@@ -441,11 +677,22 @@ export function ChatScreen({
             continue;
           }
 
-          if (chunk.type === "reasoning" && chunk.content) {
+          if (chunk.type === "reasoning") {
             const targetId = streamRef.current?.assistantId ?? assistantId;
-            setMessages((current) =>
-              appendAssistantReasoning(current, targetId, chunk.content!, chunk.meta),
-            );
+            if (chunk.content) {
+              setMessages((current) =>
+                appendAssistantReasoning(current, targetId, chunk.content!, chunk.meta),
+              );
+            }
+            if (typeof chunk.duration === "number" && Number.isFinite(chunk.duration)) {
+              setMessages((current) =>
+                current.map((message) =>
+                  message.id === targetId
+                    ? { ...message, reasoningDurationSeconds: chunk.duration }
+                    : message,
+                ),
+              );
+            }
             continue;
           }
 
@@ -463,18 +710,100 @@ export function ChatScreen({
             continue;
           }
 
-          if (chunk.type === "complete") {
+          if (chunk.type === "artifact" && Array.isArray(chunk.artifacts) && chunk.artifacts.length > 0) {
             const targetId = streamRef.current?.assistantId ?? assistantId;
+            const incoming = chunk.artifacts;
+            setMessages((current) =>
+              current.map((message) => {
+                if (message.id !== targetId) return message;
+                const mergedMap = new Map<number, (typeof incoming)[number]>();
+                for (const prevArt of message.artifacts ?? []) {
+                  if (typeof prevArt?.id === "number") mergedMap.set(prevArt.id, prevArt);
+                }
+                for (const nextArt of incoming) {
+                  if (typeof nextArt?.id === "number") mergedMap.set(nextArt.id, nextArt);
+                }
+                return {
+                  ...message,
+                  artifacts: Array.from(mergedMap.values()),
+                };
+              }),
+            );
+            continue;
+          }
+
+          if (chunk.type === "usage" && chunk.usage) {
+            const targetId = streamRef.current?.assistantId ?? assistantId;
+            const usage = chunk.usage;
             setMessages((current) =>
               current.map((message) =>
                 message.id === targetId
                   ? {
                       ...message,
-                      content: chunk.content ?? message.content,
-                      streamStatus: "done",
+                      usage,
+                      metrics: {
+                        ...(message.metrics ?? {}),
+                        promptTokens: usage.prompt_tokens ?? message.metrics?.promptTokens ?? null,
+                        completionTokens:
+                          usage.completion_tokens ?? message.metrics?.completionTokens ?? null,
+                        totalTokens: usage.total_tokens ?? message.metrics?.totalTokens ?? null,
+                      },
                     }
                   : message,
               ),
+            );
+            continue;
+          }
+
+          if (chunk.type === "complete") {
+            const targetId = streamRef.current?.assistantId ?? assistantId;
+            const nextStatus =
+              chunk.streamStatus === "cancelled" ||
+              chunk.streamStatus === "error" ||
+              chunk.streamStatus === "done"
+                ? chunk.streamStatus
+                : "done";
+            setMessages((current) =>
+              current.map((message) => {
+                if (message.id !== targetId) return message;
+                const mergedArtifacts =
+                  Array.isArray(chunk.artifacts) && chunk.artifacts.length > 0
+                    ? chunk.artifacts
+                    : message.artifacts;
+                return {
+                  ...message,
+                  content: chunk.content ?? message.content,
+                  streamStatus: nextStatus,
+                  streamError: chunk.error ?? message.streamError,
+                  usage: chunk.usage ?? message.usage,
+                  reasoningDurationSeconds:
+                    typeof chunk.duration === "number" && Number.isFinite(chunk.duration)
+                      ? chunk.duration
+                      : message.reasoningDurationSeconds,
+                  artifacts: mergedArtifacts,
+                  metrics: chunk.metrics || chunk.usage
+                    ? {
+                        ...(message.metrics ?? {}),
+                        firstTokenLatencyMs:
+                          chunk.metrics?.firstTokenLatencyMs ??
+                          message.metrics?.firstTokenLatencyMs ??
+                          null,
+                        responseTimeMs:
+                          chunk.metrics?.responseTimeMs ?? message.metrics?.responseTimeMs ?? null,
+                        tokensPerSecond:
+                          chunk.metrics?.tokensPerSecond ?? message.metrics?.tokensPerSecond ?? null,
+                        promptTokens:
+                          chunk.usage?.prompt_tokens ?? message.metrics?.promptTokens ?? null,
+                        completionTokens:
+                          chunk.usage?.completion_tokens ??
+                          message.metrics?.completionTokens ??
+                          null,
+                        totalTokens:
+                          chunk.usage?.total_tokens ?? message.metrics?.totalTokens ?? null,
+                      }
+                    : message.metrics,
+                };
+              }),
             );
             continue;
           }
@@ -507,7 +836,20 @@ export function ChatScreen({
         }
 
         if (coordinatorRef.current.isCurrent(generation)) {
-          await loadMessages("refresh");
+          const refreshed = await loadMessages("refresh");
+          if (refreshed) {
+            const totalCount =
+              typeof refreshed.total === "number"
+                ? refreshed.total
+                : refreshed.messages.length;
+            const lastMsg = refreshed.messages[refreshed.messages.length - 1];
+            onSessionUpdated({
+              id: session.id,
+              _count: { messages: totalCount },
+              lastMessagePreview: lastMsg?.content?.slice(0, 240) ?? null,
+              lastMessageAt: lastMsg?.createdAt ?? new Date().toISOString(),
+            });
+          }
         }
         return "completed";
       } catch (error) {
@@ -555,53 +897,119 @@ export function ChatScreen({
             streamRef.current = null;
           }
           abortRef.current = null;
+          setStreamingAssistantId(null);
           setIsStreaming(false);
         }
       }
     },
     [
       apiClient,
+      canUsePythonTool,
+      canUseTrace,
+      canUseWebSearch,
+      deepResearchEnabled,
       dismissError,
       enabledSkillIds,
+      isMetasoEngine,
       loadMessages,
       markActiveAssistant,
+      messages,
+      onSessionUpdated,
+      pythonToolEnabled,
       reasoningEffort,
       reasoningEnabled,
       selectedKbIds,
       session.id,
+      sessionDocuments,
       showError,
       skills,
+      systemSettings,
+      traceEnabled,
+      triggerAutoTitle,
       webSearchEnabled,
+      webSearchScope,
     ],
   );
 
   const handleSend = useCallback(async () => {
-    const content = input.trim();
-    if ((!content && pendingImages.length === 0) || isStreaming || streamRef.current) {
+    const rawContent = input.trim();
+    const workspaceFiles = sessionDocuments.filter(
+      (doc): doc is SessionDocumentItem & { workspacePath: string } =>
+        doc.source === "workspace" && Boolean(doc.workspacePath),
+    );
+    const hasDocs = sessionDocuments.length > 0;
+    const effectiveImages = isVisionEnabled ? pendingImages : [];
+
+    if (isUploadingDoc) {
+      setNoticeMessage("文档仍在上传中，请稍候完成后再发送。");
       return;
     }
 
+    if (!rawContent && pendingImages.length > 0 && !isVisionEnabled) {
+      showError("当前模型不支持图片输入，请切换支持视觉的模型或输入文字后再发送。");
+      return;
+    }
+
+    if (
+      (!rawContent && effectiveImages.length === 0 && !hasDocs) ||
+      isStreaming ||
+      streamRef.current
+    ) {
+      return;
+    }
+
+    if (pendingImages.length > 0 && !isVisionEnabled) {
+      setNoticeMessage("当前模型不支持图片输入，已忽略附带图片。");
+    }
+
     const replyTarget = replyToMessage;
+    const basePrompt =
+      rawContent ||
+      (hasDocs ? FILE_ONLY_FALLBACK_PROMPT : IMAGE_ONLY_FALLBACK_PROMPT);
+    const displayContent = replyTarget
+      ? formatQuotedReplyContent(replyTarget, basePrompt)
+      : basePrompt;
+    const fileManifest = buildWorkspaceFileManifest(
+      workspaceFiles.map((f) => ({
+        originalName: f.originalName || f.filename,
+        workspacePath: f.workspacePath,
+      })),
+    );
+    const outgoingContent = displayContent + fileManifest;
+
     // 不在启动流之前 await 触感：await 期间若用户切换会话，组件已卸载，
     // executeStream 会在卸载后才开始且再也不会被 cleanup 取消。
     void lightTap();
     await executeStream({
-      content: content || IMAGE_ONLY_FALLBACK_PROMPT,
-      images: pendingImages,
-      replyToId:
-        replyTarget && typeof replyTarget.id === "number" ? replyTarget.id : undefined,
+      content: outgoingContent,
+      displayContent,
+      autoTitleSeed: rawContent || basePrompt,
+      images: effectiveImages,
+      // 引用回复仅将引用内容拼入正文，replyToMessageId 严格保留给「重新生成」流程。
+      replyToId: undefined,
       restoreDraftOnError: true,
-      restoreInput: content,
+      restoreInput: rawContent,
       restoreReplyTo: replyTarget,
       appendUserMessage: true,
     });
-  }, [executeStream, input, isStreaming, pendingImages, replyToMessage]);
+  }, [
+    executeStream,
+    input,
+    isStreaming,
+    isUploadingDoc,
+    isVisionEnabled,
+    pendingImages,
+    replyToMessage,
+    sessionDocuments,
+    showError,
+  ]);
 
   const handleStop = useCallback(async () => {
     const stream = streamRef.current;
     const controller = abortRef.current;
     const active = coordinatorRef.current.cancelActive();
     if (!active || !stream) {
+      setStreamingAssistantId(null);
       setIsStreaming(false);
       return;
     }
@@ -610,6 +1018,7 @@ export function ChatScreen({
     // 立即发送时，这里会清掉新流的 abortRef / streamRef。
     abortRef.current = null;
     streamRef.current = null;
+    setStreamingAssistantId(null);
     setIsStreaming(false);
     controller?.abort();
     markAssistantById(stream.assistantId, "cancelled", "已停止生成。");
@@ -621,6 +1030,58 @@ export function ChatScreen({
       setNoticeMessage("已停止本地接收，但服务端取消未确认，请下拉刷新查看最终状态。");
     }
   }, [apiClient, markAssistantById]);
+
+  const handleStopTools = useCallback(async () => {
+    const stream = streamRef.current;
+    if (!stream) return;
+
+    void lightTap();
+    try {
+      const result = await apiClient.stopTools(
+        session.id,
+        stream.clientMessageId,
+        stream.messageId,
+      );
+      if (result.accepted) {
+        setNoticeMessage("已请求停止后续工具调用，正在收尾生成最终回答…");
+      } else if (result.reason === "no_active_run") {
+        setNoticeMessage("当前生成已完成或不在工具执行阶段。");
+      } else {
+        setNoticeMessage("暂未受理停止工具请求，请以当前输出为准。");
+      }
+    } catch (error) {
+      showError(error instanceof Error ? error.message : "停止工具调用失败，请重试。");
+    }
+  }, [apiClient, session.id, showError]);
+
+  const handleRequestDetail = useCallback(
+    async (message: ChatMessage) => {
+      if (typeof message.id !== "number" || message.id <= 0) return;
+      const key = String(message.id);
+      if (loadingDetailIds[key]) return;
+
+      setLoadingDetailIds((prev) => ({ ...prev, [key]: true }));
+      try {
+        const detailed = await apiClient.getMessageProgress(session.id, message.id);
+        setMessages((current) =>
+          current.map((item) =>
+            item.id === message.id
+              ? mergeRefreshedMessages([item], [detailed])[0] ?? item
+              : item,
+          ),
+        );
+      } catch (error) {
+        showError(error instanceof Error ? error.message : "读取过程详情失败，请重试。");
+      } finally {
+        setLoadingDetailIds((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+      }
+    },
+    [apiClient, loadingDetailIds, session.id, showError],
+  );
 
   const handleRetryAssistantMessage = useCallback(
     async (assistantMsg: ChatMessage) => {
@@ -668,6 +1129,10 @@ export function ChatScreen({
   );
 
   const handlePickCamera = useCallback(async () => {
+    if (!isVisionEnabled) {
+      showError("当前模型不支持图片输入，请切换支持视觉的模型。");
+      return;
+    }
     const result = await takePhotoWithCamera(pendingImages);
     if (!result.ok) {
       showError(result.message);
@@ -676,9 +1141,13 @@ export function ChatScreen({
     if (result.images.length > 0) {
       setPendingImages((prev) => mergePendingImages(prev, result.images));
     }
-  }, [pendingImages, showError]);
+  }, [isVisionEnabled, pendingImages, showError]);
 
   const handlePickGallery = useCallback(async () => {
+    if (!isVisionEnabled) {
+      showError("当前模型不支持图片输入，请切换支持视觉的模型。");
+      return;
+    }
     const result = await pickImagesFromLibrary(pendingImages);
     if (!result.ok) {
       showError(result.message);
@@ -687,51 +1156,115 @@ export function ChatScreen({
     if (result.images.length > 0) {
       setPendingImages((prev) => mergePendingImages(prev, result.images));
     }
-  }, [pendingImages, showError]);
+  }, [isVisionEnabled, pendingImages, showError]);
 
   const handlePickDocument = useCallback(async () => {
+    if (isUploadingDoc) return;
     const picked = await pickDocumentFile();
     if (!picked.ok) {
       showError(picked.message);
       return;
     }
     if (!picked.file) return;
+
+    const uploadAsWorkspaceFile = async () => {
+      const uploaded = await apiClient.uploadWorkspaceFile(session.id, picked.file!);
+      const nextItem: SessionDocumentItem = {
+        id: -(Date.now() + Math.floor(Math.random() * 1000)),
+        filename: uploaded.filename,
+        originalName: uploaded.originalName,
+        mimeType: uploaded.mimeType,
+        fileSize: uploaded.fileSize,
+        status: "ready",
+        workspacePath: uploaded.workspacePath,
+        source: "workspace",
+      };
+      setSessionDocuments((prev) => [...prev, nextItem]);
+      if (canUsePythonTool && !pythonToolEnabled) {
+        setPythonToolEnabled(true);
+        onUpdatePreferences?.({ defaultPythonToolEnabled: true });
+      }
+      setNoticeMessage(`已将「${uploaded.originalName || picked.file!.name}」上传到工作区。`);
+    };
+
     setIsUploadingDoc(true);
     dismissError();
     try {
-      await apiClient.uploadDocument(picked.file, session.id);
-      const docs = await apiClient.getSessionDocuments(session.id);
-      setSessionDocuments(docs);
-      setNoticeMessage(`已将「${picked.file.name}」附加到当前对话。`);
+      const preferWorkspaceUpload =
+        canUsePythonTool && (pythonToolEnabled || systemSettings?.ragEnabled === false);
+
+      if (preferWorkspaceUpload) {
+        await uploadAsWorkspaceFile();
+        return;
+      }
+
+      try {
+        await apiClient.uploadDocument(picked.file, session.id);
+        const docs = await apiClient.getSessionDocuments(session.id);
+        setSessionDocuments((prev) => {
+          const workspaceDocs = prev.filter((item) => item.source === "workspace");
+          const ragDocs = docs.map((item) => ({ ...item, source: "rag" as const }));
+          return [...ragDocs, ...workspaceDocs];
+        });
+        setNoticeMessage(`已将「${picked.file.name}」附加到当前对话。`);
+      } catch (uploadError) {
+        const canFallbackToWorkspace =
+          canUsePythonTool &&
+          uploadError instanceof MobileApiError &&
+          (uploadError.status === 400 ||
+            uploadError.status === 403 ||
+            uploadError.status === 404 ||
+            uploadError.status === 503);
+        if (!canFallbackToWorkspace) {
+          throw uploadError;
+        }
+        await uploadAsWorkspaceFile();
+      }
     } catch (error) {
       showError(error instanceof Error ? error.message : "上传文档失败。");
     } finally {
       setIsUploadingDoc(false);
     }
-  }, [apiClient, dismissError, session.id, showError]);
+  }, [
+    apiClient,
+    canUsePythonTool,
+    dismissError,
+    isUploadingDoc,
+    onUpdatePreferences,
+    pythonToolEnabled,
+    session.id,
+    showError,
+    systemSettings?.ragEnabled,
+  ]);
 
   const handleDetachDocument = useCallback(
     async (docId: number) => {
+      const target = sessionDocuments.find((d) => d.id === docId);
       try {
-        await apiClient.detachDocument(docId, session.id);
+        if (target?.source === "workspace" && target.workspacePath) {
+          await apiClient.deleteWorkspaceFile(session.id, target.workspacePath);
+        } else {
+          await apiClient.detachDocument(docId, session.id);
+        }
         setSessionDocuments((prev) => prev.filter((d) => d.id !== docId));
       } catch (error) {
         showError(error instanceof Error ? error.message : "移除文档失败。");
       }
     },
-    [apiClient, session.id, showError],
+    [apiClient, session.id, sessionDocuments, showError],
   );
 
   const activeModelLabel = useMemo(() => {
     if (session.modelLabel) return session.modelLabel;
-    const found = models.find(
-      (m) => m.rawId === session.modelRawId || m.id === session.modelRawId,
-    );
-    return found?.name || session.modelRawId || "选择模型";
-  }, [models, session.modelLabel, session.modelRawId]);
+    return activeModel?.name || session.modelRawId || "选择模型";
+  }, [activeModel?.name, session.modelLabel, session.modelRawId]);
 
   const canSend =
-    (input.trim().length > 0 || pendingImages.length > 0) && !isStreaming;
+    (input.trim().length > 0 ||
+      (isVisionEnabled && pendingImages.length > 0) ||
+      sessionDocuments.length > 0) &&
+    !isStreaming &&
+    !isUploadingDoc;
 
   const handlePersistReasoningEnabled = useCallback(
     (enabled: boolean) => {
@@ -755,7 +1288,9 @@ export function ChatScreen({
       const previous = reasoningEffort;
       setReasoningEffort(effort);
       void apiClient
-        .updateSession(session.id, { reasoningEffort: effort })
+        .updateSession(session.id, {
+          reasoningEffort: effort === "unset" ? null : effort,
+        })
         .then(onSessionUpdated)
         .catch((error) => {
           setReasoningEffort(previous);
@@ -765,6 +1300,49 @@ export function ChatScreen({
         });
     },
     [apiClient, onSessionUpdated, reasoningEffort, session.id, showError],
+  );
+
+  const handleToggleWebSearch = useCallback(
+    (nextValue?: boolean) => {
+      if (!canUseWebSearch) {
+        setNoticeMessage(webSearchDisabledNote || "当前未启用联网搜索。");
+        return;
+      }
+      const next = typeof nextValue === "boolean" ? nextValue : !webSearchEnabled;
+      setWebSearchEnabled(next);
+      onUpdatePreferences?.({ defaultWebSearchEnabled: next });
+    },
+    [canUseWebSearch, onUpdatePreferences, webSearchDisabledNote, webSearchEnabled],
+  );
+
+  const handleTogglePythonTool = useCallback(
+    (nextValue?: boolean) => {
+      if (!canUsePythonTool) {
+        setNoticeMessage(pythonToolDisabledNote || "管理员未开启 Python 工具。");
+        return;
+      }
+      const next = typeof nextValue === "boolean" ? nextValue : !pythonToolEnabled;
+      setPythonToolEnabled(next);
+      onUpdatePreferences?.({ defaultPythonToolEnabled: next });
+    },
+    [canUsePythonTool, onUpdatePreferences, pythonToolDisabledNote, pythonToolEnabled],
+  );
+
+  const handleToggleDeepResearch = useCallback(
+    (nextValue?: boolean) => {
+      const next = typeof nextValue === "boolean" ? nextValue : !deepResearchEnabled;
+      setDeepResearchEnabled(next);
+      onUpdatePreferences?.({ defaultDeepResearchEnabled: next });
+    },
+    [deepResearchEnabled, onUpdatePreferences],
+  );
+
+  const handleChangeWebSearchScope = useCallback(
+    (scope: string) => {
+      setWebSearchScope(scope);
+      onUpdatePreferences?.({ webSearchScope: scope });
+    },
+    [onUpdatePreferences],
   );
 
   const handleToggleKnowledgeBase = useCallback(
@@ -860,7 +1438,17 @@ export function ChatScreen({
   );
 
   return (
-    <View style={[styles.container, { backgroundColor: theme.background }]}>
+    <View
+      ref={containerRef}
+      onLayout={() => {
+        containerRef.current?.measureInWindow?.((_x, y) => {
+          if (typeof y === "number" && Number.isFinite(y) && y >= insets.top) {
+            setContainerTopOffset(y);
+          }
+        });
+      }}
+      style={[styles.container, { backgroundColor: theme.background }]}
+    >
       <View
         style={[
           styles.header,
@@ -870,6 +1458,7 @@ export function ChatScreen({
         {showDrawerTrigger ? (
           <Pressable
             accessibilityLabel="打开会话列表"
+            accessibilityRole="button"
             onPress={() => {
               void lightTap();
               onOpenDrawer();
@@ -882,9 +1471,20 @@ export function ChatScreen({
           <View style={styles.headerSpacer} />
         )}
 
-        <Pressable onPress={onOpenModelPicker} style={styles.headerCenter}>
+        <Pressable
+          accessibilityLabel="切换对话模型"
+          accessibilityRole="button"
+          onPress={() => {
+            if (isStreaming) {
+              setNoticeMessage("回复生成中，请先停止生成后再切换模型。");
+              return;
+            }
+            onOpenModelPicker();
+          }}
+          style={styles.headerCenter}
+        >
           <Text numberOfLines={1} style={[styles.headerTitle, { color: theme.foreground }]}>
-            {session.title?.trim() || "新对话"}
+            {session.title?.trim() || "新的对话"}
           </Text>
           <View style={[styles.modelPill, { backgroundColor: theme.primarySurface }]}>
             <Text numberOfLines={1} style={[styles.modelPillText, { color: theme.signalText }]}>
@@ -896,6 +1496,7 @@ export function ChatScreen({
 
         <Pressable
           accessibilityLabel="新建对话"
+          accessibilityRole="button"
           onPress={() => {
             void lightTap();
             onNewChat();
@@ -958,8 +1559,8 @@ export function ChatScreen({
       ) : null}
 
       <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        keyboardVerticalOffset={Platform.OS === "ios" ? insets.top + 54 : 0}
+        behavior="padding"
+        keyboardVerticalOffset={containerTopOffset}
         style={styles.flex}
       >
         <View style={styles.flex}>
@@ -979,7 +1580,42 @@ export function ChatScreen({
               data={messages}
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
-              keyExtractor={(item, index) => `${item.id}-${index}`}
+              keyExtractor={(item) =>
+                item.stableKey || item.clientMessageId || String(item.id)
+              }
+              ListHeaderComponent={
+                hasOlderMessages ? (
+                  <View style={styles.loadOlderWrap}>
+                    <Pressable
+                      accessibilityLabel="加载更早消息"
+                      accessibilityRole="button"
+                      disabled={isLoadingOlder || isStreaming}
+                      onPress={() => void handleLoadOlderMessages()}
+                      style={[
+                        styles.loadOlderBtn,
+                        {
+                          backgroundColor: theme.surface,
+                          borderColor: theme.borderStrong,
+                          opacity: isLoadingOlder || isStreaming ? 0.6 : 1,
+                        },
+                      ]}
+                    >
+                      {isLoadingOlder ? (
+                        <ActivityIndicator color={theme.primary} size="small" />
+                      ) : (
+                        <MaterialCommunityIcons
+                          color={theme.signalText}
+                          name="history"
+                          size={15}
+                        />
+                      )}
+                      <Text style={[styles.loadOlderText, { color: theme.signalText }]}>
+                        {isLoadingOlder ? "正在加载…" : "加载更早消息"}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : null
+              }
               ListEmptyComponent={
                 errorMessage && errorKind === "load" ? (
                   <View style={styles.emptyWrap}>
@@ -1031,34 +1667,65 @@ export function ChatScreen({
                   listRef.current?.scrollToEnd({ animated: false });
                 }
               }}
+              onMomentumScrollEnd={() => {
+                isUserScrollingRef.current = false;
+              }}
+              onScrollBeginDrag={() => {
+                isUserScrollingRef.current = true;
+              }}
+              onScrollEndDrag={(event) => {
+                const velocityY = event.nativeEvent.velocity?.y ?? 0;
+                if (Math.abs(velocityY) <= 0.1) {
+                  isUserScrollingRef.current = false;
+                }
+              }}
               onScroll={(event) => {
                 const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
                 const distanceFromBottom =
                   contentSize.height - (contentOffset.y + layoutMeasurement.height);
                 const nearBottom = distanceFromBottom <= 96;
-                shouldFollowStreamRef.current = nearBottom;
-                setShowScrollToBottom(!nearBottom && messages.length > 2);
+                if (isUserScrollingRef.current) {
+                  shouldFollowStreamRef.current = nearBottom;
+                } else if (nearBottom) {
+                  shouldFollowStreamRef.current = true;
+                }
+                setShowScrollToBottom(
+                  !nearBottom &&
+                    (!isStreaming || !shouldFollowStreamRef.current) &&
+                    messages.length > 2,
+                );
               }}
               refreshControl={
                 <RefreshControl
-                  onRefresh={() => void loadMessages("refresh")}
+                  enabled={!isStreaming}
+                  onRefresh={() => {
+                    if (isStreaming) return;
+                    void loadMessages("refresh");
+                  }}
                   refreshing={isRefreshing}
                   tintColor={theme.primary}
                 />
               }
               renderItem={({ item }) => (
                 <MessageBubble
+                  authToken={apiClient.getAuthToken()}
+                  canStopTools={isStreaming && streamingAssistantId === item.id}
                   endpoint={apiClient.getEndpoint()}
+                  isLoadingDetail={Boolean(loadingDetailIds[String(item.id)])}
                   message={item}
                   onPreviewImage={setPreviewImageUri}
                   onReply={(msg) => {
-                    if (typeof msg.id !== "number") {
-                      setNoticeMessage("这条消息仍在发送中，保存完成后才能引用。");
+                    if (msg.streamStatus === "streaming") {
+                      setNoticeMessage("这条消息仍在发送中，生成完成后才能引用。");
                       return;
                     }
                     setReplyToMessage(msg);
                   }}
+                  onRequestDetail={
+                    typeof item.id === "number" ? handleRequestDetail : undefined
+                  }
                   onRetry={handleRetryAssistantMessage}
+                  onStopTools={handleStopTools}
                   theme={theme}
                 />
               )}
@@ -1086,9 +1753,13 @@ export function ChatScreen({
         <ChatComposer
           bottomInset={insets.bottom}
           canSend={canSend}
+          canUsePythonTool={canUsePythonTool}
+          canUseWebSearch={canUseWebSearch}
+          deepResearchEnabled={deepResearchEnabled}
           isListeningVoice={voice.isListening}
           isStreaming={isStreaming}
           isUploadingDoc={isUploadingDoc}
+          isVisionEnabled={isVisionEnabled}
           onChangeText={setInput}
           onClearReply={() => setReplyToMessage(null)}
           onDetachDocument={handleDetachDocument}
@@ -1102,7 +1773,12 @@ export function ChatScreen({
           }
           onSend={() => void handleSend()}
           onStop={() => void handleStop()}
+          onToggleDeepResearch={() => handleToggleDeepResearch()}
+          onTogglePythonTool={() => handleTogglePythonTool()}
+          onToggleReasoning={() => handlePersistReasoningEnabled(!reasoningEnabled)}
+          onToggleWebSearch={() => handleToggleWebSearch()}
           pendingImages={pendingImages}
+          pythonToolEnabled={pythonToolEnabled}
           reasoningEnabled={reasoningEnabled}
           replyToMessage={replyToMessage}
           selectedKbCount={selectedKbIds.length}
@@ -1111,30 +1787,42 @@ export function ChatScreen({
           theme={theme}
           value={input}
           webSearchEnabled={webSearchEnabled}
-          onToggleReasoning={() => setReasoningEnabled((v) => !v)}
-          onToggleWebSearch={() => setWebSearchEnabled((v) => !v)}
         />
       </KeyboardAvoidingView>
 
       <SessionExtensionsSheet
+        canUsePythonTool={canUsePythonTool}
+        canUseTrace={canUseTrace}
+        canUseWebSearch={canUseWebSearch}
+        deepResearchEnabled={deepResearchEnabled}
         enabledSkillIds={enabledSkillIds}
         knowledgeBases={knowledgeBases}
         mcpTools={mcpTools}
+        onChangeDeepResearchEnabled={handleToggleDeepResearch}
+        onChangePythonToolEnabled={handleTogglePythonTool}
         onChangeReasoningEffort={handlePersistReasoningEffort}
         onChangeReasoningEnabled={handlePersistReasoningEnabled}
-        onChangeWebSearchEnabled={setWebSearchEnabled}
+        onChangeTraceEnabled={setTraceEnabled}
+        onChangeWebSearchEnabled={handleToggleWebSearch}
+        onChangeWebSearchScope={handleChangeWebSearchScope}
         onClose={() => setExtensionsOpen(false)}
         onSaveSystemPrompt={handleSaveSystemPrompt}
         onToggleKb={handleToggleKnowledgeBase}
         onToggleSkill={handleToggleSkill}
+        pythonToolDisabledNote={pythonToolDisabledNote}
+        pythonToolEnabled={pythonToolEnabled}
         reasoningEffort={reasoningEffort}
         reasoningEnabled={reasoningEnabled}
         selectedKbIds={selectedKbIds}
+        showWebSearchScope={showWebSearchScope}
         skills={skills}
         systemPrompt={session.systemPrompt ?? ""}
         theme={theme}
+        traceEnabled={traceEnabled}
         visible={extensionsOpen}
+        webSearchDisabledNote={webSearchDisabledNote}
         webSearchEnabled={webSearchEnabled}
+        webSearchScope={webSearchScope}
       />
 
       <ImagePreviewModal
@@ -1175,12 +1863,12 @@ const styles = StyleSheet.create({
   headerBtn: {
     alignItems: "center",
     borderRadius: radii.md,
-    height: 36,
+    height: 44,
     justifyContent: "center",
-    width: 36,
+    width: 44,
   },
   headerSpacer: {
-    width: 36,
+    width: 44,
   },
   headerCenter: {
     alignItems: "center",
@@ -1196,7 +1884,7 @@ const styles = StyleSheet.create({
     borderRadius: radii.pill,
     columnGap: 4,
     flexDirection: "row",
-    maxWidth: 220,
+    maxWidth: 280,
     paddingHorizontal: 10,
     paddingVertical: 2,
   },
@@ -1264,6 +1952,24 @@ const styles = StyleSheet.create({
   messageList: {
     padding: spacing.lg,
     rowGap: spacing.lg,
+  },
+  loadOlderWrap: {
+    alignItems: "center",
+    paddingBottom: spacing.sm,
+  },
+  loadOlderBtn: {
+    alignItems: "center",
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    columnGap: 6,
+    flexDirection: "row",
+    minHeight: 36,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+  },
+  loadOlderText: {
+    fontSize: 12,
+    fontWeight: "600",
   },
   retryButton: {
     alignItems: "center",

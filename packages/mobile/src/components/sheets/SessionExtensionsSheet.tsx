@@ -17,6 +17,16 @@ import {
   SwitchRow,
 } from "../ui/UiPrimitives";
 
+const WEB_SEARCH_SCOPES: Array<{ value: string; label: string }> = [
+  { value: "webpage", label: "全网" },
+  { value: "scholar", label: "学术" },
+  { value: "paper", label: "论文" },
+  { value: "document", label: "文库" },
+  { value: "image", label: "图片" },
+  { value: "video", label: "视频" },
+  { value: "podcast", label: "播客" },
+];
+
 export function SessionExtensionsSheet({
   visible,
   onClose,
@@ -27,6 +37,20 @@ export function SessionExtensionsSheet({
   onChangeReasoningEffort,
   webSearchEnabled,
   onChangeWebSearchEnabled,
+  canUseWebSearch = true,
+  webSearchDisabledNote,
+  showWebSearchScope = false,
+  webSearchScope = "webpage",
+  onChangeWebSearchScope,
+  pythonToolEnabled = false,
+  onChangePythonToolEnabled,
+  canUsePythonTool = false,
+  pythonToolDisabledNote,
+  deepResearchEnabled = false,
+  onChangeDeepResearchEnabled,
+  canUseTrace = false,
+  traceEnabled = false,
+  onChangeTraceEnabled,
   knowledgeBases,
   selectedKbIds,
   onToggleKb,
@@ -43,9 +67,23 @@ export function SessionExtensionsSheet({
   reasoningEnabled: boolean;
   onChangeReasoningEnabled: (v: boolean) => void;
   reasoningEffort: ReasoningEffort;
-  onChangeReasoningEffort: (v: ReasoningEffort) => void;
+  onChangeReasoningEffort: (v: boolean | ReasoningEffort extends never ? never : ReasoningEffort) => void;
   webSearchEnabled: boolean;
   onChangeWebSearchEnabled: (v: boolean) => void;
+  canUseWebSearch?: boolean;
+  webSearchDisabledNote?: string;
+  showWebSearchScope?: boolean;
+  webSearchScope?: string;
+  onChangeWebSearchScope?: (scope: string) => void;
+  pythonToolEnabled?: boolean;
+  onChangePythonToolEnabled?: (v: boolean) => void;
+  canUsePythonTool?: boolean;
+  pythonToolDisabledNote?: string;
+  deepResearchEnabled?: boolean;
+  onChangeDeepResearchEnabled?: (v: boolean) => void;
+  canUseTrace?: boolean;
+  traceEnabled?: boolean;
+  onChangeTraceEnabled?: (v: boolean) => void;
   knowledgeBases: KnowledgeBaseItem[];
   selectedKbIds: number[];
   onToggleKb: (id: number) => void;
@@ -96,6 +134,7 @@ export function SessionExtensionsSheet({
           <SegmentedControl<ReasoningEffort>
             onChange={onChangeReasoningEffort}
             options={[
+              { value: "unset", label: "默认" },
               { value: "low", label: "低" },
               { value: "medium", label: "标准" },
               { value: "high", label: "深度" },
@@ -109,12 +148,89 @@ export function SessionExtensionsSheet({
       ) : null}
 
       <SwitchRow
-        subtitle="通过服务端内置 web-search 工具检索实时网页"
+        disabled={!canUseWebSearch}
+        subtitle={
+          canUseWebSearch
+            ? "通过服务端内置 web-search 与 url-reader 检索实时网页"
+            : webSearchDisabledNote || "管理员未启用联网搜索"
+        }
         theme={theme}
         title="联网搜索 (Web Search)"
-        value={webSearchEnabled}
+        value={canUseWebSearch ? webSearchEnabled : false}
         onValueChange={onChangeWebSearchEnabled}
       />
+
+      {canUseWebSearch && webSearchEnabled && showWebSearchScope && onChangeWebSearchScope ? (
+        <View style={styles.section}>
+          <Text style={[styles.sectionTitle, { color: theme.mutedForeground }]}>
+            联网搜索范围 (Metaso)
+          </Text>
+          <View style={styles.scopeWrap}>
+            {WEB_SEARCH_SCOPES.map((item) => {
+              const active = webSearchScope === item.value;
+              return (
+                <Pressable
+                  key={item.value}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => onChangeWebSearchScope(item.value)}
+                  style={[
+                    styles.scopePill,
+                    {
+                      backgroundColor: active ? theme.primarySurface : theme.background,
+                      borderColor: active ? theme.primary : theme.border,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.scopePillText,
+                      { color: active ? theme.signalText : theme.mutedForeground },
+                    ]}
+                  >
+                    {item.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      ) : null}
+
+      {onChangePythonToolEnabled ? (
+        <SwitchRow
+          disabled={!canUsePythonTool}
+          subtitle={
+            canUsePythonTool
+              ? "启用服务端 python-runner 沙盒分析工作区文件"
+              : pythonToolDisabledNote || "管理员未开启 Python 工具"
+          }
+          theme={theme}
+          title="Python 代码执行 (python-runner)"
+          value={canUsePythonTool ? pythonToolEnabled : false}
+          onValueChange={onChangePythonToolEnabled}
+        />
+      ) : null}
+
+      {onChangeDeepResearchEnabled ? (
+        <SwitchRow
+          subtitle="启用多轮研究规划与深度汇总 (deep-research)"
+          theme={theme}
+          title="深度研究 (Deep Research)"
+          value={deepResearchEnabled}
+          onValueChange={onChangeDeepResearchEnabled}
+        />
+      ) : null}
+
+      {canUseTrace && onChangeTraceEnabled ? (
+        <SwitchRow
+          subtitle="为当前轮次记录服务端 Task Trace 诊断轨迹"
+          theme={theme}
+          title="任务追踪 (Task Trace)"
+          value={traceEnabled}
+          onValueChange={onChangeTraceEnabled}
+        />
+      ) : null}
 
       <View style={styles.section}>
         <Text style={[styles.sectionTitle, { color: theme.mutedForeground }]}>
@@ -285,6 +401,22 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     flexWrap: "wrap",
     rowGap: 6,
+  },
+  scopeWrap: {
+    columnGap: 8,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    rowGap: 8,
+  },
+  scopePill: {
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  scopePillText: {
+    fontSize: 12,
+    fontWeight: "600",
   },
   promptInput: {
     borderRadius: radii.md,

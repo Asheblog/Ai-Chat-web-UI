@@ -1,8 +1,7 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   KeyboardAvoidingView,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,6 +9,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { AuthSession } from "../auth-types";
 import { Button, SegmentedControl, SurfaceCard } from "../components/ui/UiPrimitives";
@@ -81,6 +81,8 @@ export function AuthScreen({
   onEditEndpoint,
   theme,
 }: AuthScreenProps) {
+  const insets = useSafeAreaInsets();
+  const passwordInputRef = useRef<TextInput>(null);
   const [mode, setMode] = useState<AuthMode>("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -125,14 +127,18 @@ export function AuthScreen({
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
+      behavior="padding"
       style={[styles.flex, { backgroundColor: theme.background }]}
     >
       <ScrollView
-        contentContainerStyle={styles.container}
+        contentContainerStyle={[
+          styles.container,
+          { paddingBottom: Math.max(spacing.xl, insets.bottom + spacing.lg) },
+        ]}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
+        <View style={styles.inner}>
         <Pressable
           onPress={onEditEndpoint}
           style={[
@@ -173,8 +179,11 @@ export function AuthScreen({
               <TextInput
                 {...authInputSemantics(mode).username}
                 onChangeText={setUsername}
+                onSubmitEditing={() => passwordInputRef.current?.focus()}
                 placeholder="输入用户名"
                 placeholderTextColor={theme.tertiaryForeground}
+                returnKeyType="next"
+                submitBehavior="submit"
                 style={[
                   styles.input,
                   {
@@ -199,10 +208,13 @@ export function AuthScreen({
                 ]}
               >
                 <TextInput
+                  ref={passwordInputRef}
                   {...authInputSemantics(mode).password}
                   onChangeText={setPassword}
+                  onSubmitEditing={() => void handleSubmit()}
                   placeholder="输入密码"
                   placeholderTextColor={theme.tertiaryForeground}
+                  returnKeyType="done"
                   secureTextEntry={!showPassword}
                   style={[styles.passwordInput, { color: theme.foreground }]}
                   value={password}
@@ -261,6 +273,7 @@ export function AuthScreen({
             </Text>
           </View>
         </SurfaceCard>
+        </View>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -272,7 +285,12 @@ const styles = StyleSheet.create({
   },
   container: {
     padding: spacing.lg,
+  },
+  inner: {
+    alignSelf: "center",
+    maxWidth: 480,
     rowGap: spacing.lg,
+    width: "100%",
   },
   serverChip: {
     alignItems: "center",

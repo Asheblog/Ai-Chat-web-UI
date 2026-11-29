@@ -3,9 +3,16 @@ import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "./chat-types";
 import {
   appendAssistantGeneratedImages,
-  findReplyTargetUserId,
   appendAssistantReasoning,
   appendAssistantToolCall,
+  buildComposerSkillsPayload,
+  buildWorkspaceFileManifest,
+  deriveSessionTitle,
+  findReplyTargetUserId,
+  formatQuotedReplyContent,
+  isDefaultSessionTitle,
+  mergePagedOlderMessages,
+  mergeRefreshedMessages,
   normalizeMessage,
 } from "./screens/chat-message-utils";
 
@@ -137,5 +144,154 @@ describe("chat-message-utils", () => {
     // 无效服务端字段回退到可见时间线。
     expect(findReplyTargetUserId(messages, 12, 0)).toBe(11);
     expect(findReplyTargetUserId(messages, 12, Number.NaN)).toBe(11);
+  });
+
+  it("自动标题推导与默认标题判定与 Web 对齐", () => {
+    expect(isDefaultSessionTitle("New Chat")).toBe(true);
+    expect(isDefaultSessionTitle("新的对话")).toBe(true);
+    expect(isDefaultSessionTitle("")).toBe(true);
+    expect(isDefaultSessionTitle("定制标题")).toBe(false);
+
+    expect(deriveSessionTitle("# 请帮我总结\n```ts\nconst a = 1\n```\n这段代码的作用是什么？")).toBe(
+      "请帮我总结 这段代码的作用是什么？",
+    );
+    expect(deriveSessionTitle("a".repeat(45))).toHaveLength(30);
+  });
+
+  it("引用回复格式化成 Markdown 引用块而不是占用 replyToMessageId", () => {
+    const formatted = formatQuotedReplyContent(
+      { content: "第一行回答\n第二行回答" },
+      "请展开说说第一行",
+    );
+    expect(formatted).toBe("> 引用：\n> 第一行回答\n> 第二行回答\n\n请展开说说第一行");
+  });
+
+  it("刷新列表时保留内存中的 stableKey、reasoning 与完整 toolEvents 详情", () => {
+    const inMemory: ChatMessage[] = [
+      {
+        ...baseMessage,
+        id: 42,
+        stableKey: "local-assistant-1",
+        clientMessageId: "assistant-client-42",
+        reasoning: "完整思考链",
+        reasoningDurationSeconds: 12,
+        toolEvents: [
+          {
+            id: "call-1",
+            callId: "call-1",
+            sessionId: 1,
+            messageId: 42,
+            tool: "web_search",
+            stage: "result",
+            status: "success",
+            createdAt: 100,
+            hits: [{ title: "Hit 1", url: "https://example.com" }],
+            details: { reasoningOffsetStart: 3, code: "print(1)", stdout: "1" },
+          },
+        ],
+      },
+    ];
+    const fromServer: ChatMessage[] = [
+      {
+        ...baseMessage,
+        id: 42,
+        clientMessageId: "assistant-client-42",
+        content: "最终回答",
+        reasoning: null,
+        toolEvents: [
+          {
+            id: "call-1",
+            callId: "call-1",
+            sessionId: 1,
+            messageId: 42,
+            tool: "web_search",
+            stage: "result",
+            status: "success",
+            createdAt: 100,
+            summary: "1 hit",
+          },
+        ],
+      },
+    ];
+
+    const merged = mergeRefreshedMessages(inMemory, fromServer);
+    expect(merged).toHaveLength(1);
+    expect(merged[0].stableKey).toBe("local-assistant-1");
+    expect(merged[0].reasoning).toBe("完整思考链");
+    expect(merged[0].reasoningDurationSeconds).toBe(12);
+    expect(merged[0].toolEvents?.[0].hits).toEqual([{ title: "Hit 1", url: "https://example.com" }]);
+    expect(merged[0].toolEvents?.[0].details).toMatchObject({
+      reasoningOffsetStart: 3,
+      code: "print(1)",
+      stdout: "1",
+    });
+  });
+
+  it("构造 skills 载荷时正确包含 url-reader、python-runner、deep-research、scope 与会话绑定版本", () => {
+    const payload = buildComposerSkillsPayload({
+      webSearchEnabled: true,
+      canUseWebSearch: true,
+      pythonToolEnabled: true,
+      canUsePythonTool: true,
+      deepResearchEnabled: true,
+      hasWorkspaceFiles: false,
+      isMetasoEngine: true,
+      webSearchScope: "scholar",
+      systemSettings: {
+        pythonToolEnable: true,
+        webSearchAgentEnable: true,
+        webSearchHasApiKey: true,
+        webSearchEnabledEngines: ["metaso"],
+        webSearchHasApiKeyMetaso: true,
+        webSearchScope: "webpage",
+        webSearchIncludeSummary: true,
+        webSearchIncludeRaw: false,
+        titleSummaryEnabled: false,
+        titleSummaryMaxLength: 20,
+        taskTraceEnabled: false,
+        taskTraceDefaultOn: false,
+        reasoningEnabled: true,
+        openaiReasoningEffort: "unset",
+      },
+      skills: [
+        {
+          id: 10,
+          slug: "custom-skill",
+          displayName: "Custom",
+          defaultVersion: { id: 99, version: "1.0.0" },
+          sessionBinding: { id: 1, enabled: true, versionId: 77 },
+        },
+      ],
+      enabledSkillIds: [10],
+    });
+
+    expect(payload).toEqual({
+      builtin: ["deep-research", "web-search", "url-reader", "python-runner"],
+      enabled: [{ skillId: 10, versionId: 77 }],
+      overrides: {
+        "web-search": {
+          scope: "scholar",
+          includeSummary: true,
+        },
+      },
+    });
+  });
+
+  it("分页加载更早消息并生成工作区文件清单", () => {
+    const older: ChatMessage[] = [
+      { ...baseMessage, id: 1, role: "user", content: "old" },
+      { ...baseMessage, id: 2, role: "assistant", content: "old-ans" },
+    ];
+    const current: ChatMessage[] = [
+      { ...baseMessage, id: 2, stableKey: "k2", role: "assistant", content: "old-ans" },
+      { ...baseMessage, id: 3, role: "user", content: "new" },
+    ];
+
+    const merged = mergePagedOlderMessages(older, current);
+    expect(merged.map((m) => m.id)).toEqual([1, 2, 3]);
+
+    expect(
+      buildWorkspaceFileManifest([{ originalName: "sales.csv", workspacePath: "input/sales.csv" }]),
+    ).toContain("- sales.csv → /workspace/input/sales.csv");
   });
 });

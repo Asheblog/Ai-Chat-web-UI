@@ -1,20 +1,52 @@
-import type { GeneratedImage, ChatStreamChunk } from "@aichat/shared/chat-stream-contract";
+import type {
+  GeneratedImage,
+  ChatStreamChunk,
+  UsageStats,
+  WorkspaceArtifact,
+} from "@aichat/shared/chat-stream-contract";
+import type { RichMessagePayload } from "@aichat/shared/rich-payload";
 import type { ToolEvent } from "@aichat/shared/tool-events";
 import type { Pagination } from "@aichat/shared/api-contract";
 import type { ReasoningEffort } from "./types/mobile";
 
 export type ChatMessageRole = "user" | "assistant" | "system" | "compressedGroup";
 
+export type ChatMessageMetrics = {
+  promptTokens?: number | null;
+  completionTokens?: number | null;
+  totalTokens?: number | null;
+  firstTokenLatencyMs?: number | null;
+  responseTimeMs?: number | null;
+  tokensPerSecond?: number | null;
+};
+
 export type ChatMessage = {
   id: number | string;
+  stableKey?: string;
   sessionId: number;
   role: ChatMessageRole | string;
   content: string;
   clientMessageId: string | null;
+  parentMessageId?: number | null;
+  variantIndex?: number | null;
   reasoning?: string | null;
+  streamReasoning?: string | null;
+  reasoningDurationSeconds?: number | null;
   toolEvents?: ToolEvent[];
   images?: string[];
   generatedImages?: GeneratedImage[];
+  artifacts?: WorkspaceArtifact[];
+  richPayload?: RichMessagePayload | null;
+  usage?: UsageStats | null;
+  metrics?: ChatMessageMetrics | null;
+  compressedMessages?: Array<{
+    id: number;
+    role: string;
+    content: string;
+    createdAt: string;
+  }>;
+  messageGroupId?: number | null;
+  metadata?: Record<string, unknown> | null;
   replyToMessageId?: number | null;
   streamStatus?: string | null;
   streamError?: string | null;
@@ -37,7 +69,9 @@ export type StreamMessagePayload = {
   replyToMessageId?: number;
   images?: Array<{ data: string; mime: string }>;
   reasoningEnabled?: boolean;
-  reasoningEffort?: ReasoningEffort;
+  reasoningEffort?: Exclude<ReasoningEffort, "unset">;
+  saveReasoning?: boolean;
+  traceEnabled?: boolean;
   contextEnabled?: boolean;
   skills?: {
     builtin?: string[];
@@ -46,6 +80,7 @@ export type StreamMessagePayload = {
       versionId: number;
       overrides?: Record<string, unknown>;
     }>;
+    overrides?: Record<string, Record<string, unknown>>;
   };
   knowledgeBaseIds?: number[];
 };
