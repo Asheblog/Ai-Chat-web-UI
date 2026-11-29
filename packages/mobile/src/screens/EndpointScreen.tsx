@@ -2,7 +2,6 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useState } from "react";
 import {
   Alert,
-  KeyboardAvoidingView,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,6 +11,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { KeyboardAvoidingContainer } from "../components/ui/KeyboardAvoidingContainer";
 import { Badge, Button, SurfaceCard } from "../components/ui/UiPrimitives";
 import { lightTap } from "../native/haptics";
 import type { EndpointValidationResult } from "../server-endpoint";
@@ -60,7 +60,7 @@ export function EndpointScreen({
   const [showTips, setShowTips] = useState(false);
 
   return (
-    <KeyboardAvoidingView
+    <KeyboardAvoidingContainer
       behavior="padding"
       keyboardVerticalOffset={insets.top}
       style={[styles.flex, { backgroundColor: theme.background }]}
@@ -309,7 +309,7 @@ export function EndpointScreen({
         </Pressable>
         </View>
       </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardAvoidingContainer>
   );
 }
 

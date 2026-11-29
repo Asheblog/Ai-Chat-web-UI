@@ -4,6 +4,7 @@ import {
   ActivityIndicator,
   Image,
   Keyboard,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -226,9 +227,10 @@ export function ChatComposer({
             theme={theme}
           />
           <ComposerChip
+            accessibilityLabel="深度研究"
             active={deepResearchEnabled}
             icon="compass-outline"
-            label="深度研究"
+            label="研究"
             onPress={() => {
               void lightTap();
               onToggleDeepResearch?.();
@@ -409,6 +411,7 @@ export function ComposerAction({
 
 function ComposerChip({
   label,
+  accessibilityLabel,
   icon,
   active,
   muted = false,
@@ -416,6 +419,7 @@ function ComposerChip({
   theme,
 }: {
   label: string;
+  accessibilityLabel?: string;
   icon: keyof typeof MaterialCommunityIcons.glyphMap;
   active: boolean;
   muted?: boolean;
@@ -424,6 +428,7 @@ function ComposerChip({
 }) {
   return (
     <Pressable
+      accessibilityLabel={accessibilityLabel ?? label}
       accessibilityRole="button"
       accessibilityState={{ selected: active, disabled: muted }}
       onPress={onPress}
@@ -522,7 +527,7 @@ const styles = StyleSheet.create({
   },
   capabilityBar: {
     alignItems: "center",
-    columnGap: 8,
+    columnGap: 6,
     flexDirection: "row",
   },
   chipScroll: {
@@ -530,7 +535,7 @@ const styles = StyleSheet.create({
   },
   chipRow: {
     alignItems: "center",
-    columnGap: 6,
+    columnGap: 5,
     flexDirection: "row",
     paddingRight: 2,
   },
@@ -541,25 +546,25 @@ const styles = StyleSheet.create({
     alignItems: "center",
     borderRadius: radii.pill,
     borderWidth: StyleSheet.hairlineWidth,
-    columnGap: 5,
+    columnGap: 4,
     flexDirection: "row",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
   },
   chipText: {
     fontSize: 12,
     fontWeight: "600",
   },
   inputBox: {
-    alignItems: "flex-end",
+    alignItems: "center",
     borderRadius: radii.lg,
     borderWidth: 1,
-    columnGap: 8,
+    columnGap: 4,
     flexDirection: "row",
-    paddingHorizontal: 8,
+    paddingHorizontal: 6,
     paddingVertical: 4,
   },
-  /** 视觉保持 34px 圆形，但每个主操作获得 44×44 的实际布局盒（不重叠，间隔沿用 8px token）。 */
+  /** 视觉保持 34px 圆形，但每个主操作获得 44×44 的实际布局盒，单行与多行均与输入区垂直居中对齐。 */
   touchTarget: {
     alignItems: "center",
     height: 44,
@@ -580,16 +585,19 @@ const styles = StyleSheet.create({
   input: {
     flex: 1,
     fontSize: 15,
+    includeFontPadding: false,
     lineHeight: 20,
     maxHeight: 120,
-    minHeight: 34,
-    paddingVertical: 4,
+    minHeight: 44,
+    paddingBottom: Platform.OS === "ios" ? 12 : 10,
+    paddingHorizontal: 2,
+    paddingTop: Platform.OS === "ios" ? 12 : 10,
   },
   voiceBtn: {
     alignItems: "center",
     height: 34,
     justifyContent: "center",
-    width: 30,
+    width: 34,
   },
   sendBtn: {
     alignItems: "center",

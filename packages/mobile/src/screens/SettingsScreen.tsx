@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Alert,
   Keyboard,
-  KeyboardAvoidingView,
   ScrollView,
   StyleSheet,
   Text,
@@ -14,6 +13,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Constants from "expo-constants";
 
 import type { MobileUser } from "../auth-types";
+import { KeyboardAvoidingContainer } from "../components/ui/KeyboardAvoidingContainer";
 import {
   Button,
   IconButton,
@@ -224,7 +224,7 @@ export function SettingsScreen({
   }, [onLogout]);
 
   return (
-    <KeyboardAvoidingView
+    <KeyboardAvoidingContainer
       behavior="padding"
       keyboardVerticalOffset={insets.top}
       style={[styles.container, { backgroundColor: theme.background }]}
@@ -446,7 +446,7 @@ export function SettingsScreen({
           />
         </View>
       </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardAvoidingContainer>
   );
 }
 

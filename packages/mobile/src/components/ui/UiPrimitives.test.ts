@@ -18,9 +18,10 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 24, left: 0, right: 0 }),
 }));
 
-import { KeyboardAvoidingView, Modal, Pressable, Text, View } from "react-native";
+import { Modal, Pressable, Text, View } from "react-native";
 
 import { createTheme } from "../../theme/tokens";
+import { KeyboardAvoidingContainer } from "./KeyboardAvoidingContainer";
 import {
   ActionMenuModal,
   BottomSheetModal,
@@ -183,7 +184,7 @@ describe("SegmentedControl 排版约束", () => {
 });
 
 describe("BottomSheetModal 与 ActionMenuModal 底部安全区与键盘", () => {
-  it("BottomSheetModal 使用 KeyboardAvoidingView 并注入底部安全区留白", () => {
+  it("BottomSheetModal 使用 KeyboardAvoidingContainer 并注入底部安全区留白", () => {
     const tree = BottomSheetModal({
       visible: true,
       title: "测试面板",
@@ -191,7 +192,7 @@ describe("BottomSheetModal 与 ActionMenuModal 底部安全区与键盘", () => 
       theme: lightTheme,
       children: null,
     });
-    const kavNodes = findNodes(tree, (el) => el.type === KeyboardAvoidingView);
+    const kavNodes = findNodes(tree, (el) => el.type === KeyboardAvoidingContainer);
     expect(kavNodes).toHaveLength(1);
     expect(kavNodes[0]?.props.behavior).toBe("padding");
 

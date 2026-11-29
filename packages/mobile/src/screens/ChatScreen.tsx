@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
-  KeyboardAvoidingView,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -16,6 +15,10 @@ import type { ChatMessage } from "../chat-types";
 import { ChatComposer } from "../components/chat/ChatComposer";
 import { ImagePreviewModal } from "../components/chat/ImagePreviewModal";
 import { SessionExtensionsSheet } from "../components/sheets/SessionExtensionsSheet";
+import {
+  KeyboardAvoidingContainer,
+  useKeyboardVisibility,
+} from "../components/ui/KeyboardAvoidingContainer";
 import {
   MobileApiError,
   type MobileApiClient,
@@ -135,6 +138,7 @@ export function ChatScreen({
   onStreamingChange,
 }: ChatScreenProps) {
   const insets = useSafeAreaInsets();
+  const isKeyboardVisible = useKeyboardVisibility();
   const containerRef = useRef<View>(null);
   const listRef = useRef<FlatList<ChatMessage>>(null);
   const coordinatorRef = useRef(new ChatStreamCoordinator());
@@ -1646,7 +1650,7 @@ export function ChatScreen({
         </View>
       ) : null}
 
-      <KeyboardAvoidingView
+      <KeyboardAvoidingContainer
         behavior="padding"
         keyboardVerticalOffset={containerTopOffset}
         style={styles.flex}
@@ -1846,7 +1850,7 @@ export function ChatScreen({
         </View>
 
         <ChatComposer
-          bottomInset={insets.bottom}
+          bottomInset={isKeyboardVisible ? 0 : insets.bottom}
           canSend={canSend}
           canUsePythonTool={canUsePythonTool}
           canUseWebSearch={canUseWebSearch}
@@ -1883,7 +1887,7 @@ export function ChatScreen({
           value={input}
           webSearchEnabled={webSearchEnabled}
         />
-      </KeyboardAvoidingView>
+      </KeyboardAvoidingContainer>
 
       <SessionExtensionsSheet
         canUsePythonTool={canUsePythonTool}

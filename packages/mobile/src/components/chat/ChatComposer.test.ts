@@ -16,6 +16,7 @@ vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
   Image: () => null,
   Keyboard: { dismiss: vi.fn() },
+  Platform: { OS: "android" },
   Pressable: () => null,
   ScrollView: () => null,
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
@@ -162,13 +163,23 @@ describe("ChatComposer 能力栏、占位提示与暗黑对比度", () => {
     const labels: string[] = [];
     const replyCloseBtns: Array<ReactElement<any>> = [];
     const composerActions: Array<ReactElement<any>> = [];
+    const textInputs: Array<ReactElement<any>> = [];
+    let inputBoxStyle: StyleRecord[] = [];
+    const chipNodes: Array<{ label: string; accessibilityLabel?: string }> = [];
 
     walkElements(tree, (el) => {
       if (typeof el.props?.placeholder === "string") {
         placeholders.push(el.props.placeholder);
+        textInputs.push(el);
       }
       if (typeof el.props?.label === "string") {
         labels.push(el.props.label);
+      }
+      if (typeof el.type === "function" && el.type.name === "ComposerChip") {
+        chipNodes.push({
+          label: el.props.label,
+          accessibilityLabel: el.props.accessibilityLabel,
+        });
       }
       if (el.props?.accessibilityLabel === "取消引用") {
         replyCloseBtns.push(el);
@@ -176,9 +187,29 @@ describe("ChatComposer 能力栏、占位提示与暗黑对比度", () => {
       if (el.type === ComposerAction) {
         composerActions.push(el);
       }
+      const flat = flattenStyle(el.props?.style);
+      if (flat.some((item) => item.borderRadius === 16 && item.flexDirection === "row")) {
+        inputBoxStyle = flat;
+      }
     });
 
     expect(placeholders).toContain("给 AIChat 发消息…");
+    expect(labels).toContain("研究");
+    expect(chipNodes.find((c) => c.label === "研究")?.accessibilityLabel).toBe("深度研究");
+
+    expect(inputBoxStyle).toContainEqual(expect.objectContaining({ alignItems: "center" }));
+    expect(textInputs).toHaveLength(1);
+    const inputStyle = flattenStyle(textInputs[0].props.style);
+    expect(inputStyle).toContainEqual(
+      expect.objectContaining({
+        minHeight: 44,
+        includeFontPadding: false,
+        paddingTop: 10,
+        paddingBottom: 10,
+      }),
+    );
+    expect(textInputs[0].props.textAlignVertical).toBe("center");
+
     expect(replyCloseBtns).toHaveLength(1);
     expect(flattenStyle(replyCloseBtns[0].props.style)).toContainEqual(
       expect.objectContaining({ width: 44, height: 44 }),
@@ -197,5 +228,67 @@ describe("ChatComposer 能力栏、占位提示与暗黑对比度", () => {
       expect.objectContaining({ backgroundColor: darkTheme.surfaceHover }),
     );
     expect(sendAction!.props.children.props.children.props.color).toBe(darkTheme.mutedForeground);
+  });
+
+  it("iOS 端输入框上下内边距为 12dp 以匹配 44dp 最小高度", async () => {
+    vi.resetModules();
+    vi.doMock("react-native", () => ({
+      ActivityIndicator: () => null,
+      Image: () => null,
+      Keyboard: { dismiss: vi.fn() },
+      Platform: { OS: "ios" },
+      Pressable: () => null,
+      ScrollView: () => null,
+      StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
+      Text: () => null,
+      TextInput: () => null,
+      View: () => null,
+    }));
+
+    const { ChatComposer: IosChatComposer } = await import("./ChatComposer");
+    const tree = IosChatComposer({
+      theme: createTheme("light"),
+      value: "",
+      onChangeText: () => {},
+      onSend: () => {},
+      onStop: () => {},
+      isStreaming: false,
+      canSend: false,
+      reasoningEnabled: false,
+      onToggleReasoning: () => {},
+      webSearchEnabled: false,
+      onToggleWebSearch: () => {},
+      selectedKbCount: 0,
+      selectedSkillsCount: 0,
+      onOpenExtensions: () => {},
+      pendingImages: [],
+      onRemoveImage: () => {},
+      onPickCamera: () => {},
+      onPickGallery: () => {},
+      onPickDocument: () => {},
+      isUploadingDoc: false,
+      sessionDocuments: [],
+      onDetachDocument: () => {},
+      replyToMessage: null,
+      onClearReply: () => {},
+      isListeningVoice: false,
+      onPressVoice: () => {},
+    });
+
+    const textInputs: Array<ReactElement<any>> = [];
+    walkElements(tree, (el) => {
+      if (typeof el.props?.placeholder === "string") {
+        textInputs.push(el);
+      }
+    });
+    expect(textInputs).toHaveLength(1);
+    expect(flattenStyle(textInputs[0].props.style)).toContainEqual(
+      expect.objectContaining({
+        minHeight: 44,
+        lineHeight: 20,
+        paddingTop: 12,
+        paddingBottom: 12,
+      }),
+    );
   });
 });

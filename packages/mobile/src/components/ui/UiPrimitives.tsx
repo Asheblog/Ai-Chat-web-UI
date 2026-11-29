@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 import {
   ActivityIndicator,
   Keyboard,
-  KeyboardAvoidingView,
   Modal,
   Pressable,
   ScrollView,
@@ -17,6 +16,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { AppTheme } from "../../theme/tokens";
 import { radii, spacing } from "../../theme/tokens";
+import { KeyboardAvoidingContainer } from "./KeyboardAvoidingContainer";
 
 type ButtonVariant = "primary" | "secondary" | "soft" | "danger" | "ghost";
 
@@ -406,8 +406,8 @@ export function BottomSheetModal({
       transparent
       visible={visible}
     >
-      {/* 弹层显式铺满系统栏；KAV 在 adjustResize 缩高后会重算为 0，不会叠加键盘高度。 */}
-      <KeyboardAvoidingView
+      {/* 弹层显式铺满系统栏；避让容器在 adjustResize 缩高后会重算为 0，收起时严格归零。 */}
+      <KeyboardAvoidingContainer
         behavior="padding"
         style={[styles.sheetOverlay, { backgroundColor: theme.scrim }]}
       >
@@ -450,7 +450,7 @@ export function BottomSheetModal({
             {children}
           </ScrollView>
         </View>
-      </KeyboardAvoidingView>
+      </KeyboardAvoidingContainer>
     </Modal>
   );
 }

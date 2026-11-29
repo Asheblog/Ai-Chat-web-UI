@@ -2,7 +2,6 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useMemo, useState } from "react";
 import {
   Keyboard,
-  KeyboardAvoidingView,
   Modal,
   Pressable,
   RefreshControl,
@@ -20,6 +19,7 @@ import type { ChatSession } from "../../session-types";
 import type { AppTheme } from "../../theme/tokens";
 import { radii, spacing } from "../../theme/tokens";
 import type { ServerProfile } from "../../types/mobile";
+import { KeyboardAvoidingContainer } from "../ui/KeyboardAvoidingContainer";
 import { ActionMenuModal, Button, IconButton, type ActionMenuItem } from "../ui/UiPrimitives";
 
 type DateBucket = {
@@ -439,7 +439,7 @@ export function SessionDrawerContent({
         transparent
         visible={Boolean(renameTarget)}
       >
-        <KeyboardAvoidingView
+        <KeyboardAvoidingContainer
           behavior="padding"
           style={[styles.renameOverlay, { backgroundColor: theme.scrim }]}
         >
@@ -491,7 +491,7 @@ export function SessionDrawerContent({
               />
             </View>
           </View>
-        </KeyboardAvoidingView>
+        </KeyboardAvoidingContainer>
       </Modal>
     </View>
   );

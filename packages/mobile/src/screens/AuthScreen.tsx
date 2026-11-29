@@ -1,7 +1,6 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useRef, useState } from "react";
 import {
-  KeyboardAvoidingView,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,6 +11,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { AuthSession } from "../auth-types";
+import { KeyboardAvoidingContainer } from "../components/ui/KeyboardAvoidingContainer";
 import { Button, SegmentedControl, SurfaceCard } from "../components/ui/UiPrimitives";
 import type { MobileApiClient } from "../mobile-api-client";
 import { lightTap, successTap } from "../native/haptics";
@@ -128,7 +128,7 @@ export function AuthScreen({
   };
 
   return (
-    <KeyboardAvoidingView
+    <KeyboardAvoidingContainer
       behavior="padding"
       keyboardVerticalOffset={insets.top}
       style={[styles.flex, { backgroundColor: theme.background }]}
@@ -284,7 +284,7 @@ export function AuthScreen({
         </SurfaceCard>
         </View>
       </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardAvoidingContainer>
   );
 }
 
