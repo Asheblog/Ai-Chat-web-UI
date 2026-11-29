@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { WEB_SEARCH_SCOPE_IDS, type WebSearchScope } from "@aichat/shared/web-search-contract";
 
 import type { AppTheme } from "../../theme/tokens";
 import { radii, spacing } from "../../theme/tokens";
@@ -17,15 +18,21 @@ import {
   SwitchRow,
 } from "../ui/UiPrimitives";
 
-const WEB_SEARCH_SCOPES: Array<{ value: string; label: string }> = [
-  { value: "webpage", label: "全网" },
-  { value: "scholar", label: "学术" },
-  { value: "paper", label: "论文" },
-  { value: "document", label: "文库" },
-  { value: "image", label: "图片" },
-  { value: "video", label: "视频" },
-  { value: "podcast", label: "播客" },
-];
+/** 范围取值与文案同 shared 契约、Web 输入区保持一致，避免移动端另存一份枚举。 */
+const WEB_SEARCH_SCOPE_LABELS: Record<WebSearchScope, string> = {
+  webpage: "网页",
+  document: "文档",
+  paper: "论文",
+  scholar: "学术",
+  image: "图片",
+  video: "视频",
+  podcast: "播客",
+};
+
+const WEB_SEARCH_SCOPES = WEB_SEARCH_SCOPE_IDS.map((value) => ({
+  value,
+  label: WEB_SEARCH_SCOPE_LABELS[value],
+}));
 
 export function SessionExtensionsSheet({
   visible,
@@ -67,7 +74,7 @@ export function SessionExtensionsSheet({
   reasoningEnabled: boolean;
   onChangeReasoningEnabled: (v: boolean) => void;
   reasoningEffort: ReasoningEffort;
-  onChangeReasoningEffort: (v: boolean | ReasoningEffort extends never ? never : ReasoningEffort) => void;
+  onChangeReasoningEffort: (v: ReasoningEffort) => void;
   webSearchEnabled: boolean;
   onChangeWebSearchEnabled: (v: boolean) => void;
   canUseWebSearch?: boolean;

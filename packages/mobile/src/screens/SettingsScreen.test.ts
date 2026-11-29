@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
   Alert: { alert: vi.fn() },
+  Keyboard: { dismiss: vi.fn() },
   KeyboardAvoidingView: () => null,
   Modal: () => null,
   Platform: { OS: "android" },

@@ -12,41 +12,17 @@ import {
   View,
 } from "react-native";
 
-import type { UsageStats, WorkspaceArtifact } from "@aichat/shared/chat-stream-contract";
-import type { RichMessageImagePart, RichMessagePayload } from "@aichat/shared/rich-payload";
-
 import type { ChatMessage } from "../chat-types";
+import { ResearchPlanApprovalCard } from "../components/chat/ResearchPlanApprovalCard";
 import { RichMarkdown } from "../components/chat/RichMarkdown";
 import { ActionMenuModal, type ActionMenuItem } from "../components/ui/UiPrimitives";
 import { lightTap, successTap } from "../native/haptics";
 import type { AppTheme } from "../theme/tokens";
 import { radii, spacing } from "../theme/tokens";
+import { shouldAttachImageAuthHeader } from "../utils/image-auth";
 import { CotTimeline } from "./CotTimeline";
 import { contentToText } from "./chat-message-utils";
-
-type CompressedGroupItem = {
-  id: number;
-  role: string;
-  content: string;
-  createdAt: string;
-};
-
-type MessageMetrics = {
-  firstTokenLatencyMs?: number | null;
-  responseTimeMs?: number | null;
-  tokensPerSecond?: number | null;
-};
-
-type ExtendedChatMessage = ChatMessage & {
-  reasoningDurationSeconds?: number | null;
-  artifacts?: WorkspaceArtifact[];
-  richPayload?: RichMessagePayload | null;
-  metrics?: MessageMetrics | null;
-  usage?: UsageStats | null;
-  compressedMessages?: CompressedGroupItem[];
-  messageGroupId?: number | null;
-  metadata?: Record<string, unknown> | null;
-};
+import { buildCompressedGroupView, formatMessageTime } from "./cot-timeline-model";
 
 export type MessageBubbleProps = {
   message: ChatMessage;
@@ -60,10 +36,11 @@ export type MessageBubbleProps = {
   onRequestDetail?: (message: ChatMessage) => Promise<void> | void;
   canStopTools?: boolean;
   onStopTools?: () => void;
-  onEditUserMessage?: (message: ChatMessage) => void;
-  variantIndex?: number;
-  variantCount?: number;
-  onSelectVariant?: (nextIndex: number) => void;
+  onResearchPlanDecision?: (
+    toolCallId: string,
+    decision: "approve" | "adjust" | "cancel" | "continue",
+    feedback?: string,
+  ) => Promise<unknown>;
 };
 
 function resolveImageUri(src: string, endpoint: string): string {
@@ -73,27 +50,6 @@ function resolveImageUri(src: string, endpoint: string): string {
   const cleanEndpoint = endpoint.replace(/\/+$/, "");
   const cleanSrc = src.startsWith("/") ? src : `/${src}`;
   return `${cleanEndpoint}${cleanSrc}`;
-}
-
-function shouldAttachAuthHeader(uri: string, endpoint: string): boolean {
-  if (!/^https?:\/\//i.test(uri)) return false;
-  const cleanEndpoint = endpoint.replace(/\/+$/, "");
-  return cleanEndpoint.length > 0 && uri.startsWith(cleanEndpoint);
-}
-
-function formatMessageTime(raw?: string | null): string {
-  if (!raw) return "";
-  const date = new Date(raw);
-  if (Number.isNaN(date.getTime())) return "";
-  const now = new Date();
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const hm = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-  if (sameDay) return hm;
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${hm}`;
 }
 
 function formatDurationMs(ms?: number | null): string | null {
@@ -109,7 +65,7 @@ function formatBytes(bytes?: number | null): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function buildMetricsSummary(message: ExtendedChatMessage): string[] {
+function buildMetricsSummary(message: ChatMessage): string[] {
   const parts: string[] = [];
   const timeStr = formatMessageTime(message.createdAt);
   if (timeStr) parts.push(timeStr);
@@ -156,8 +112,9 @@ function AspectAwareImage({
   const [status, setStatus] = useState<"loading" | "loaded" | "error">("loading");
   const [reloadNonce, setReloadNonce] = useState(0);
 
+  // 只有与配置站点同源（协议 + 主机 + 端口）的远程图片才带 bearer，不再按字符串前缀放行。
   const headers =
-    authToken && shouldAttachAuthHeader(uri, endpoint)
+    authToken && shouldAttachImageAuthHeader(uri, endpoint)
       ? { Authorization: `Bearer ${authToken}` }
       : undefined;
 
@@ -214,21 +171,23 @@ function CompressedGroupCard({
   message,
   theme,
 }: {
-  message: ExtendedChatMessage;
+  message: ChatMessage;
   theme: AppTheme;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const view = buildCompressedGroupView({
+    compressedMessages: message.compressedMessages,
+    metadata: message.metadata,
+    expanded: message.expanded,
+  });
   const summary = contentToText(message.content).trim();
-  const compressedMessages = Array.isArray(message.compressedMessages)
-    ? message.compressedMessages
-    : [];
-  const metaCount = Number(message.metadata?.compressedCount);
-  const count =
-    compressedMessages.length > 0
-      ? compressedMessages.length
-      : Number.isFinite(metaCount) && metaCount > 0
-        ? Math.floor(metaCount)
-        : 0;
+  // 初始展开态来自后端压缩组投影（Web 用 body.expanded ?? meta.expanded）；
+  // 展开/收起仍是本地操作，不写远端、不改写上下文。切换消息时按该组状态重新初始化。
+  const { initialExpanded } = view;
+  const [expanded, setExpanded] = useState(initialExpanded);
+  const groupKey = message.messageGroupId ?? message.id;
+  useEffect(() => {
+    setExpanded(initialExpanded);
+  }, [groupKey, initialExpanded]);
 
   return (
     <View
@@ -238,6 +197,8 @@ function CompressedGroupCard({
       ]}
     >
       <Pressable
+        accessibilityHint={expanded ? "收起被压缩的历史消息" : "查看被压缩的历史消息"}
+        accessibilityLabel="上下文压缩摘要"
         accessibilityRole="button"
         accessibilityState={{ expanded }}
         onPress={() => {
@@ -253,7 +214,7 @@ function CompressedGroupCard({
           </Text>
           <View style={[styles.compressedBadge, { backgroundColor: theme.primarySurface }]}>
             <Text style={[styles.compressedBadgeText, { color: theme.signalText }]}>
-              {count > 0 ? `${count} 条历史` : "已折叠"}
+              {view.count > 0 ? `${view.count} 条历史` : "摘要"}
             </Text>
           </View>
         </View>
@@ -274,19 +235,19 @@ function CompressedGroupCard({
         </Text>
       ) : null}
 
-      {expanded && compressedMessages.length > 0 ? (
+      {expanded && view.items.length > 0 ? (
         <View style={[styles.compressedHistory, { borderTopColor: theme.border }]}>
-          {compressedMessages.map((item, idx) => (
+          {view.items.map((item, idx) => (
             <View
-              key={`${item.id}-${idx}`}
+              key={item.key}
               style={[
                 styles.compressedItem,
                 idx > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.border } : null,
               ]}
             >
               <Text style={[styles.compressedItemMeta, { color: theme.tertiaryForeground }]}>
-                {item.role === "user" ? "用户" : item.role === "assistant" ? "助手" : item.role}
-                {item.createdAt ? ` · ${formatMessageTime(item.createdAt)}` : ""}
+                {item.roleLabel}
+                {item.timeLabel ? ` · ${item.timeLabel}` : ""}
               </Text>
               <Text selectable style={[styles.compressedItemText, { color: theme.foreground }]}>
                 {item.content}
@@ -311,10 +272,7 @@ export function MessageBubble({
   onRequestDetail,
   canStopTools,
   onStopTools,
-  onEditUserMessage,
-  variantIndex,
-  variantCount,
-  onSelectVariant,
+  onResearchPlanDecision,
 }: MessageBubbleProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -328,10 +286,8 @@ export function MessageBubble({
     };
   }, []);
 
-  const extMessage = message as ExtendedChatMessage;
-
   if (message.role === "compressedGroup") {
-    return <CompressedGroupCard message={extMessage} theme={theme} />;
+    return <CompressedGroupCard message={message} theme={theme} />;
   }
 
   const isUser = message.role === "user";
@@ -344,14 +300,16 @@ export function MessageBubble({
     reasoning.trim().length > 0 ||
     toolEvents.length > 0 ||
     Boolean(isLoadingDetail) ||
-    (typeof extMessage.reasoningDurationSeconds === "number" &&
-      extMessage.reasoningDurationSeconds > 0);
+    (typeof message.reasoningDurationSeconds === "number" &&
+      message.reasoningDurationSeconds > 0);
   const userImages = Array.isArray(message.images) ? message.images : [];
   const generatedImages = Array.isArray(message.generatedImages) ? message.generatedImages : [];
-  const artifacts = Array.isArray(extMessage.artifacts) ? extMessage.artifacts : [];
+  const artifacts = Array.isArray(message.artifacts) ? message.artifacts : [];
   const richPayload =
-    extMessage.richPayload && Array.isArray(extMessage.richPayload.parts) && extMessage.richPayload.parts.length > 0
-      ? extMessage.richPayload
+    message.richPayload &&
+    Array.isArray(message.richPayload.parts) &&
+    message.richPayload.parts.length > 0
+      ? message.richPayload
       : null;
 
   const handleCopyAll = async () => {
@@ -379,19 +337,6 @@ export function MessageBubble({
             label: "复制消息内容",
             icon: "content-copy" as const,
             onPress: () => void handleCopyAll(),
-          },
-        ]
-      : []),
-    ...(isUser && onEditUserMessage && !isStreaming
-      ? [
-          {
-            id: "edit",
-            label: "编辑并重发",
-            icon: "pencil-outline" as const,
-            onPress: () => {
-              void lightTap();
-              onEditUserMessage(message);
-            },
           },
         ]
       : []),
@@ -438,7 +383,15 @@ export function MessageBubble({
   if (isUser) {
     return (
       <View style={styles.userRow}>
-        <View
+        <Pressable
+          // 外层只负责长按手势：不把整条消息合成一个无障碍元素，气泡内的复制/更多按钮仍可单独聚焦。
+          accessible={false}
+          delayLongPress={400}
+          onLongPress={() => {
+            if (menuItems.length === 0) return;
+            void lightTap();
+            setMenuOpen(true);
+          }}
           style={[
             styles.userBubble,
             {
@@ -452,7 +405,7 @@ export function MessageBubble({
               {userImages.map((img, idx) => {
                 const uri = resolveImageUri(img, endpoint);
                 const headers =
-                  authToken && shouldAttachAuthHeader(uri, endpoint)
+                  authToken && shouldAttachImageAuthHeader(uri, endpoint)
                     ? { Authorization: `Bearer ${authToken}` }
                     : undefined;
                 return (
@@ -471,25 +424,11 @@ export function MessageBubble({
               {text}
             </Text>
           ) : null}
-        </View>
+        </Pressable>
 
         <View style={styles.userMetaRow}>
           {userTime ? (
             <Text style={[styles.metaText, { color: theme.tertiaryForeground }]}>{userTime}</Text>
-          ) : null}
-          {onEditUserMessage && !isStreaming ? (
-            <Pressable
-              accessibilityLabel="编辑用户消息"
-              accessibilityRole="button"
-              hitSlop={6}
-              onPress={() => {
-                void lightTap();
-                onEditUserMessage(message);
-              }}
-              style={styles.userActionBtn}
-            >
-              <MaterialCommunityIcons color={theme.tertiaryForeground} name="pencil-outline" size={14} />
-            </Pressable>
           ) : null}
           {text ? (
             <Pressable
@@ -533,26 +472,25 @@ export function MessageBubble({
     );
   }
 
-  const showVariantSwitcher =
-    typeof variantCount === "number" && variantCount > 1 && typeof onSelectVariant === "function";
-  const currentVariant = Math.max(0, Math.min((variantCount ?? 1) - 1, variantIndex ?? 0));
   const richHasTextPart = Boolean(
     richPayload?.parts.some((part) => part.type === "text" && part.text.trim().length > 0),
   );
   const richHasImagePart = Boolean(richPayload?.parts.some((part) => part.type === "image"));
-  const metricParts = !isStreaming ? buildMetricsSummary(extMessage) : [];
+  const metricParts = !isStreaming ? buildMetricsSummary(message) : [];
 
   return (
-    <View style={styles.assistantWrap}>
-      <Pressable
-        onLongPress={() => {
-          if (menuItems.length > 0) {
-            void lightTap();
-            setMenuOpen(true);
-          }
-        }}
-        style={styles.assistantHeader}
-      >
+    <Pressable
+      // 同上：长按手势挂在整块助手区，但无障碍焦点仍留给内部按钮与文本。
+      accessible={false}
+      delayLongPress={400}
+      onLongPress={() => {
+        if (menuItems.length === 0) return;
+        void lightTap();
+        setMenuOpen(true);
+      }}
+      style={styles.assistantWrap}
+    >
+      <View style={styles.assistantHeader}>
         <View style={styles.assistantHeaderLeft}>
           <View style={[styles.avatar, { backgroundColor: theme.avatarBackground }]}>
             <Text style={[styles.avatarLabel, { color: theme.signalText }]}>
@@ -566,48 +504,6 @@ export function MessageBubble({
         </View>
 
         <View style={styles.assistantHeaderRight}>
-          {showVariantSwitcher ? (
-            <View
-              style={[
-                styles.variantSwitch,
-                { backgroundColor: theme.surfaceSubtle, borderColor: theme.border },
-              ]}
-            >
-              <Pressable
-                accessibilityLabel="上一个回答版本"
-                accessibilityRole="button"
-                disabled={isStreaming || currentVariant <= 0}
-                hitSlop={6}
-                onPress={() => {
-                  void lightTap();
-                  onSelectVariant(currentVariant - 1);
-                }}
-                style={[styles.variantBtn, currentVariant <= 0 ? styles.disabledBtn : null]}
-              >
-                <MaterialCommunityIcons color={theme.foreground} name="chevron-left" size={16} />
-              </Pressable>
-              <Text style={[styles.variantText, { color: theme.mutedForeground }]}>
-                {currentVariant + 1} / {variantCount}
-              </Text>
-              <Pressable
-                accessibilityLabel="下一个回答版本"
-                accessibilityRole="button"
-                disabled={isStreaming || currentVariant >= (variantCount ?? 1) - 1}
-                hitSlop={6}
-                onPress={() => {
-                  void lightTap();
-                  onSelectVariant(currentVariant + 1);
-                }}
-                style={[
-                  styles.variantBtn,
-                  currentVariant >= (variantCount ?? 1) - 1 ? styles.disabledBtn : null,
-                ]}
-              >
-                <MaterialCommunityIcons color={theme.foreground} name="chevron-right" size={16} />
-              </Pressable>
-            </View>
-          ) : null}
-
           {menuItems.length > 0 ? (
             <Pressable
               accessibilityLabel="更多消息操作"
@@ -623,7 +519,16 @@ export function MessageBubble({
             </Pressable>
           ) : null}
         </View>
-      </Pressable>
+      </View>
+
+      {/* 深度研究计划审批：只有调用方接管决策时才挂载，审批按钮只在卡片里出现一次。 */}
+      {onResearchPlanDecision ? (
+        <ResearchPlanApprovalCard
+          events={toolEvents}
+          onDecision={onResearchPlanDecision}
+          theme={theme}
+        />
+      ) : null}
 
       {hasTimeline ? (
         <CotTimeline
@@ -633,7 +538,7 @@ export function MessageBubble({
           isStreaming={isStreaming}
           onRequestDetail={onRequestDetail ? () => onRequestDetail(message) : undefined}
           onStopTools={onStopTools}
-          reasoningDurationSeconds={extMessage.reasoningDurationSeconds}
+          reasoningDurationSeconds={message.reasoningDurationSeconds}
           reasoningRaw={reasoning}
           theme={theme}
           toolEvents={toolEvents}
@@ -665,7 +570,7 @@ export function MessageBubble({
                 />
               );
             }
-            const imgPart = part as RichMessageImagePart;
+            const imgPart = part;
             const uri = resolveImageUri(imgPart.url, endpoint);
             return (
               <View
@@ -917,7 +822,7 @@ export function MessageBubble({
         title="消息操作"
         visible={menuOpen}
       />
-    </View>
+    </Pressable>
   );
 }
 
@@ -1001,27 +906,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     minHeight: 44,
     minWidth: 44,
-  },
-  variantSwitch: {
-    alignItems: "center",
-    borderRadius: radii.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexDirection: "row",
-    paddingHorizontal: 2,
-  },
-  variantBtn: {
-    alignItems: "center",
-    justifyContent: "center",
-    minHeight: 36,
-    minWidth: 30,
-  },
-  variantText: {
-    fontSize: 11,
-    fontWeight: "600",
-    paddingHorizontal: 4,
-  },
-  disabledBtn: {
-    opacity: 0.35,
   },
   placeholderText: {
     fontSize: 14,

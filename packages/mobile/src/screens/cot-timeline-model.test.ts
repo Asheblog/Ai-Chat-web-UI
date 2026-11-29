@@ -23,20 +23,24 @@ import type { ToolEvent } from "@aichat/shared/tool-events";
 import { CotTimeline, type CotTimelineProps } from "./CotTimeline";
 import {
   areAllItemsExpanded,
+  buildCompressedGroupView,
   buildCotTimelineViewModel,
+  collectRecordDescendants,
   createInitialExpandState,
   extractToolDetailView,
   formatDisplayHost,
   formatDurationShort,
+  formatMessageTime,
   isSafeExternalUrl,
+  resolveCompressedRoleLabel,
   resolveItemExpanded,
   resolveTimelineLevel,
-  resolveToolEventStableKey,
   summarizeReasoningText,
   toggleAllItemsExpanded,
   toggleSingleItemExpanded,
   toggleTimelineCollapsed,
   truncateLinesPreview,
+  REASONING_SUMMARY_MAX_LENGTH,
 } from "./cot-timeline-model";
 
 function makeToolEvent(overrides: Partial<ToolEvent> = {}): ToolEvent {
@@ -182,9 +186,6 @@ describe("cot-timeline-model", () => {
         stage: "result",
         updatedAt: 999999,
       });
-
-      expect(resolveToolEventStableKey(e1, 0)).toBe("id:evt-stable");
-      expect(resolveToolEventStableKey(e2, 0)).toBe("id:evt-stable");
 
       const vm1 = buildCotTimelineViewModel({ reasoningRaw: "think", toolEvents: [e1] });
       const vm2 = buildCotTimelineViewModel({ reasoningRaw: "think", toolEvents: [e2] });
@@ -413,7 +414,10 @@ describe("cot-timeline-model", () => {
       expect(isSafeExternalUrl("javascript:alert(1)")).toBe(false);
       expect(formatDurationShort(4)).toBe("4s");
       expect(formatDurationShort(75)).toBe("1m 15s");
-      expect(summarizeReasoningText("## 分析问题\n先确认 OpenAI 的发布时间。", 1)).toBe("分析问题");
+      // 与 Web 的 reasoning-summary 同规则：剥掉标题/强调标记，跳过过短的段意行。
+      expect(summarizeReasoningText("## 分析问题\n先确认 OpenAI 的发布时间。", 1)).toBe(
+        "先确认 OpenAI 的发布时间",
+      );
       expect(truncateLinesPreview("a\nb\nc\nd", 2, 100)).toEqual({
         preview: "a\nb…",
         isTruncated: true,
@@ -435,6 +439,226 @@ describe("cot-timeline-model", () => {
         onStopTools: () => {},
       };
       expect(sampleProps.reasoningDurationSeconds).toBe(4);
+    });
+  });
+
+  describe("过程时间线身份与嵌套（record.id / parentCallId）", () => {
+    it("同偏移新增更早的搜索时分组 key 不变，用户已展开的卡片不会被打断", () => {
+      const atOffset = (id: string, createdAt: number) =>
+        makeToolEvent({
+          id,
+          callId: `call-${id}`,
+          createdAt,
+          query: `${id} query`,
+          details: { reasoningOffsetStart: 5 },
+        });
+
+      const before = buildCotTimelineViewModel({
+        reasoningRaw: "thinking...",
+        toolEvents: [atOffset("s1", 1000), atOffset("s2", 2000)],
+      });
+      const after = buildCotTimelineViewModel({
+        reasoningRaw: "thinking...",
+        toolEvents: [atOffset("s0", 500), atOffset("s1", 1000), atOffset("s2", 2000)],
+      });
+
+      const beforeGroup = before.steps.find((step) => step.kind === "toolGroup");
+      const afterGroup = after.steps.find((step) => step.kind === "toolGroup");
+      expect(beforeGroup?.key).toBe("grp:web_search:5");
+      expect(afterGroup?.key).toBe(beforeGroup?.key);
+
+      // 场景确实换了分组首条记录，旧实现（key 含首条 record.id）会在这里换 key。
+      if (beforeGroup?.kind === "toolGroup" && afterGroup?.kind === "toolGroup") {
+        expect(beforeGroup.items[0].record.id).toBe("s1");
+        expect(afterGroup.items[0].record.id).toBe("s0");
+      }
+    });
+
+    it("详情入口按 record.id 取全部后代，多级嵌套不丢孙步骤且 key 唯一", () => {
+      const parent = makeToolEvent({
+        id: "p1",
+        callId: "call-p",
+        tool: "web_search",
+        identifier: "web_search",
+        details: { reasoningOffsetStart: 0 },
+      });
+      const child = makeToolEvent({
+        id: "c1",
+        callId: "call-c",
+        tool: "read_url",
+        identifier: "read_url",
+        details: { parentCallId: "call-p" },
+      });
+      const grandchild = makeToolEvent({
+        id: "g1",
+        callId: "call-g",
+        tool: "read_url",
+        identifier: "read_url",
+        details: { parentCallId: "call-c" },
+      });
+
+      const vm = buildCotTimelineViewModel({
+        reasoningRaw: "",
+        toolEvents: [parent, child, grandchild],
+      });
+
+      expect(vm.steps).toHaveLength(1);
+      const step = vm.steps[0];
+      expect(step.kind).toBe("tool");
+      if (step.kind !== "tool") return;
+
+      expect(step.record.id).toBe("p1");
+      // 卡片内联与详情弹窗共用同一份后代集合（深度优先，保序）。
+      expect(step.children.map((record) => record.id)).toEqual(["c1", "g1"]);
+      expect(collectRecordDescendants("c1", vm.index).map((record) => record.id)).toEqual(["g1"]);
+      expect(collectRecordDescendants("g1", vm.index)).toHaveLength(0);
+
+      const keys = [step.key, ...step.children.map((record) => record.id)];
+      expect(new Set(keys).size).toBe(keys.length);
+    });
+
+    it("同一 callId 的两条独立记录不会因为事件缺失而共用 key", () => {
+      const withId = makeToolEvent({ id: "real-id", callId: "shared-call", details: { reasoningOffsetStart: 0 } });
+      const anonymous = makeToolEvent({ id: undefined, callId: "shared-call", createdAt: 1700000000001 });
+      const vm = buildCotTimelineViewModel({
+        reasoningRaw: "",
+        toolEvents: [withId, anonymous],
+      });
+
+      const stepKeys = vm.steps.map((step) => step.key);
+      expect(new Set(stepKeys).size).toBe(stepKeys.length);
+      // 身份只来自台账 id：匿名副本按 call:<callId> 派生，仍与真实 id 不同。
+      const ids = vm.index.records.map((record) => record.id);
+      expect(new Set(ids).size).toBe(ids.length);
+    });
+  });
+
+  describe("过程摘要口径（父调用 / 子任务）", () => {
+    it("顶栏只报父调用，子任务与命中单独成行，不再并排两个搜索次数", () => {
+      const parent = makeToolEvent({
+        id: "p1",
+        callId: "call-p",
+        query: "OpenAI 2026",
+        details: { reasoningOffsetStart: 6 },
+      });
+      const children = [1, 2].map((n) =>
+        makeToolEvent({
+          id: `c${n}`,
+          callId: `call-c${n}`,
+          query: `sub ${n}`,
+          details: { parentCallId: "call-p", reasoningOffsetStart: 6 },
+          hits: [{ title: `Hit ${n}`, url: `https://example.com/${n}` }],
+        }),
+      );
+
+      const { summaryView } = buildCotTimelineViewModel({
+        reasoningRaw: "先检索再回答。",
+        toolEvents: [parent, ...children],
+        reasoningDurationSeconds: 3,
+      });
+
+      expect(summaryView.headline).toContain("思考 3s");
+      expect(summaryView.headline).toContain("联网搜索 1 次");
+      expect(summaryView.subline).toContain("子任务 2 次");
+      expect(summaryView.subline).not.toContain("搜索 3 次");
+
+      // 无障碍名称只数渲染出来的步骤：纯工具消息是 1 步，不是 3 条事件。
+      const toolsOnly = buildCotTimelineViewModel({
+        reasoningRaw: "",
+        toolEvents: [parent, ...children],
+      });
+      expect(toolsOnly.steps).toHaveLength(1);
+      expect(toolsOnly.summaryView.ariaLabel).toContain("联网搜索 1 次");
+      expect(toolsOnly.summaryView.ariaLabel).toContain("过程 1 步");
+      expect(toolsOnly.summaryView.ariaLabel).toContain("子任务 2 次");
+    });
+
+    it("只有耗时、没有推理文本时仍保留一行思考摘要，不渲染空过程", () => {
+      const vm = buildCotTimelineViewModel({
+        reasoningRaw: "",
+        toolEvents: [],
+        reasoningDurationSeconds: 4,
+      });
+      expect(vm.hasContent).toBe(true);
+      expect(vm.steps).toHaveLength(0);
+      expect(vm.summaryView.headline).toBe("思考 4s");
+      expect(vm.summaryView.ariaLabel).toContain("思考 4s");
+
+      expect(buildCotTimelineViewModel({ reasoningRaw: "", toolEvents: [] }).hasContent).toBe(false);
+    });
+  });
+
+  describe("推理段标题（≤30 个 Unicode 码点）", () => {
+    const codepointLength = (value: string) => Array.from(value).length;
+
+    it("长段落按码点收进预算，含省略号不超过 30", () => {
+      const title = summarizeReasoningText("这是一个非常长的推理句子".repeat(6), 1);
+      expect(codepointLength(title)).toBeLessThanOrEqual(REASONING_SUMMARY_MAX_LENGTH);
+      expect(REASONING_SUMMARY_MAX_LENGTH).toBe(30);
+      expect(title.endsWith("…")).toBe(true);
+    });
+
+    it("emoji 按码点计数，不会被 UTF-16 单元算成两倍", () => {
+      const title = summarizeReasoningText("😀".repeat(40), 1);
+      expect(codepointLength(title)).toBeLessThanOrEqual(REASONING_SUMMARY_MAX_LENGTH);
+      expect(title.endsWith("…")).toBe(true);
+    });
+
+    it("剥掉 Markdown 标记与句首应答词", () => {
+      expect(summarizeReasoningText("好的，**先查一下**官方文档的更新时间。", 1)).toBe(
+        "先查一下官方文档的更新时间",
+      );
+    });
+
+    it("没有可用正文时退回首个代码行，再没有才用位置占位", () => {
+      expect(summarizeReasoningText("```python\ncompute_total(items)\n```", 1)).toBe(
+        "compute_total(items)",
+      );
+      expect(summarizeReasoningText("   ", 3)).toBe("第 3 段推理");
+    });
+  });
+
+  describe("上下文压缩组语义（compressedGroup）", () => {
+    it("用后端 persisted 的 expanded 做初始展开态，并按真实条目计数", () => {
+      const view = buildCompressedGroupView({
+        expanded: true,
+        metadata: { compressedCount: 6 },
+        compressedMessages: [
+          { id: 11, role: "user", content: "问题一", createdAt: "2026-01-01T10:00:00.000Z" },
+          { id: 12, role: "assistant", content: "回答一", createdAt: "2026-01-01T10:01:00.000Z" },
+        ],
+      });
+
+      expect(view.initialExpanded).toBe(true);
+      expect(view.count).toBe(2);
+      expect(view.items.map((item) => item.roleLabel)).toEqual(["用户", "助手"]);
+      expect(view.items.map((item) => item.content)).toEqual(["问题一", "回答一"]);
+      expect(new Set(view.items.map((item) => item.key)).size).toBe(2);
+    });
+
+    it("缺失条目时退回 metadata.compressedCount，未投影 expanded 时保持收起", () => {
+      const view = buildCompressedGroupView({ metadata: { compressedCount: "6" } });
+      expect(view.count).toBe(6);
+      expect(view.initialExpanded).toBe(false);
+      expect(view.items).toHaveLength(0);
+    });
+
+    it("角色标签回落为「消息」，不把未知角色原样塞进 UI", () => {
+      expect(resolveCompressedRoleLabel("user")).toBe("用户");
+      expect(resolveCompressedRoleLabel("assistant")).toBe("助手");
+      expect(resolveCompressedRoleLabel("system")).toBe("系统");
+      expect(resolveCompressedRoleLabel("  ")).toBe("消息");
+      expect(resolveCompressedRoleLabel("tool")).toBe("tool");
+    });
+
+    it("消息时间标签当天只给时分，非法时间给空串", () => {
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, "0");
+      expect(formatMessageTime(now.toISOString())).toBe(
+        `${pad(now.getHours())}:${pad(now.getMinutes())}`,
+      );
+      expect(formatMessageTime("not-a-date")).toBe("");
+      expect(formatMessageTime(null)).toBe("");
     });
   });
 });

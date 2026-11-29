@@ -1,8 +1,10 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
+import { StatusBar } from "expo-status-bar";
 import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Image,
+  Keyboard,
   Modal,
   Pressable,
   StyleSheet,
@@ -35,6 +37,8 @@ export function ImagePreviewModal({
 
   useEffect(() => {
     if (visible && imageUri) {
+      // 预览是独立全屏层：输入法的键盘不应继续压住底部提示与图片。
+      Keyboard.dismiss();
       setImageState("loading");
       setStatusMessage(null);
     }
@@ -73,7 +77,16 @@ export function ImagePreviewModal({
   };
 
   return (
-    <Modal animationType="fade" onRequestClose={onClose} transparent visible={visible}>
+    <Modal
+      animationType="fade"
+      navigationBarTranslucent
+      onRequestClose={onClose}
+      statusBarTranslucent
+      transparent
+      visible={visible}
+    >
+      {/* 全屏预览自绘安全区；Modal 必须铺满系统栏，insets 才不会被系统再加一次。 */}
+      {visible ? <StatusBar style="light" /> : null}
       <View style={[styles.overlay, { paddingBottom: insets.bottom }]}>
         <View
           style={[
@@ -85,7 +98,7 @@ export function ImagePreviewModal({
             accessibilityLabel="关闭图片预览"
             accessibilityRole="button"
             onPress={onClose}
-            style={styles.topBtn}
+            style={({ pressed }) => [styles.topBtn, pressed ? { opacity: 0.75 } : null]}
           >
             <MaterialCommunityIcons color="#FFFFFF" name="close" size={22} />
             <Text style={styles.topBtnText}>关闭</Text>
@@ -96,7 +109,10 @@ export function ImagePreviewModal({
               accessibilityRole="button"
               disabled={busy !== null}
               onPress={handleSave}
-              style={styles.topBtn}
+              style={({ pressed }) => [
+                styles.topBtn,
+                { opacity: busy !== null ? 0.55 : pressed ? 0.75 : 1 },
+              ]}
             >
               {busy === "save" ? (
                 <ActivityIndicator color="#FFFFFF" size="small" />
@@ -110,7 +126,10 @@ export function ImagePreviewModal({
               accessibilityRole="button"
               disabled={busy !== null}
               onPress={handleShare}
-              style={styles.topBtn}
+              style={({ pressed }) => [
+                styles.topBtn,
+                { opacity: busy !== null ? 0.55 : pressed ? 0.75 : 1 },
+              ]}
             >
               {busy === "share" ? (
                 <ActivityIndicator color="#FFFFFF" size="small" />
@@ -135,7 +154,7 @@ export function ImagePreviewModal({
                 accessibilityLabel="重新加载图片"
                 accessibilityRole="button"
                 onPress={handleRetryImage}
-                style={styles.retryBtn}
+                style={({ pressed }) => [styles.retryBtn, pressed ? { opacity: 0.75 } : null]}
               >
                 <MaterialCommunityIcons color="#FFFFFF" name="refresh" size={18} />
                 <Text style={styles.topBtnText}>重试</Text>
@@ -144,6 +163,7 @@ export function ImagePreviewModal({
           ) : (
             <>
               <Image
+                accessibilityLabel="图片预览"
                 key={`${imageUri}:${reloadNonce}`}
                 onError={() => setImageState("error")}
                 onLoad={() => setImageState("loaded")}
@@ -194,7 +214,7 @@ const styles = StyleSheet.create({
     borderRadius: radii.pill,
     columnGap: 6,
     flexDirection: "row",
-    minHeight: 40,
+    minHeight: 44,
     paddingHorizontal: 14,
     paddingVertical: 8,
   },
@@ -239,7 +259,7 @@ const styles = StyleSheet.create({
     borderRadius: radii.pill,
     columnGap: 6,
     flexDirection: "row",
-    minHeight: 42,
+    minHeight: 44,
     paddingHorizontal: 18,
     paddingVertical: 9,
   },

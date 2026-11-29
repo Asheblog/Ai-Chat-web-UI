@@ -6,10 +6,10 @@ import {
   upsertToolEventFromChunk,
 } from "@aichat/shared/stream-message-reducer";
 import type { GeneratedImage } from "@aichat/shared/chat-stream-contract";
-import { mergeAndSortToolEvents, type ToolEvent } from "@aichat/shared/tool-events";
+import { buildEventKey, mergeAndSortToolEvents, type ToolEvent } from "@aichat/shared/tool-events";
 
 import type { ChatMessage, ChatStreamChunk, StreamMessagePayload } from "../chat-types";
-import type { MobileSystemSettings, SkillOptionItem } from "../types/mobile";
+import type { MobileSystemSettings, ReasoningEffort, SkillOptionItem } from "../types/mobile";
 import { resolveSkillBindingVersion } from "./chat-skill-utils";
 
 export { contentToText };
@@ -221,16 +221,15 @@ function mergeToolEventRichDetails(
     return mergeAndSortToolEvents([...serverList]);
   }
 
+  // ADR-0044：操作身份以事件 id 为准，callId 只用于寻找父候选。
+  // 不同 id 即使共享 callId 也绝不合并且联，id 缺失的旧残片才按位置退到 callId。
   const prevByKey = new Map<string, ToolEvent>();
-  for (const ev of prevList) {
-    if (ev.callId) prevByKey.set(`call:${ev.callId}`, ev);
-    if (ev.id) prevByKey.set(`id:${ev.id}`, ev);
-  }
+  prevList.forEach((event, index) => {
+    prevByKey.set(buildEventKey(event, index), event);
+  });
 
-  const merged = serverList.map((serverEv) => {
-    const prevEv =
-      (serverEv.callId ? prevByKey.get(`call:${serverEv.callId}`) : undefined) ??
-      (serverEv.id ? prevByKey.get(`id:${serverEv.id}`) : undefined);
+  const merged = serverList.map((serverEv, index) => {
+    const prevEv = prevByKey.get(buildEventKey(serverEv, index));
     if (!prevEv) return serverEv;
 
     const mergedDetails =
@@ -342,6 +341,92 @@ export function mergePagedOlderMessages(
   }
 
   return result;
+}
+
+/**
+ * 会话有效思考强度：`null` 是显式清除（unset），只有缺省字段才回退系统默认。
+ * 「最近一次显式选择」只用于新会话，不覆盖已有会话，与 Web use-composer-feature-flags 一致。
+ */
+export function resolveSessionReasoningEffort(
+  sessionEffort: ReasoningEffort | null | undefined,
+  systemEffort?: ReasoningEffort | null,
+): ReasoningEffort {
+  if (sessionEffort === null) return "unset";
+  if (sessionEffort) return sessionEffort;
+  return systemEffort ?? "unset";
+}
+
+/**
+ * 过程详情 hydration 去重：同一消息在一次挂载内只请求一次。
+ * CotTimeline 每次展开渲染都会重新触发回调，这里挡住“请求 → loading 状态变化 → 重渲染 → 再请求”的循环。
+ */
+export function canHydrateMessageDetail(
+  attemptedIds: ReadonlySet<number>,
+  messageId: number | string,
+  loading: boolean,
+): messageId is number {
+  return (
+    typeof messageId === "number" &&
+    Number.isInteger(messageId) &&
+    messageId > 0 &&
+    !loading &&
+    !attemptedIds.has(messageId)
+  );
+}
+
+/**
+ * 联网搜索范围：显式保存过的范围优先，其次系统设置；能力不可用或非 metaso 引擎固定 webpage。
+ * 与 Web use-composer-feature-flags 的 stored || fromSetting || 'webpage' 一致。
+ */
+export function resolveWebSearchScope(params: {
+  storedScope?: string | null;
+  systemScope?: string | null;
+  canUseWebSearch: boolean;
+  isMetasoEngine: boolean;
+}): string {
+  if (!params.canUseWebSearch || !params.isMetasoEngine) return "webpage";
+  const stored = params.storedScope?.trim();
+  if (stored) return stored;
+  return params.systemScope?.trim() || "webpage";
+}
+
+/**
+ * 刷新最新一页时保留用户此前分页加载的更早消息。
+ * 只保留严格早于服务端最新窗口首条的本地消息：窗口内被删除的旧回复（例如重新生成后替换）
+ * 不会因为“不在最新页”而被复活。返回更新后的最早页游标，供「加载更早消息」继续可用。
+ */
+export function mergeRefreshedWindow(
+  prevMessages: readonly ChatMessage[],
+  refreshedMessages: readonly ChatMessage[],
+  refreshedPage?: number | null,
+  oldestLoadedPage?: number | null,
+): { messages: ChatMessage[]; oldestLoadedPage: number } {
+  const refreshedIds = new Set(refreshedMessages.map((message) => String(message.id)));
+  const refreshedTimes = refreshedMessages
+    .map((message) => Date.parse(message.createdAt))
+    .filter((time) => Number.isFinite(time));
+  const windowStart = refreshedTimes.length > 0 ? Math.min(...refreshedTimes) : Number.NaN;
+  const canKeepOlder =
+    typeof refreshedPage === "number" &&
+    typeof oldestLoadedPage === "number" &&
+    oldestLoadedPage < refreshedPage &&
+    Number.isFinite(windowStart);
+
+  const older = canKeepOlder
+    ? prevMessages.filter((message) => {
+        if (refreshedIds.has(String(message.id))) return false;
+        const created = Date.parse(message.createdAt);
+        return Number.isFinite(created) && created < windowStart;
+      })
+    : [];
+
+  return {
+    messages: older.length > 0 ? [...older, ...refreshedMessages] : [...refreshedMessages],
+    oldestLoadedPage:
+      older.length > 0 && typeof oldestLoadedPage === "number"
+        ? oldestLoadedPage
+        : refreshedPage ?? 1,
+  };
 }
 
 export function buildComposerSkillsPayload(params: {

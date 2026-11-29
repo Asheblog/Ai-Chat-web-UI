@@ -15,10 +15,13 @@ import {
 import { lightTap, successTap } from "../../native/haptics";
 import type { AppTheme } from "../../theme/tokens";
 import { radii, spacing } from "../../theme/tokens";
+import { shouldAttachImageAuthHeader } from "../../utils/image-auth";
 import { formatLatexToUnicode } from "./latex-pretty";
 import {
+  isSafeLinkUrl,
   parseInlineSpans,
   parseMarkdownBlocks,
+  tokenizeCode,
   type InlineSpan,
   type MarkdownBlock,
   type MarkdownListItem,
@@ -39,157 +42,6 @@ type ImageRenderContext = {
   onPreviewImage?: (uri: string) => void;
 };
 
-type CodeTokenKind = "plain" | "comment" | "string" | "keyword" | "number";
-
-type CodeToken = {
-  kind: CodeTokenKind;
-  text: string;
-};
-
-const CODE_KEYWORDS = new Set([
-  "abstract",
-  "and",
-  "as",
-  "async",
-  "await",
-  "break",
-  "case",
-  "catch",
-  "class",
-  "const",
-  "continue",
-  "def",
-  "default",
-  "delete",
-  "do",
-  "elif",
-  "else",
-  "enum",
-  "except",
-  "export",
-  "extends",
-  "false",
-  "False",
-  "finally",
-  "fn",
-  "for",
-  "from",
-  "func",
-  "function",
-  "if",
-  "implements",
-  "import",
-  "in",
-  "interface",
-  "is",
-  "lambda",
-  "let",
-  "match",
-  "mut",
-  "new",
-  "nil",
-  "none",
-  "None",
-  "not",
-  "null",
-  "or",
-  "package",
-  "pass",
-  "print",
-  "private",
-  "pub",
-  "public",
-  "raise",
-  "readonly",
-  "return",
-  "SELECT",
-  "FROM",
-  "WHERE",
-  "INSERT",
-  "UPDATE",
-  "DELETE",
-  "JOIN",
-  "self",
-  "static",
-  "struct",
-  "super",
-  "switch",
-  "this",
-  "throw",
-  "true",
-  "True",
-  "try",
-  "type",
-  "typeof",
-  "undefined",
-  "use",
-  "val",
-  "var",
-  "void",
-  "while",
-  "with",
-  "yield",
-]);
-
-function tokenizeCode(code: string): CodeToken[] {
-  if (!code || code.length > 15000) {
-    return [{ kind: "plain", text: code }];
-  }
-
-  const tokens: CodeToken[] = [];
-  const pattern =
-    /(\/\*[\s\S]*?\*\/|\/\/[^\n]*|#[^\n]*|--[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\\n])*`|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
-
-  let cursor = 0;
-  for (const match of code.matchAll(pattern)) {
-    const tokenText = match[0];
-    const start = match.index ?? 0;
-    if (start > cursor) {
-      tokens.push({ kind: "plain", text: code.slice(cursor, start) });
-    }
-
-    let kind: CodeTokenKind = "plain";
-    if (
-      tokenText.startsWith("//") ||
-      tokenText.startsWith("/*") ||
-      tokenText.startsWith("#") ||
-      tokenText.startsWith("--")
-    ) {
-      kind = "comment";
-    } else if (
-      tokenText.startsWith('"') ||
-      tokenText.startsWith("'") ||
-      tokenText.startsWith("`")
-    ) {
-      kind = "string";
-    } else if (/^\d/.test(tokenText)) {
-      kind = "number";
-    } else if (CODE_KEYWORDS.has(tokenText)) {
-      kind = "keyword";
-    }
-
-    const prev = tokens[tokens.length - 1];
-    if (prev && prev.kind === kind) {
-      prev.text += tokenText;
-    } else {
-      tokens.push({ kind, text: tokenText });
-    }
-    cursor = start + tokenText.length;
-  }
-
-  if (cursor < code.length) {
-    const tail = code.slice(cursor);
-    const prev = tokens[tokens.length - 1];
-    if (prev && prev.kind === "plain") {
-      prev.text += tail;
-    } else {
-      tokens.push({ kind: "plain", text: tail });
-    }
-  }
-
-  return tokens;
-}
-
 function resolveMarkdownAssetUri(src: string, endpoint?: string): string {
   if (/^(https?:|data:|file:)/i.test(src) || !endpoint) {
     return src;
@@ -199,10 +51,17 @@ function resolveMarkdownAssetUri(src: string, endpoint?: string): string {
   return `${cleanEndpoint}${cleanSrc}`;
 }
 
-function shouldSendAuthHeader(uri: string, endpoint?: string): boolean {
-  if (!endpoint || !/^https?:\/\//i.test(uri)) return false;
-  const cleanEndpoint = endpoint.replace(/\/+$/, "");
-  return cleanEndpoint.length > 0 && uri.startsWith(cleanEndpoint);
+function endpointOrigin(endpoint?: string): string | null {
+  const match = endpoint ? /^(https?:\/\/[^/?#]+)/i.exec(endpoint) : null;
+  return match ? match[1] : null;
+}
+
+/** 只允许 http(s) 外链；站内根路径按服务器源补全，其它协议直接忽略。 */
+function openMarkdownLink(url: string, endpoint?: string): void {
+  if (!isSafeLinkUrl(url)) return;
+  const target = /^https?:\/\//i.test(url) ? url : `${endpointOrigin(endpoint) ?? ""}${url}`;
+  if (!/^https?:\/\//i.test(target)) return;
+  void Linking.openURL(target).catch(() => {});
 }
 
 function estimateSpanDisplayLength(spans: InlineSpan[]): number {
@@ -318,7 +177,7 @@ function MarkdownBlockView({
           },
         ]}
       >
-        {renderSpans(block.spans, theme)}
+        {renderSpans(block.spans, theme, imageCtx.endpoint)}
       </Text>
     );
   }
@@ -413,7 +272,14 @@ function MarkdownBlockView({
   }
 
   if (block.type === "table") {
-    return <MarkdownTableView headers={block.headers} rows={block.rows} theme={theme} />;
+    return (
+      <MarkdownTableView
+        endpoint={imageCtx.endpoint}
+        headers={block.headers}
+        rows={block.rows}
+        theme={theme}
+      />
+    );
   }
 
   return (
@@ -430,10 +296,12 @@ function MarkdownTableView({
   headers,
   rows,
   theme,
+  endpoint,
 }: {
   headers: string[];
   rows: string[][];
   theme: AppTheme;
+  endpoint?: string;
 }) {
   const colWidths = useMemo(() => computeTableColumnWidths(headers, rows), [headers, rows]);
   const parsedHeaders = useMemo(
@@ -469,7 +337,7 @@ function MarkdownTableView({
               ]}
             >
               <Text selectable style={[styles.tableHeaderText, { color: theme.foreground }]}>
-                {renderSpans(parsedHeaders[hIdx] ?? [{ type: "text", text: "" }], theme)}
+                {renderSpans(parsedHeaders[hIdx] ?? [{ type: "text", text: "" }], theme, endpoint)}
               </Text>
             </View>
           ))}
@@ -495,7 +363,7 @@ function MarkdownTableView({
                 ]}
               >
                 <Text selectable style={[styles.tableCellText, { color: theme.mutedForeground }]}>
-                  {renderSpans(rowSpans[cIdx] ?? [{ type: "text", text: "" }], theme)}
+                  {renderSpans(rowSpans[cIdx] ?? [{ type: "text", text: "" }], theme, endpoint)}
                 </Text>
               </View>
             ))}
@@ -526,7 +394,7 @@ function CodeBlockCard({
     };
   }, []);
 
-  const tokens = useMemo(() => tokenizeCode(code), [code]);
+  const tokens = useMemo(() => tokenizeCode(code, language), [code, language]);
 
   const handleCopy = async () => {
     await Clipboard.setStringAsync(code);
@@ -708,7 +576,7 @@ function SpansOrMediaBlock({
   if (!hasImage) {
     return (
       <Text selectable style={textStyle}>
-        {renderSpans(spans, theme)}
+        {renderSpans(spans, theme, imageCtx.endpoint)}
       </Text>
     );
   }
@@ -736,7 +604,7 @@ function SpansOrMediaBlock({
       {segments.map((segment, idx) =>
         segment.kind === "text" ? (
           <Text key={idx} selectable style={textStyle}>
-            {renderSpans(segment.spans, theme)}
+            {renderSpans(segment.spans, theme, imageCtx.endpoint)}
           </Text>
         ) : (
           <InlineMarkdownImage
@@ -773,7 +641,7 @@ function InlineMarkdownImage({
   const [aspectRatio, setAspectRatio] = useState(16 / 10);
   const resolvedUri = resolveMarkdownAssetUri(url, endpoint);
   const headers =
-    authToken && shouldSendAuthHeader(resolvedUri, endpoint)
+    authToken && shouldAttachImageAuthHeader(resolvedUri, endpoint)
       ? { Authorization: `Bearer ${authToken}` }
       : undefined;
 
@@ -832,26 +700,26 @@ function InlineMarkdownImage({
   );
 }
 
-function renderSpans(spans: InlineSpan[], theme: AppTheme): ReactNode {
+function renderSpans(spans: InlineSpan[], theme: AppTheme, endpoint?: string): ReactNode {
   return spans.map((span, index) => {
     if (span.type === "bold") {
       return (
         <Text key={index} style={styles.bold}>
-          {span.children ? renderSpans(span.children, theme) : span.text}
+          {span.children ? renderSpans(span.children, theme, endpoint) : span.text}
         </Text>
       );
     }
     if (span.type === "italic") {
       return (
         <Text key={index} style={styles.italic}>
-          {span.children ? renderSpans(span.children, theme) : span.text}
+          {span.children ? renderSpans(span.children, theme, endpoint) : span.text}
         </Text>
       );
     }
     if (span.type === "strike") {
       return (
         <Text key={index} style={styles.strike}>
-          {span.children ? renderSpans(span.children, theme) : span.text}
+          {span.children ? renderSpans(span.children, theme, endpoint) : span.text}
         </Text>
       );
     }
@@ -887,11 +755,11 @@ function renderSpans(spans: InlineSpan[], theme: AppTheme): ReactNode {
         <Text
           key={index}
           onPress={() => {
-            void Linking.openURL(span.url).catch(() => {});
+            openMarkdownLink(span.url, endpoint);
           }}
           style={[styles.link, { color: theme.signalText }]}
         >
-          {span.children ? renderSpans(span.children, theme) : span.text}
+          {span.children ? renderSpans(span.children, theme, endpoint) : span.text}
         </Text>
       );
     }

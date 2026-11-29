@@ -39,11 +39,52 @@ describe("formatLatexToUnicode", () => {
       String.raw`\begin{cases} x^2 & x \geq 0 \\ -x & x < 0 \end{cases}`,
     );
     expect(cases).toContain("⎧ x²,  x ≥ 0");
-    expect(cases).toContain("⎧ -x,  x < 0");
+    expect(cases).toContain("⎩ -x,  x < 0");
 
     const align = formatLatexToUnicode(
       String.raw`\begin{align} E &= mc^2 \\ p &= mv \end{align}`,
     );
     expect(align).toBe("E = mc²\np = mv");
+  });
+
+  it("cases 与矩阵按上中下分段显示括号，并保留条件列的含义", () => {
+    const cases = formatLatexToUnicode(
+      String.raw`\begin{cases} a & 1 \\ b & 2 \\ c & 3 \end{cases}`,
+    );
+    expect(cases.split("\n")).toEqual(["⎧ a,  1", "⎨ b,  2", "⎩ c,  3"]);
+
+    const matrix = formatLatexToUnicode(
+      String.raw`\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}`,
+    );
+    expect(matrix.split("\n")).toEqual(["⎛ 1  2 ⎞", "⎝ 3  4 ⎠"]);
+
+    const single = formatLatexToUnicode(String.raw`\begin{bmatrix} 1 & 2 \end{bmatrix}`);
+    expect(single).toBe("[ 1  2 ]");
+
+    const tall = formatLatexToUnicode(String.raw`\begin{bmatrix} 1 \\ 2 \\ 3 \end{bmatrix}`);
+    expect(tall.split("\n")).toEqual(["⎡ 1 ⎤", "⎢ 2 ⎥", "⎣ 3 ⎦"]);
+
+    const det = formatLatexToUnicode(String.raw`\begin{vmatrix} a & b \\ c & d \end{vmatrix}`);
+    expect(det.split("\n")).toEqual(["│ a  b │", "│ c  d │"]);
+
+    const plain = formatLatexToUnicode(String.raw`\begin{matrix} a & b \\ c & d \end{matrix}`);
+    expect(plain.split("\n")).toEqual(["a  b", "c  d"]);
+  });
+
+  it("文本模式保留下划线、百分号等字面字符，多字符重音逐字叠加", () => {
+    expect(formatLatexToUnicode(String.raw`\text{user_id} 与 \textbf{snake_case}`)).toBe(
+      "user_id 与 snake_case",
+    );
+    expect(formatLatexToUnicode(String.raw`\text{50\% 完成}`)).toBe("50% 完成");
+    expect(formatLatexToUnicode(String.raw`\overline{AB} \vec{v}`)).toBe("A\u0304B\u0304 v\u20d7");
+  });
+
+  it("根号次数、组合数与求和上下标保持可读", () => {
+    expect(formatLatexToUnicode(String.raw`\sqrt[3]{x + 1}`)).toBe("³√(x + 1)");
+    expect(formatLatexToUnicode(String.raw`\binom{n}{k}`)).toBe("C(n, k)");
+    expect(formatLatexToUnicode(String.raw`\sum_{i=1}^{n} x_i`)).toBe("∑ᵢ₌₁ⁿ xᵢ");
+    expect(formatLatexToUnicode(String.raw`\operatorname*{arg\,max}_x f(x)`)).toBe(
+      "arg maxₓ f(x)",
+    );
   });
 });

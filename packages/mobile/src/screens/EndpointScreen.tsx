@@ -62,6 +62,7 @@ export function EndpointScreen({
   return (
     <KeyboardAvoidingView
       behavior="padding"
+      keyboardVerticalOffset={insets.top}
       style={[styles.flex, { backgroundColor: theme.background }]}
     >
       <ScrollView
@@ -82,7 +83,13 @@ export function EndpointScreen({
               </Text>
             </View>
             {onCancelEdit ? (
-              <Pressable hitSlop={8} onPress={onCancelEdit}>
+              <Pressable
+                accessibilityLabel="返回登录页"
+                accessibilityRole="button"
+                hitSlop={12}
+                onPress={onCancelEdit}
+                style={({ pressed }) => (pressed ? { opacity: 0.6 } : null)}
+              >
                 <Text style={[styles.cancelText, { color: theme.signalText }]}>返回</Text>
               </Pressable>
             ) : null}
@@ -107,7 +114,7 @@ export function EndpointScreen({
               keyboardType="url"
               onChangeText={onEndpointChange}
               onSubmitEditing={() => {
-                if (canSubmit && !isLoadingStored) {
+                if (canSubmit && !isLoadingStored && saveState !== "checking") {
                   void lightTap();
                   onSaveEndpoint();
                 }
@@ -145,6 +152,8 @@ export function EndpointScreen({
 
             {errorMessage ? (
               <View
+                accessibilityLiveRegion="polite"
+                accessibilityRole="alert"
                 style={[
                   styles.notice,
                   { backgroundColor: theme.dangerSurface, borderColor: theme.danger },
@@ -158,6 +167,7 @@ export function EndpointScreen({
 
             {successMessage ? (
               <View
+                accessibilityLiveRegion="polite"
                 style={[
                   styles.notice,
                   { backgroundColor: theme.successSurface, borderColor: theme.success },
@@ -191,12 +201,8 @@ export function EndpointScreen({
             {savedProfiles.map((profile) => {
               const active = profile.id === activeProfileId;
               return (
-                <Pressable
+                <View
                   key={profile.id}
-                  onPress={() => {
-                    void lightTap();
-                    onSelectProfile(profile);
-                  }}
                   style={[
                     styles.profileCard,
                     {
@@ -205,26 +211,38 @@ export function EndpointScreen({
                     },
                   ]}
                 >
-                  <View style={styles.profileMain}>
-                    <View style={styles.profileTitleRow}>
+                  {/* 主区域与移除是并列按钮，避免嵌套 Pressable 让读屏只暴露外层。 */}
+                  <Pressable
+                    accessibilityLabel={`切换到服务器 ${profile.name}，${profile.endpoint}`}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => {
+                      void lightTap();
+                      onSelectProfile(profile);
+                    }}
+                    style={({ pressed }) => [styles.profilePress, pressed ? { opacity: 0.72 } : null]}
+                  >
+                    <View style={styles.profileMain}>
+                      <View style={styles.profileTitleRow}>
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.profileName,
+                            { color: active ? theme.signalText : theme.foreground },
+                          ]}
+                        >
+                          {profile.name}
+                        </Text>
+                        {active ? <Badge label="当前" theme={theme} tone="signal" /> : null}
+                      </View>
                       <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.profileName,
-                          { color: active ? theme.signalText : theme.foreground },
-                        ]}
+                        numberOfLines={2}
+                        style={[styles.profileUrl, { color: theme.tertiaryForeground }]}
                       >
-                        {profile.name}
+                        {profile.endpoint}
                       </Text>
-                      {active ? <Badge label="当前" theme={theme} tone="signal" /> : null}
                     </View>
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.profileUrl, { color: theme.tertiaryForeground }]}
-                    >
-                      {profile.endpoint}
-                    </Text>
-                  </View>
+                  </Pressable>
                   <Pressable
                     accessibilityLabel={`移除服务器 ${profile.name}`}
                     accessibilityRole="button"
@@ -243,7 +261,7 @@ export function EndpointScreen({
                         ],
                       );
                     }}
-                    style={styles.removeBtn}
+                    style={({ pressed }) => [styles.removeBtn, pressed ? { opacity: 0.6 } : null]}
                   >
                     <MaterialCommunityIcons
                       color={theme.tertiaryForeground}
@@ -251,15 +269,24 @@ export function EndpointScreen({
                       size={18}
                     />
                   </Pressable>
-                </Pressable>
+                </View>
               );
             })}
           </View>
         ) : null}
 
         <Pressable
+          accessibilityLabel="局域网连接与排查提示"
+          accessibilityRole="button"
+          accessibilityState={{ expanded: showTips }}
           onPress={() => setShowTips((v) => !v)}
-          style={[styles.tipsToggle, { borderColor: theme.border, backgroundColor: theme.surface }]}
+          style={({ pressed }) => [
+            styles.tipsToggle,
+            {
+              backgroundColor: pressed ? theme.surfaceHover : theme.surface,
+              borderColor: theme.border,
+            },
+          ]}
         >
           <View style={styles.tipsHeader}>
             <MaterialCommunityIcons color={theme.signalText} name="help-circle-outline" size={18} />
@@ -375,6 +402,11 @@ const styles = StyleSheet.create({
     columnGap: 12,
     flexDirection: "row",
     padding: 14,
+  },
+  profilePress: {
+    flex: 1,
+    justifyContent: "center",
+    minHeight: 44,
   },
   profileMain: {
     flex: 1,

@@ -1,9 +1,9 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useMemo, useState } from "react";
 import {
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -163,6 +163,12 @@ export function SessionDrawerContent({
       ]
     : [];
 
+  const openSessionActions = (session: ChatSession) => {
+    // 会话操作是底部弹层；搜索框聚焦时先收起键盘，避免弹层被输入法顶住。
+    Keyboard.dismiss();
+    setActionTarget(session);
+  };
+
   const closeRename = () => {
     setRenameTarget(null);
     setRenameError(null);
@@ -226,7 +232,13 @@ export function SessionDrawerContent({
             value={search}
           />
           {search.length > 0 ? (
-            <Pressable hitSlop={6} onPress={() => setSearch("")}>
+            <Pressable
+              accessibilityLabel="清除会话搜索"
+              accessibilityRole="button"
+              hitSlop={6}
+              onPress={() => setSearch("")}
+              style={styles.searchClearBtn}
+            >
               <MaterialCommunityIcons color={theme.tertiaryForeground} name="close-circle" size={16} />
             </Pressable>
           ) : null}
@@ -312,7 +324,7 @@ export function SessionDrawerContent({
               <DrawerRow
                 key={s.id}
                 active={s.id === activeSessionId}
-                onMore={() => setActionTarget(s)}
+                onMore={() => openSessionActions(s)}
                 onPress={() => onSelectSession(s)}
                 session={s}
                 theme={theme}
@@ -321,7 +333,7 @@ export function SessionDrawerContent({
           </View>
         ) : null}
 
-        {recentCount === 0 ? (
+        {recentCount === 0 && pinned.length === 0 ? (
           <View style={styles.group}>
             <Text style={[styles.groupTitle, { color: theme.tertiaryForeground }]}>
               最近对话 (0)
@@ -340,7 +352,7 @@ export function SessionDrawerContent({
                 <DrawerRow
                   key={s.id}
                   active={s.id === activeSessionId}
-                  onMore={() => setActionTarget(s)}
+                  onMore={() => openSessionActions(s)}
                   onPress={() => onSelectSession(s)}
                   session={s}
                   theme={theme}
@@ -361,8 +373,16 @@ export function SessionDrawerContent({
         ]}
       >
         <Pressable
+          accessibilityLabel={`切换或管理服务器，当前 ${activeServer?.name || activeServer?.endpoint || "未选择"}`}
+          accessibilityRole="button"
           onPress={onOpenServers}
-          style={[styles.serverPill, { backgroundColor: theme.surfaceSubtle, borderColor: theme.border }]}
+          style={({ pressed }) => [
+            styles.serverPill,
+            {
+              backgroundColor: pressed ? theme.surfaceHover : theme.surfaceSubtle,
+              borderColor: theme.border,
+            },
+          ]}
         >
           <View style={[styles.onlineDot, { backgroundColor: theme.success }]} />
           <Text numberOfLines={1} style={[styles.serverName, { color: theme.mutedForeground }]}>
@@ -393,7 +413,10 @@ export function SessionDrawerContent({
               void lightTap();
               onOpenSettings();
             }}
-            style={[styles.settingsBtn, { backgroundColor: theme.surfaceSubtle }]}
+            style={({ pressed }) => [
+              styles.settingsBtn,
+              { backgroundColor: pressed ? theme.surfaceHover : theme.surfaceSubtle },
+            ]}
           >
             <MaterialCommunityIcons color={theme.signalText} name="cog-outline" size={20} />
           </Pressable>
@@ -410,15 +433,22 @@ export function SessionDrawerContent({
 
       <Modal
         animationType="fade"
+        navigationBarTranslucent
         onRequestClose={closeRename}
+        statusBarTranslucent
         transparent
         visible={Boolean(renameTarget)}
       >
         <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : "padding"}
+          behavior="padding"
           style={[styles.renameOverlay, { backgroundColor: theme.scrim }]}
         >
-          <Pressable onPress={closeRename} style={StyleSheet.absoluteFill} />
+          <Pressable
+            accessible={false}
+            importantForAccessibility="no"
+            onPress={closeRename}
+            style={StyleSheet.absoluteFill}
+          />
           <View style={[styles.renameCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
             <Text style={[styles.renameTitle, { color: theme.foreground }]}>重命名会话</Text>
             <TextInput
@@ -481,15 +511,7 @@ function DrawerRow({
   onMore: () => void;
 }) {
   return (
-    <Pressable
-      onLongPress={() => {
-        void lightTap();
-        onMore();
-      }}
-      onPress={() => {
-        void lightTap();
-        onPress();
-      }}
+    <View
       style={[
         styles.row,
         {
@@ -498,39 +520,54 @@ function DrawerRow({
         },
       ]}
     >
-      <View style={styles.rowTextCol}>
-        <View style={styles.rowTitleLine}>
-          {session.pinnedAt ? (
-            <MaterialCommunityIcons color={theme.signalText} name="pin" size={13} />
-          ) : null}
-          <Text
-            numberOfLines={1}
-            style={[
-              styles.rowTitle,
-              {
-                color: active ? theme.signalText : theme.foreground,
-                fontWeight: active ? "700" : "500",
-              },
-            ]}
-          >
-            {session.title?.trim() || "未命名对话"}
+      {/* 会话行与“更多”是并列按钮：嵌套 Pressable 会让读屏只暴露外层，操作菜单不可达。 */}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ selected: active }}
+        onLongPress={() => {
+          void lightTap();
+          onMore();
+        }}
+        onPress={() => {
+          void lightTap();
+          onPress();
+        }}
+        style={({ pressed }) => [styles.rowMain, pressed ? { opacity: 0.72 } : null]}
+      >
+        <View style={styles.rowTextCol}>
+          <View style={styles.rowTitleLine}>
+            {session.pinnedAt ? (
+              <MaterialCommunityIcons color={theme.signalText} name="pin" size={13} />
+            ) : null}
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.rowTitle,
+                {
+                  color: active ? theme.signalText : theme.foreground,
+                  fontWeight: active ? "700" : "500",
+                },
+              ]}
+            >
+              {session.title?.trim() || "未命名对话"}
+            </Text>
+          </View>
+          <Text numberOfLines={1} style={[styles.rowSub, { color: theme.tertiaryForeground }]}>
+            {session.modelLabel || session.modelRawId || "默认模型"}
+            {session._count?.messages ? ` · ${session._count.messages} 条` : ""}
           </Text>
         </View>
-        <Text numberOfLines={1} style={[styles.rowSub, { color: theme.tertiaryForeground }]}>
-          {session.modelLabel || session.modelRawId || "默认模型"}
-          {session._count?.messages ? ` · ${session._count.messages} 条` : ""}
-        </Text>
-      </View>
+      </Pressable>
       <Pressable
         accessibilityLabel={`${session.title?.trim() || "未命名对话"} 的会话操作`}
         accessibilityRole="button"
         hitSlop={8}
         onPress={onMore}
-        style={styles.moreBtn}
+        style={({ pressed }) => [styles.moreBtn, pressed ? { opacity: 0.6 } : null]}
       >
         <MaterialCommunityIcons color={theme.tertiaryForeground} name="dots-horizontal" size={18} />
       </Pressable>
-    </Pressable>
+    </View>
   );
 }
 
@@ -574,13 +611,19 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     columnGap: 8,
     flexDirection: "row",
-    minHeight: 40,
+    minHeight: 44,
     paddingHorizontal: 12,
   },
   searchInput: {
     flex: 1,
     fontSize: 13,
     paddingVertical: 6,
+  },
+  searchClearBtn: {
+    alignItems: "center",
+    height: 32,
+    justifyContent: "center",
+    width: 32,
   },
   errorBanner: {
     alignItems: "center",
@@ -627,7 +670,7 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   row: {
-    alignItems: "center",
+    alignItems: "stretch",
     borderRadius: radii.md,
     borderWidth: StyleSheet.hairlineWidth,
     columnGap: 4,
@@ -635,6 +678,11 @@ const styles = StyleSheet.create({
     paddingLeft: 10,
     paddingRight: 2,
     paddingVertical: 6,
+  },
+  rowMain: {
+    alignItems: "center",
+    flex: 1,
+    flexDirection: "row",
   },
   rowTextCol: {
     flex: 1,
@@ -669,6 +717,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     columnGap: 8,
     flexDirection: "row",
+    minHeight: 44,
     paddingHorizontal: 10,
     paddingVertical: 8,
   },

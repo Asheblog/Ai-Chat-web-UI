@@ -296,30 +296,70 @@ function findClosingBracket(line: string, start: number): number {
   return -1;
 }
 
+type InlineScanCache = {
+  lastBracketClose?: number;
+  lastParenClose?: number;
+};
+
+function hasUnsafeUrlCharacters(url: string): boolean {
+  return /[\s\u0000-\u001f\u007f\\]/.test(url);
+}
+
+/** 链接只允许绝对 http(s) 或站内根路径，拒绝协议相对 // 与反斜杠绕过。 */
+export function isSafeLinkUrl(url: string): boolean {
+  if (!url || hasUnsafeUrlCharacters(url)) return false;
+  if (/^https?:\/\//i.test(url)) return true;
+  return url.startsWith("/") && !url.startsWith("//");
+}
+
+/** 图片在链接规则之外额外允许 data:image/，其余协议一律拒绝。 */
+export function isSafeImageUrl(url: string): boolean {
+  if (!url || hasUnsafeUrlCharacters(url)) return false;
+  if (/^(https?:\/\/|data:image\/)/i.test(url)) return true;
+  return url.startsWith("/") && !url.startsWith("//");
+}
+
 function tryReadImageOrLink(
   line: string,
   start: number,
   depth: number,
+  cache?: InlineScanCache,
 ): { span: InlineSpan; end: number } | null {
   const isImage = line[start] === "!" && line[start + 1] === "[";
   const bracketOpen = isImage ? start + 1 : line[start] === "[" ? start : -1;
   if (bracketOpen === -1 || isEscaped(line, start)) return null;
 
+  if (cache) {
+    if (cache.lastBracketClose === undefined) {
+      cache.lastBracketClose = line.lastIndexOf("]");
+    }
+    // 标签必须在开括号之后才有关闭括号；最后一个 ] 已过去时后续开括号必然失败。
+    if (bracketOpen >= cache.lastBracketClose) return null;
+  }
+
   const bracketClose = findClosingBracket(line, bracketOpen + 1);
   if (bracketClose === -1 || line[bracketClose + 1] !== "(") return null;
 
-  const urlResult = readBalancedParenUrl(line, bracketClose + 1);
+  const parenStart = bracketClose + 1;
+  if (cache) {
+    if (cache.lastParenClose === undefined) {
+      cache.lastParenClose = line.lastIndexOf(")");
+    }
+    if (parenStart >= cache.lastParenClose) return null;
+  }
+
+  const urlResult = readBalancedParenUrl(line, parenStart);
   if (!urlResult) return null;
 
   const label = line.slice(bracketOpen + 1, bracketClose);
   const { url, end } = urlResult;
 
   if (isImage) {
-    if (!/^(https?:\/\/|\/|data:image\/)/i.test(url)) return null;
+    if (!isSafeImageUrl(url)) return null;
     return { span: { type: "image", alt: label, url }, end };
   }
 
-  if (!label || !/^(https?:\/\/|\/)/i.test(url)) return null;
+  if (!label || !isSafeLinkUrl(url)) return null;
   const children = depth < 4 ? parseInlineSpansInternal(label, depth + 1) : undefined;
   const hasNested =
     children !== undefined &&
@@ -366,8 +406,9 @@ function tryReadDelimitedStyle(
         continue;
       }
       if (/\s/.test(line[close - 1])) {
-        search = close + 1;
-        continue;
+        // 关闭符前不能是空白。继续向后找会把相邻强调合并成跨整段的大斜体
+        // （例如「使用 *号 …… *脚注*」），同时让扫描退化为二次复杂度。
+        return null;
       }
     }
 
@@ -464,6 +505,7 @@ function parseInlineSpansInternal(line: string, depth: number): InlineSpan[] {
   if (!line) return [{ type: "text", text: "" }];
 
   const spans: InlineSpan[] = [];
+  const scanCache: InlineScanCache = {};
   let cursor = 0;
 
   while (cursor < line.length) {
@@ -503,7 +545,7 @@ function parseInlineSpansInternal(line: string, depth: number): InlineSpan[] {
     }
 
     if (ch === "!" || ch === "[") {
-      const mediaOrLink = tryReadImageOrLink(line, cursor, depth);
+      const mediaOrLink = tryReadImageOrLink(line, cursor, depth, scanCache);
       if (mediaOrLink) {
         spans.push(mediaOrLink.span);
         cursor = mediaOrLink.end;
@@ -622,7 +664,7 @@ function isTableStart(lines: string[], index: number): boolean {
 }
 
 function parseFenceOpen(line: string): { fenceChar: string; fenceLen: number; language: string } | null {
-  const match = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  const match = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
   if (!match) return null;
   const fence = match[1];
   const fenceChar = fence[0];
@@ -632,8 +674,9 @@ function parseFenceOpen(line: string): { fenceChar: string; fenceLen: number; la
     return null;
   }
   const trimmedInfo = info.trim();
-  const language = trimmedInfo.startsWith("{")
-    ? ""
+  const braceLanguage = /^\{\s*\.?([A-Za-z][A-Za-z0-9_+#-]*)[^}]*\}/.exec(trimmedInfo);
+  const language = braceLanguage
+    ? braceLanguage[1]
     : trimmedInfo.split(/[\s{]+/)[0] ?? "";
   return { fenceChar, fenceLen: fence.length, language };
 }
@@ -773,12 +816,18 @@ function splitEmbeddedDisplayMath(paragraphText: string): MarkdownBlock[] {
       break;
     }
 
-    const before = paragraphText.slice(cursor, bestStart).trim();
-    if (before) {
+    const beforeRaw = paragraphText.slice(cursor, bestStart);
+    const before = cursor === 0 ? beforeRaw.replace(/[ \t]+$/g, "") : beforeRaw.trim();
+    if (before.trim()) {
       blocks.push({ type: "paragraph", spans: parseInlineSpans(before) });
     }
     blocks.push({ type: "math", latex: bestLatex });
     cursor = bestEnd;
+  }
+
+  if (cursor === 0) {
+    // 没有内嵌公式时保留段落原有缩进与空白，避免与旧渲染行为退化。
+    return [{ type: "paragraph", spans: parseInlineSpans(paragraphText) }];
   }
 
   const remaining = paragraphText.slice(cursor).trim();
@@ -786,9 +835,7 @@ function splitEmbeddedDisplayMath(paragraphText: string): MarkdownBlock[] {
     blocks.push({ type: "paragraph", spans: parseInlineSpans(remaining) });
   }
 
-  return blocks.length > 0
-    ? blocks
-    : [{ type: "paragraph", spans: parseInlineSpans(paragraphText) }];
+  return blocks;
 }
 
 function isBlockMathStart(trimmed: string): boolean {
@@ -1015,4 +1062,229 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
   }
 
   return blocks;
+}
+
+export type CodeTokenKind = "plain" | "comment" | "string" | "keyword" | "number";
+
+export type CodeToken = {
+  kind: CodeTokenKind;
+  text: string;
+};
+
+const CODE_KEYWORDS = new Set([
+  "abstract",
+  "and",
+  "as",
+  "async",
+  "await",
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "def",
+  "default",
+  "delete",
+  "do",
+  "elif",
+  "else",
+  "enum",
+  "except",
+  "export",
+  "extends",
+  "false",
+  "False",
+  "finally",
+  "fn",
+  "for",
+  "from",
+  "func",
+  "function",
+  "if",
+  "implements",
+  "import",
+  "in",
+  "interface",
+  "is",
+  "lambda",
+  "let",
+  "match",
+  "mut",
+  "new",
+  "nil",
+  "none",
+  "None",
+  "not",
+  "null",
+  "or",
+  "package",
+  "pass",
+  "print",
+  "private",
+  "pub",
+  "public",
+  "raise",
+  "readonly",
+  "return",
+  "SELECT",
+  "FROM",
+  "WHERE",
+  "INSERT",
+  "UPDATE",
+  "DELETE",
+  "JOIN",
+  "self",
+  "static",
+  "struct",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "true",
+  "True",
+  "try",
+  "type",
+  "typeof",
+  "undefined",
+  "use",
+  "val",
+  "var",
+  "void",
+  "while",
+  "with",
+  "yield",
+]);
+
+// 只有这些语言把 # / -- 当行注释，避免 CSS 颜色、Rust 属性、JS 私有字段被误判。
+const HASH_COMMENT_LANGUAGES = new Set([
+  "python",
+  "py",
+  "sh",
+  "bash",
+  "shell",
+  "zsh",
+  "ksh",
+  "fish",
+  "yaml",
+  "yml",
+  "ruby",
+  "rb",
+  "perl",
+  "pl",
+  "r",
+  "toml",
+  "ini",
+  "conf",
+  "dotenv",
+  "properties",
+  "makefile",
+  "dockerfile",
+  "ps1",
+  "powershell",
+  "elixir",
+  "exs",
+  "julia",
+  "jl",
+  "awk",
+  "nix",
+]);
+
+const DASH_COMMENT_LANGUAGES = new Set([
+  "sql",
+  "mysql",
+  "postgres",
+  "postgresql",
+  "sqlite",
+  "plsql",
+  "tsql",
+  "lua",
+  "haskell",
+  "hs",
+  "ada",
+  "vhdl",
+]);
+
+const CODE_LEXEME_SOURCE = String.raw`"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\x60(?:\\.|[^\x60\\\n])*\x60|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b`;
+
+const CODE_TOKEN_PATTERN_CACHE = new Map<string, RegExp>();
+
+function normalizeCodeLanguage(language: string): string {
+  return language.trim().toLowerCase().split(/[\s{]+/)[0] ?? "";
+}
+
+function buildCodeTokenPattern(language: string): RegExp {
+  const cached = CODE_TOKEN_PATTERN_CACHE.get(language);
+  if (cached) return cached;
+
+  const commentParts = [String.raw`\/\*[\s\S]*?\*\/`, String.raw`\/\/[^\n]*`];
+  if (HASH_COMMENT_LANGUAGES.has(language)) commentParts.push(String.raw`#[^\n]*`);
+  if (DASH_COMMENT_LANGUAGES.has(language)) commentParts.push(String.raw`--[^\n]*`);
+
+  const pattern = new RegExp(`(${commentParts.join("|")}|${CODE_LEXEME_SOURCE})`, "g");
+  CODE_TOKEN_PATTERN_CACHE.set(language, pattern);
+  return pattern;
+}
+
+/**
+ * 轻量代码着色：仅区分注释、字符串、数字与关键字。
+ * 注释前缀按语言选择，未知语言按 C 系处理，避免把 # / -- 误判为注释。
+ */
+export function tokenizeCode(code: string, language = ""): CodeToken[] {
+  if (!code) return [];
+  if (code.length > 15000) {
+    return [{ kind: "plain", text: code }];
+  }
+
+  const tokens: CodeToken[] = [];
+  const pattern = buildCodeTokenPattern(normalizeCodeLanguage(language));
+
+  let cursor = 0;
+  for (const match of code.matchAll(pattern)) {
+    const tokenText = match[0];
+    const start = match.index ?? 0;
+    if (start > cursor) {
+      tokens.push({ kind: "plain", text: code.slice(cursor, start) });
+    }
+
+    let kind: CodeTokenKind = "plain";
+    if (
+      tokenText.startsWith("//") ||
+      tokenText.startsWith("/*") ||
+      tokenText.startsWith("#") ||
+      tokenText.startsWith("--")
+    ) {
+      kind = "comment";
+    } else if (
+      tokenText.startsWith('"') ||
+      tokenText.startsWith("'") ||
+      tokenText.startsWith("`")
+    ) {
+      kind = "string";
+    } else if (/^\d/.test(tokenText)) {
+      kind = "number";
+    } else if (CODE_KEYWORDS.has(tokenText)) {
+      kind = "keyword";
+    }
+
+    const prev = tokens[tokens.length - 1];
+    if (prev && prev.kind === kind) {
+      prev.text += tokenText;
+    } else {
+      tokens.push({ kind, text: tokenText });
+    }
+    cursor = start + tokenText.length;
+  }
+
+  if (cursor < code.length) {
+    const tail = code.slice(cursor);
+    const prev = tokens[tokens.length - 1];
+    if (prev && prev.kind === "plain") {
+      prev.text += tail;
+    } else {
+      tokens.push({ kind: "plain", text: tail });
+    }
+  }
+
+  return tokens;
 }

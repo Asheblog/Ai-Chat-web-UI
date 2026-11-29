@@ -46,6 +46,8 @@ export type ChatMessage = {
     createdAt: string;
   }>;
   messageGroupId?: number | null;
+  /** 压缩组是否展开；后端 messageGroup 投影返回，未投影时缺失。 */
+  expanded?: boolean;
   metadata?: Record<string, unknown> | null;
   replyToMessageId?: number | null;
   streamStatus?: string | null;

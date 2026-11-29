@@ -7,13 +7,17 @@ import {
   appendAssistantToolCall,
   buildComposerSkillsPayload,
   buildWorkspaceFileManifest,
+  canHydrateMessageDetail,
   deriveSessionTitle,
   findReplyTargetUserId,
   formatQuotedReplyContent,
   isDefaultSessionTitle,
   mergePagedOlderMessages,
   mergeRefreshedMessages,
+  mergeRefreshedWindow,
   normalizeMessage,
+  resolveSessionReasoningEffort,
+  resolveWebSearchScope,
 } from "./screens/chat-message-utils";
 
 const baseMessage: ChatMessage = {
@@ -275,6 +279,130 @@ describe("chat-message-utils", () => {
         },
       },
     });
+  });
+
+  it("刷新合并按事件 id 对齐：不同 id 共享 callId 不串并详情（ADR-0044）", () => {
+    const inMemory: ChatMessage[] = [
+      {
+        ...baseMessage,
+        id: 9,
+        role: "assistant",
+        content: "",
+        toolEvents: [
+          {
+            id: "event-a",
+            callId: "call-shared",
+            sessionId: 1,
+            messageId: 9,
+            tool: "read_url",
+            stage: "result",
+            status: "success",
+            createdAt: 10,
+            resultText: "A 的正文",
+            details: { reasoningOffsetStart: 1, code: "print('A')", stdout: "A" },
+          },
+        ],
+      },
+    ];
+    const fromServer: ChatMessage[] = [
+      {
+        ...baseMessage,
+        id: 9,
+        content: "最终回答",
+        toolEvents: [
+          {
+            id: "event-b",
+            callId: "call-shared",
+            sessionId: 1,
+            messageId: 9,
+            tool: "read_url",
+            stage: "result",
+            status: "success",
+            createdAt: 20,
+          },
+        ],
+      },
+    ];
+
+    const merged = mergeRefreshedMessages(inMemory, fromServer);
+    expect(merged[0].toolEvents).toHaveLength(1);
+    expect(merged[0].toolEvents?.[0].id).toBe("event-b");
+    expect(merged[0].toolEvents?.[0].resultText).toBeUndefined();
+    expect(merged[0].toolEvents?.[0].details).toBeUndefined();
+  });
+
+  it("有效思考强度与联网范围跟随会话/系统默认，不被非空偏好遮住", () => {
+    expect(resolveSessionReasoningEffort(null, "high")).toBe("unset");
+    expect(resolveSessionReasoningEffort(undefined, "high")).toBe("high");
+    expect(resolveSessionReasoningEffort("low", "high")).toBe("low");
+    expect(resolveSessionReasoningEffort(undefined, "unset")).toBe("unset");
+
+    expect(
+      resolveWebSearchScope({
+        storedScope: "",
+        systemScope: "scholar",
+        canUseWebSearch: true,
+        isMetasoEngine: true,
+      }),
+    ).toBe("scholar");
+    expect(
+      resolveWebSearchScope({
+        storedScope: "webpage",
+        systemScope: "scholar",
+        canUseWebSearch: true,
+        isMetasoEngine: true,
+      }),
+    ).toBe("webpage");
+    expect(
+      resolveWebSearchScope({
+        storedScope: "",
+        systemScope: "scholar",
+        canUseWebSearch: true,
+        isMetasoEngine: false,
+      }),
+    ).toBe("webpage");
+    expect(
+      resolveWebSearchScope({
+        storedScope: "",
+        systemScope: "",
+        canUseWebSearch: true,
+        isMetasoEngine: true,
+      }),
+    ).toBe("webpage");
+  });
+
+  it("过程详情只 hydrate 一次，挡住展开面板的重复请求", () => {
+    const attempted = new Set<number>();
+    expect(canHydrateMessageDetail(attempted, 12, false)).toBe(true);
+    attempted.add(12);
+    expect(canHydrateMessageDetail(attempted, 12, false)).toBe(false);
+    expect(canHydrateMessageDetail(attempted, 13, true)).toBe(false);
+    expect(canHydrateMessageDetail(attempted, "local-assistant-1", false)).toBe(false);
+    expect(canHydrateMessageDetail(attempted, 0, false)).toBe(false);
+    expect(canHydrateMessageDetail(attempted, 1.5, false)).toBe(false);
+  });
+
+  it("刷新最新页保留已加载的更早历史，不复活窗口内被删除的回复", () => {
+    const at = (minute: number) => `2026-08-05T00:${String(minute).padStart(2, "0")}:00.000Z`;
+    const history: ChatMessage[] = [
+      { ...baseMessage, id: 1, role: "user", content: "问1", createdAt: at(1) },
+      { ...baseMessage, id: 2, role: "assistant", content: "答1", createdAt: at(2) },
+      { ...baseMessage, id: 3, role: "user", content: "问2", createdAt: at(3) },
+      { ...baseMessage, id: 4, role: "assistant", content: "旧答2", createdAt: at(4) },
+    ];
+    const refreshed: ChatMessage[] = [
+      { ...baseMessage, id: 3, role: "user", content: "问2", createdAt: at(3) },
+      { ...baseMessage, id: 5, role: "assistant", content: "新答2", createdAt: at(5) },
+    ];
+
+    const kept = mergeRefreshedWindow(history, refreshed, 2, 1);
+    expect(kept.messages.map((message) => message.id)).toEqual([1, 2, 3, 5]);
+    expect(kept.oldestLoadedPage).toBe(1);
+
+    // 窗口内被重新生成替换掉的 4 不在最新页，但不能当作“更早消息”复活。
+    const latestOnly = mergeRefreshedWindow(history, refreshed, 2, 2);
+    expect(latestOnly.messages.map((message) => message.id)).toEqual([3, 5]);
+    expect(latestOnly.oldestLoadedPage).toBe(2);
   });
 
   it("分页加载更早消息并生成工作区文件清单", () => {

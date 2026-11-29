@@ -44,6 +44,9 @@ export type AppTheme = {
   codeHeader: string;
   inputBackground: string;
   avatarBackground: string;
+  /** 胶囊开关的关闭态轨道；深色需与 surface 有足够明度差，白色滑块才可辨。 */
+  switchTrackOff: string;
+  switchThumb: string;
   danger: string;
   dangerSurface: string;
   success: string;
@@ -76,6 +79,8 @@ const LIGHT_THEME: AppTheme = {
   codeHeader: "#EAEAE3",
   inputBackground: "#FFFFFF",
   avatarBackground: "#E7F4F1",
+  switchTrackOff: "#C9CBC3",
+  switchThumb: "#FFFFFF",
   danger: "#BF3B2C",
   dangerSurface: "#FDF2F1",
   success: "#15803D",
@@ -108,6 +113,8 @@ const DARK_THEME: AppTheme = {
   codeHeader: "#1F241A",
   inputBackground: "#131610",
   avatarBackground: "#16302D",
+  switchTrackOff: "#3E4638",
+  switchThumb: "#FFFFFF",
   danger: "#E06B5E",
   dangerSurface: "#321614",
   success: "#69CE8D",

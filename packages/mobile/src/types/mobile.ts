@@ -2,6 +2,7 @@ import type { BrandThemeColors } from "@aichat/shared";
 import type { GeneratedImage, ToolCallStatus } from "@aichat/shared/chat-stream-contract";
 import type { ToolEvent } from "@aichat/shared/tool-events";
 import type { Pagination } from "@aichat/shared/api-contract";
+import type { WebSearchEngine } from "@aichat/shared/web-search-contract";
 
 export type ReasoningEffort = "low" | "medium" | "high" | "max" | "xhigh" | "unset";
 
@@ -9,7 +10,7 @@ export type MobileSystemSettings = {
   pythonToolEnable: boolean;
   webSearchAgentEnable: boolean;
   webSearchHasApiKey: boolean;
-  webSearchEnabledEngines: string[];
+  webSearchEnabledEngines: WebSearchEngine[];
   webSearchHasApiKeyMetaso: boolean;
   webSearchScope: string;
   webSearchIncludeSummary: boolean;
@@ -20,7 +21,9 @@ export type MobileSystemSettings = {
   taskTraceDefaultOn: boolean;
   reasoningEnabled: boolean;
   openaiReasoningEffort: ReasoningEffort;
+  /** undefined 表示服务端未返回该字段（非管理员白名单），不等于“已关闭”。 */
   ragEnabled?: boolean;
+  /** undefined 表示服务端未返回该字段，不能据此判定知识库不可用。 */
   knowledgeBaseEnabled?: boolean;
   chatMaxConcurrentStreams?: number;
 };
@@ -46,10 +49,11 @@ export type AppInfo = {
 };
 
 export type PersonalSettings = {
+  /** 服务端在用户从未选择模型时返回三项全 null。 */
   preferred_model?: {
-    modelId: string;
+    modelId: string | null;
     connectionId: number | null;
-    rawId: string;
+    rawId: string | null;
   } | null;
   avatar_url?: string | null;
   username?: string | null;

@@ -257,12 +257,6 @@ const SUBSCRIPT_MAP: Record<string, string> = {
 
 const UNWRAP_COMMANDS = new Set([
   "mathrm",
-  "text",
-  "textbf",
-  "textit",
-  "textrm",
-  "textsf",
-  "texttt",
   "mathcal",
   "mathbf",
   "mathit",
@@ -270,7 +264,6 @@ const UNWRAP_COMMANDS = new Set([
   "mathtt",
   "mathscr",
   "mathfrak",
-  "operatorname",
   "boldsymbol",
   "bm",
   "pmb",
@@ -470,6 +463,48 @@ function formatFraction(numRaw: string, denRaw: string, depth: number): string {
   return `${left}/${right}`;
 }
 
+type EnvironmentFrame = {
+  left: [string, string, string];
+  right: [string, string, string];
+  single?: [string, string];
+};
+
+// 上/中/下三段括号字形；只对多行环境使用中段，单行保持普通圆括号等写法。
+const ENVIRONMENT_FRAMES: Record<string, EnvironmentFrame> = {
+  cases: { left: ["⎧", "⎨", "⎩"], right: ["", "", ""] },
+  pmatrix: {
+    left: ["⎛", "⎜", "⎝"],
+    right: ["⎞", "⎟", "⎠"],
+    single: ["(", ")"],
+  },
+  bmatrix: {
+    left: ["⎡", "⎢", "⎣"],
+    right: ["⎤", "⎥", "⎦"],
+    single: ["[", "]"],
+  },
+  vmatrix: {
+    left: ["│", "│", "│"],
+    right: ["│", "│", "│"],
+    single: ["|", "|"],
+  },
+};
+
+function frameEnvironmentRows(rows: string[], frame: EnvironmentFrame): string {
+  if (rows.length === 0) return "";
+  if (rows.length === 1) {
+    const [left, right] = frame.single ?? [frame.left[0], frame.right[0]];
+    const body = `${left} ${rows[0]}`;
+    return right ? `${body} ${right}` : body;
+  }
+  return rows
+    .map((row, index) => {
+      const slot = index === 0 ? 0 : index === rows.length - 1 ? 2 : 1;
+      const body = `${frame.left[slot]} ${row}`;
+      return frame.right[slot] ? `${body} ${frame.right[slot]}` : body;
+    })
+    .join("\n");
+}
+
 function formatEnvironment(envName: string, bodyRaw: string, depth: number): string {
   const normalizedName = envName.replace(/\*$/, "");
   const rows = bodyRaw
@@ -491,25 +526,67 @@ function formatEnvironment(envName: string, bodyRaw: string, depth: number): str
     return cols.join("  ");
   });
 
-  if (normalizedName === "cases") {
-    return formattedRows.map((row) => `⎧ ${row}`).join("\n");
-  }
-  if (normalizedName === "pmatrix") {
-    return formattedRows.length <= 1
-      ? `( ${formattedRows[0] ?? ""} )`
-      : formattedRows.map((row) => `( ${row} )`).join("\n");
-  }
-  if (normalizedName === "bmatrix") {
-    return formattedRows.length <= 1
-      ? `[ ${formattedRows[0] ?? ""} ]`
-      : formattedRows.map((row) => `[ ${row} ]`).join("\n");
-  }
-  if (normalizedName === "vmatrix") {
-    return formattedRows.length <= 1
-      ? `| ${formattedRows[0] ?? ""} |`
-      : formattedRows.map((row) => `| ${row} |`).join("\n");
+  const frame = ENVIRONMENT_FRAMES[normalizedName];
+  if (frame) {
+    return frameEnvironmentRows(formattedRows, frame);
   }
   return formattedRows.join("\n");
+}
+
+const TEXT_MODE_COMMANDS = new Set([
+  "text",
+  "textrm",
+  "textsf",
+  "texttt",
+  "textit",
+  "textbf",
+  "mbox",
+  "operatorname",
+]);
+
+const TEXT_MODE_ESCAPES: Record<string, string> = {
+  "\\": " ",
+  "{": "{",
+  "}": "}",
+  "%": "%",
+  "&": "&",
+  "$": "$",
+  "#": "#",
+  "_": "_",
+  "~": "~",
+  ",": " ",
+  ":": " ",
+  ";": " ",
+  "!": "",
+  " ": " ",
+};
+
+/** 文本模式参数按字面保留，避免把 \text{user_id} 里的下划线转成下标。 */
+function convertTextMode(input: string): string {
+  let out = "";
+  for (let i = 0; i < input.length; i += 1) {
+    const char = input[i];
+    if (char !== "\\") {
+      out += char;
+      continue;
+    }
+    const next = input[i + 1];
+    if (!next) break;
+    if (next in TEXT_MODE_ESCAPES) {
+      out += TEXT_MODE_ESCAPES[next];
+      i += 1;
+      continue;
+    }
+    const cmd = /^[A-Za-z]+/.exec(input.slice(i + 1))?.[0];
+    if (cmd) {
+      out += cmd;
+      i += cmd.length;
+      continue;
+    }
+    out += next;
+    i += 1;
+  }
+  return out;
 }
 
 function convertLatex(input: string, depth = 0): string {
@@ -628,6 +705,19 @@ function convertLatex(input: string, depth = 0): string {
           continue;
         }
 
+        if (TEXT_MODE_COMMANDS.has(cmd)) {
+          // \operatorname*{...} 的星号只是排版限定，不是参数内容。
+          const argStart = input[afterCmd] === "*" ? afterCmd + 1 : afterCmd;
+          const braced = readBraced(input, argStart);
+          if (braced) {
+            out += convertTextMode(braced.content);
+            i = braced.nextIndex;
+            continue;
+          }
+          i = argStart;
+          continue;
+        }
+
         if (STRIP_MODIFIERS.has(cmd)) {
           // Handle `\left.` / `\right.` invisible delimiter
           const nextNonSpace = skipSpaces(input, afterCmd);
@@ -706,11 +796,10 @@ function convertLatex(input: string, depth = 0): string {
         if (ACCENT_COMBINING[cmd]) {
           const arg = readArgument(input, afterCmd);
           const inner = convertLatex(arg.content, depth + 1).trim();
-          if (inner.length === 1) {
-            out += `${inner}${ACCENT_COMBINING[cmd]}`;
-          } else {
-            out += inner;
-          }
+          const combining = ACCENT_COMBINING[cmd];
+          out += Array.from(inner)
+            .map((char) => (char === " " ? char : `${char}${combining}`))
+            .join("");
           i = arg.nextIndex;
           continue;
         }

@@ -1,5 +1,7 @@
 import { readSseStream } from "@aichat/shared/sse-reader";
 import type { ApiResponse } from "@aichat/shared/api-contract";
+import { parseSystemSettingsPayload } from "@aichat/shared/settings-codec";
+import { isWebSearchScope } from "@aichat/shared/web-search-contract";
 
 import type { AuthSession, MobileUser, RegisterResult } from "./auth-types";
 import { parseStreamLines } from "./chat-stream-parser";
@@ -62,32 +64,21 @@ export type StopToolsResult = {
   reason?: string;
 };
 
+/** 深度研究计划确认的四种决策，与后端 researchPlanRespondSchema 一致。 */
+export type ResearchPlanDecision = "approve" | "adjust" | "cancel" | "continue";
+
+export type ResearchPlanRespondResult = {
+  sessionId: number;
+  toolCallId: string;
+  revision: number;
+};
+
 export type WorkspaceFileUploadResult = {
   filename: string;
   originalName: string;
   mimeType: string;
   fileSize: number;
   workspacePath: string;
-};
-
-export const DEFAULT_MOBILE_SYSTEM_SETTINGS: MobileSystemSettings = {
-  pythonToolEnable: false,
-  webSearchAgentEnable: false,
-  webSearchHasApiKey: false,
-  webSearchEnabledEngines: [],
-  webSearchHasApiKeyMetaso: false,
-  webSearchScope: "webpage",
-  webSearchIncludeSummary: false,
-  webSearchIncludeRaw: false,
-  titleSummaryEnabled: false,
-  titleSummaryMaxLength: 20,
-  taskTraceEnabled: false,
-  taskTraceDefaultOn: false,
-  reasoningEnabled: true,
-  openaiReasoningEffort: "unset",
-  ragEnabled: false,
-  knowledgeBaseEnabled: false,
-  chatMaxConcurrentStreams: 1,
 };
 
 function normalizeReasoningEffort(value: unknown): ReasoningEffort {
@@ -104,112 +95,41 @@ function normalizeReasoningEffort(value: unknown): ReasoningEffort {
   return "unset";
 }
 
-function normalizeBoolean(value: unknown, fallback = false): boolean {
-  if (typeof value === "boolean") return value;
-  if (typeof value === "string") {
-    const lower = value.trim().toLowerCase();
-    if (lower === "true" || lower === "1") return true;
-    if (lower === "false" || lower === "0") return false;
-  }
-  return fallback;
-}
-
-function normalizeNumber(value: unknown, fallback: number): number {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return fallback;
-}
-
-function normalizeStringArray(value: unknown): string[] {
-  if (Array.isArray(value)) {
-    return value
-      .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-      .map((item) => item.trim().toLowerCase());
-  }
-  if (typeof value === "string" && value.trim()) {
-    try {
-      const parsed = JSON.parse(value);
-      if (Array.isArray(parsed)) {
-        return normalizeStringArray(parsed);
-      }
-    } catch {
-      return value
-        .split(",")
-        .map((item) => item.trim().toLowerCase())
-        .filter(Boolean);
-    }
-  }
-  return [];
-}
-
-/** 将 `/api/settings/system` 返回的 snake_case / camelCase 字段归一化为移动端统一结构。 */
-export function normalizeSystemSettings(raw: Record<string, unknown> | null | undefined): MobileSystemSettings {
-  if (!raw || typeof raw !== "object") {
-    return { ...DEFAULT_MOBILE_SYSTEM_SETTINGS };
-  }
-  const hasTavily = normalizeBoolean(raw.web_search_has_api_key_tavily ?? raw.webSearchHasApiKeyTavily, false);
-  const hasBrave = normalizeBoolean(raw.web_search_has_api_key_brave ?? raw.webSearchHasApiKeyBrave, false);
-  const hasMetaso = normalizeBoolean(
-    raw.web_search_has_api_key_metaso ?? raw.webSearchHasApiKeyMetaso ?? raw.web_search_has_api_key ?? raw.webSearchHasApiKey,
-    false,
-  );
-  const hasExa = normalizeBoolean(raw.web_search_has_api_key_exa ?? raw.webSearchHasApiKeyExa, false);
-  const hasDeepseek = normalizeBoolean(raw.web_search_has_api_key_deepseek ?? raw.webSearchHasApiKeyDeepseek, false);
-  const hasApiKey =
-    normalizeBoolean(raw.web_search_has_api_key ?? raw.webSearchHasApiKey, false) ||
-    hasTavily ||
-    hasBrave ||
-    hasMetaso ||
-    hasExa ||
-    hasDeepseek;
-
-  const scopeRaw = raw.web_search_scope ?? raw.webSearchScope;
-  const webSearchScope =
-    typeof scopeRaw === "string" && scopeRaw.trim().length > 0 ? scopeRaw.trim() : "webpage";
+/**
+ * 将 `/api/settings/system` 快照归一化为移动端结构。
+ *
+ * 字段映射与默认值复用 `@aichat/shared/settings-codec`（Web 同一份契约），移动端只保留
+ * 两处差异：非管理员响应只带 `reasoning_effort_fallback`；缺失的 rag/知识库开关保持
+ * undefined（未知），而不是当作“已关闭”。
+ */
+export function normalizeSystemSettings(raw: Record<string, unknown>): MobileSystemSettings {
+  const parsed = parseSystemSettingsPayload(raw);
+  const hasField = (key: string) => Object.prototype.hasOwnProperty.call(raw, key);
+  const scope = parsed.webSearchScope;
 
   return {
-    pythonToolEnable: normalizeBoolean(raw.python_tool_enable ?? raw.pythonToolEnable, false),
-    webSearchAgentEnable: normalizeBoolean(raw.web_search_agent_enable ?? raw.webSearchAgentEnable, false),
-    webSearchHasApiKey: hasApiKey,
-    webSearchEnabledEngines: normalizeStringArray(
-      raw.web_search_enabled_engines ?? raw.webSearchEnabledEngines,
-    ),
-    webSearchHasApiKeyMetaso: hasMetaso,
-    webSearchScope,
-    webSearchIncludeSummary: normalizeBoolean(
-      raw.web_search_include_summary ?? raw.webSearchIncludeSummary,
-      false,
-    ),
-    webSearchIncludeRaw: normalizeBoolean(
-      raw.web_search_include_raw ?? raw.webSearchIncludeRaw,
-      false,
-    ),
-    titleSummaryEnabled: normalizeBoolean(
-      raw.title_summary_enabled ?? raw.titleSummaryEnabled,
-      false,
-    ),
-    titleSummaryMaxLength: normalizeNumber(
-      raw.title_summary_max_length ?? raw.titleSummaryMaxLength,
-      20,
-    ),
-    taskTraceEnabled: normalizeBoolean(raw.task_trace_enabled ?? raw.taskTraceEnabled, false),
-    taskTraceDefaultOn: normalizeBoolean(raw.task_trace_default_on ?? raw.taskTraceDefaultOn, false),
-    reasoningEnabled: normalizeBoolean(raw.reasoning_enabled ?? raw.reasoningEnabled, true),
+    pythonToolEnable: Boolean(parsed.pythonToolEnable),
+    webSearchAgentEnable: Boolean(parsed.webSearchAgentEnable),
+    webSearchHasApiKey: Boolean(parsed.webSearchHasApiKey),
+    webSearchEnabledEngines: parsed.webSearchEnabledEngines ?? [],
+    webSearchHasApiKeyMetaso: Boolean(parsed.webSearchHasApiKeyMetaso),
+    webSearchScope: isWebSearchScope(scope) ? scope : "webpage",
+    webSearchIncludeSummary: Boolean(parsed.webSearchIncludeSummary),
+    webSearchIncludeRaw: Boolean(parsed.webSearchIncludeRaw),
+    titleSummaryEnabled: Boolean(parsed.titleSummaryEnabled),
+    titleSummaryMaxLength: parsed.titleSummaryMaxLength ?? 20,
+    taskTraceEnabled: Boolean(parsed.taskTraceEnabled),
+    taskTraceDefaultOn: Boolean(parsed.taskTraceDefaultOn),
+    reasoningEnabled: parsed.reasoningEnabled ?? true,
+    // 空串/缺省都按 unset 处理：请求省略显式强度，由服务端沿用系统默认。
     openaiReasoningEffort: normalizeReasoningEffort(
-      raw.openai_reasoning_effort ?? raw.reasoning_effort_fallback ?? raw.openaiReasoningEffort,
+      raw.openai_reasoning_effort ?? raw.reasoning_effort_fallback ?? parsed.openaiReasoningEffort,
     ),
-    ragEnabled: normalizeBoolean(raw.rag_enabled ?? raw.ragEnabled, false),
-    knowledgeBaseEnabled: normalizeBoolean(
-      raw.knowledge_base_enabled ?? raw.knowledgeBaseEnabled,
-      false,
-    ),
-    chatMaxConcurrentStreams: normalizeNumber(
-      raw.chat_max_concurrent_streams ?? raw.chatMaxConcurrentStreams,
-      1,
-    ),
+    ragEnabled: hasField("rag_enabled") ? Boolean(parsed.ragEnabled) : undefined,
+    knowledgeBaseEnabled: hasField("knowledge_base_enabled")
+      ? Boolean(parsed.knowledgeBaseEnabled)
+      : undefined,
+    chatMaxConcurrentStreams: parsed.chatMaxConcurrentStreams ?? 1,
   };
 }
 
@@ -257,15 +177,22 @@ export class MobileApiClient {
     return this.request<AppInfo>("/api/settings/app-info");
   }
 
-  async getSystemSettings(): Promise<MobileSystemSettings> {
+  /**
+   * 读取当前用户可见的系统设置快照。
+   *
+   * 权限不可用（403）或服务端未提供该路由（404）时返回 null，让调用方区分
+   * “读不到设置”与“管理员确实关闭了全部能力”；网络错误与 5xx 继续抛出。
+   */
+  async getSystemSettings(): Promise<MobileSystemSettings | null> {
     try {
-      const raw = await this.request<Record<string, unknown>>("/api/settings/system", {
+      const raw = await this.request<Record<string, unknown> | null>("/api/settings/system", {
         authenticated: true,
       });
+      if (!raw || typeof raw !== "object") return null;
       return normalizeSystemSettings(raw);
     } catch (error) {
       if (error instanceof MobileApiError && (error.status === 404 || error.status === 403)) {
-        return { ...DEFAULT_MOBILE_SYSTEM_SETTINGS };
+        return null;
       }
       throw error;
     }
@@ -389,10 +316,13 @@ export class MobileApiClient {
   }
 
   async getMessageProgress(sessionId: number, messageId: number): Promise<ChatMessage> {
-    const data = await this.request<{ message: ChatMessage }>(
+    const data = await this.request<{ message?: ChatMessage } | null>(
       `/api/chat/sessions/${sessionId}/messages/${messageId}/progress`,
       { authenticated: true },
     );
+    if (!data?.message) {
+      throw new MobileApiError("未能读取该消息的过程详情，请刷新后重试。");
+    }
     return data.message;
   }
 
@@ -401,6 +331,28 @@ export class MobileApiClient {
       method: "POST",
       authenticated: true,
       body: { content },
+    });
+  }
+
+  /**
+   * 回应深度研究计划确认。审批注册表与当前 SSE 流同生命周期（不落库），
+   * 断线或流结束后只能重新发起研究，不能靠本地状态恢复。
+   */
+  async respondToResearchPlan(
+    sessionId: number,
+    toolCallId: string,
+    decision: ResearchPlanDecision,
+    feedback?: string,
+  ): Promise<ResearchPlanRespondResult> {
+    return this.request<ResearchPlanRespondResult>("/api/chat/stream/research-plan/respond", {
+      method: "POST",
+      authenticated: true,
+      body: {
+        sessionId,
+        toolCallId,
+        decision,
+        ...(feedback ? { feedback } : {}),
+      },
     });
   }
 

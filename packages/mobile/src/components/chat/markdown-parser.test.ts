@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { parseInlineSpans, parseMarkdownBlocks, splitTableRow } from "./markdown-parser";
+import {
+  isSafeImageUrl,
+  isSafeLinkUrl,
+  parseInlineSpans,
+  parseMarkdownBlocks,
+  splitTableRow,
+  tokenizeCode,
+} from "./markdown-parser";
 
 describe("移动端 Rich Markdown 解析器", () => {
   it("解析标题、代码块、表格、引用与列表", () => {
@@ -222,5 +229,150 @@ describe("移动端 Rich Markdown 解析器", () => {
       text: "[官网](https://example.com)",
       children: [{ type: "link", text: "官网", url: "https://example.com" }],
     });
+  });
+
+  it("金额与公式相邻时只解析真正的公式，不吞掉货币", () => {
+    const currencyCases = [
+      "从 $100 到 $200",
+      "Between $5 and $10.",
+      "花费 $1,234.56（含税），另付 $99",
+      "成本$5与$6",
+      "总价 $10,000$ 美元",
+      "价格为 $120$ 元",
+    ];
+    for (const sample of currencyCases) {
+      const spans = parseInlineSpans(sample);
+      expect(spans.some((span) => span.type === "math"), `不应识别为公式: ${sample}`).toBe(false);
+    }
+
+    expect(parseInlineSpans("价格为 $100，但公式 $E=mc^2$ 与 $100 \\times 2$ 成立")).toEqual([
+      { type: "text", text: "价格为 $100，但公式 " },
+      { type: "math", text: "E=mc^2" },
+      { type: "text", text: " 与 " },
+      { type: "math", text: "100 \\times 2" },
+      { type: "text", text: " 成立" },
+    ]);
+
+    const cjk = parseInlineSpans("成本为$x$、增长率为$y$");
+    expect(cjk.filter((span) => span.type === "math")).toEqual([
+      { type: "math", text: "x" },
+      { type: "math", text: "y" },
+    ]);
+  });
+
+  it("表格按最大列数补齐缺列并保留多出的单元格", () => {
+    const md = [
+      "| 模型 | 价格 | 公式 |",
+      "| --- | ---: | :--- |",
+      "| **A** | $100 | $x^2$ |",
+      "| B |",
+      "| C | $1 | $y$ | 额外 |",
+    ].join("\n");
+
+    expect(parseMarkdownBlocks(md)).toEqual([
+      {
+        type: "table",
+        headers: ["模型", "价格", "公式"],
+        rows: [["**A**", "$100", "$x^2$"], ["B"], ["C", "$1", "$y$", "额外"]],
+      },
+    ]);
+  });
+
+  it("流式代码围栏：未闭合保留全文，闭合行只含围栏字符，缩进围栏仍按代码块解析", () => {
+    expect(parseMarkdownBlocks("```ts\nconst a = 1;\n``` extra")).toEqual([
+      { type: "code", language: "ts", code: "const a = 1;\n``` extra" },
+    ]);
+
+    expect(parseMarkdownBlocks("    ```ts\n    const a = 1;")).toEqual([
+      { type: "code", language: "ts", code: "    const a = 1;" },
+    ]);
+
+    expect(parseMarkdownBlocks("    四个空格缩进的普通文本")).toEqual([
+      {
+        type: "paragraph",
+        spans: [{ type: "text", text: "    四个空格缩进的普通文本" }],
+      },
+    ]);
+
+    expect(parseMarkdownBlocks("```\n未闭合")).toEqual([
+      { type: "code", language: "", code: "未闭合" },
+    ]);
+  });
+
+  it("链接与图片只接受 http(s)、站内根路径与 data:image，拒绝协议相对和脚本协议", () => {
+    expect(parseInlineSpans("[官网](https://example.com/a_(b))")).toContainEqual({
+      type: "link",
+      text: "官网",
+      url: "https://example.com/a_(b)",
+    });
+    expect(parseInlineSpans("[文档](/docs/start)")).toContainEqual({
+      type: "link",
+      text: "文档",
+      url: "/docs/start",
+    });
+    expect(parseInlineSpans("[坏链](//evil.example/x)")).toEqual([
+      { type: "text", text: "[坏链](//evil.example/x)" },
+    ]);
+    expect(parseInlineSpans("[坏链](javascript:alert(1))")).toEqual([
+      { type: "text", text: "[坏链](javascript:alert(1))" },
+    ]);
+    expect(parseInlineSpans("![图](data:image/png;base64,AAAA)")).toContainEqual({
+      type: "image",
+      alt: "图",
+      url: "data:image/png;base64,AAAA",
+    });
+    expect(parseInlineSpans("![图](javascript:alert(1))")).toEqual([
+      { type: "text", text: "![图](javascript:alert(1))" },
+    ]);
+
+    expect(isSafeLinkUrl("https://example.com")).toBe(true);
+    expect(isSafeLinkUrl("//example.com")).toBe(false);
+    expect(isSafeLinkUrl("javascript:alert(1)")).toBe(false);
+    expect(isSafeLinkUrl("https://example.com/a b")).toBe(false);
+    expect(isSafeLinkUrl("https:\\example.com")).toBe(false);
+    expect(isSafeImageUrl("data:image/svg+xml,<svg/>")).toBe(true);
+    expect(isSafeImageUrl("file:///etc/passwd")).toBe(false);
+  });
+
+  it("斜体不跨过空白星号合并整段，长串不闭合标记保持线性解析", () => {
+    expect(parseInlineSpans("使用 *号 表示强调，另见 *脚注*")).toEqual([
+      { type: "text", text: "使用 *号 表示强调，另见 " },
+      { type: "italic", text: "脚注" },
+    ]);
+
+    const heavy = "*a ".repeat(4000) + "结束";
+    const startedAt = Date.now();
+    const blocks = parseMarkdownBlocks(heavy);
+    expect(Date.now() - startedAt).toBeLessThan(2000);
+    expect(blocks).toHaveLength(1);
+  });
+
+  it("代码着色按语言识别注释，避免把 CSS 颜色、Rust 属性、JS 私有字段当注释", () => {
+    const ts = tokenizeCode("const n = 42; // 注释\nthis.#id = 'x';", "ts");
+    expect(ts).toContainEqual({ kind: "keyword", text: "const" });
+    expect(ts).toContainEqual({ kind: "number", text: "42" });
+    expect(ts).toContainEqual({ kind: "comment", text: "// 注释" });
+    expect(ts).toContainEqual({ kind: "string", text: "'x'" });
+    expect(ts.some((token) => token.kind === "comment" && token.text.includes("#"))).toBe(false);
+
+    expect(tokenizeCode("# 注释\nx = 1", "python")).toContainEqual({
+      kind: "comment",
+      text: "# 注释",
+    });
+    expect(
+      tokenizeCode("SELECT 1 -- note", "sql").some(
+        (token) => token.kind === "comment" && token.text.startsWith("--"),
+      ),
+    ).toBe(true);
+    expect(
+      tokenizeCode("a { color: #fff; }", "css").some((token) => token.kind === "comment"),
+    ).toBe(false);
+    expect(
+      tokenizeCode("let a = 1--2;", "ts").some((token) => token.kind === "comment"),
+    ).toBe(false);
+    expect(tokenizeCode("# 保留", "").some((token) => token.kind === "comment")).toBe(false);
+
+    const long = "x".repeat(16000);
+    expect(tokenizeCode(long, "ts")).toEqual([{ kind: "plain", text: long }]);
   });
 });

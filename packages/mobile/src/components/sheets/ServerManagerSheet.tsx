@@ -1,5 +1,6 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import { useEffect } from "react";
+import { Alert, Keyboard, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { lightTap } from "../../native/haptics";
 import type { AppTheme } from "../../theme/tokens";
@@ -26,6 +27,10 @@ export function ServerManagerSheet({
   onClose: () => void;
   theme: AppTheme;
 }) {
+  useEffect(() => {
+    if (visible) Keyboard.dismiss();
+  }, [visible]);
+
   return (
     <BottomSheetModal
       onClose={onClose}
@@ -42,13 +47,8 @@ export function ServerManagerSheet({
         profiles.map((profile) => {
           const active = profile.id === activeProfileId;
           return (
-            <Pressable
+            <View
               key={profile.id}
-              onPress={() => {
-                void lightTap();
-                onSelectProfile(profile);
-                onClose();
-              }}
               style={[
                 styles.card,
                 {
@@ -57,7 +57,19 @@ export function ServerManagerSheet({
                 },
               ]}
             >
-              <View style={styles.cardTop}>
+              {/* 主区域与删除是并列按钮，避免嵌套 Pressable 让读屏只暴露外层。 */}
+              <Pressable
+                accessibilityHint="切换会话与登录凭证到该服务器"
+                accessibilityLabel={`切换到服务器 ${profile.name}，${profile.endpoint}`}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => {
+                  void lightTap();
+                  onSelectProfile(profile);
+                  onClose();
+                }}
+                style={({ pressed }) => [styles.cardMain, pressed ? { opacity: 0.72 } : null]}
+              >
                 <View style={styles.cardTitleWrap}>
                   <Text
                     numberOfLines={1}
@@ -70,37 +82,37 @@ export function ServerManagerSheet({
                   </Text>
                   {active ? <Badge label="当前" theme={theme} tone="signal" /> : null}
                 </View>
-                <Pressable
-                  accessibilityLabel={`删除服务器 ${profile.name}`}
-                  accessibilityRole="button"
-                  hitSlop={8}
-                  onPress={() => {
-                    Alert.alert(
-                      "移除服务器",
-                      `确定要移除「${profile.name}」吗？该服务器的本地登录凭证也会一并清除。`,
-                      [
-                        { text: "取消", style: "cancel" },
-                        {
-                          text: "移除",
-                          style: "destructive",
-                          onPress: () => onRemoveProfile(profile.id),
-                        },
-                      ],
-                    );
-                  }}
-                  style={styles.deleteBtn}
-                >
-                  <MaterialCommunityIcons
-                    color={theme.tertiaryForeground}
-                    name="trash-can-outline"
-                    size={18}
-                  />
-                </Pressable>
-              </View>
-              <Text numberOfLines={1} style={[styles.endpoint, { color: theme.tertiaryForeground }]}>
-                {profile.endpoint}
-              </Text>
-            </Pressable>
+                <Text numberOfLines={2} style={[styles.endpoint, { color: theme.tertiaryForeground }]}>
+                  {profile.endpoint}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityLabel={`删除服务器 ${profile.name}`}
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => {
+                  Alert.alert(
+                    "移除服务器",
+                    `确定要移除「${profile.name}」吗？该服务器的本地登录凭证也会一并清除。`,
+                    [
+                      { text: "取消", style: "cancel" },
+                      {
+                        text: "移除",
+                        style: "destructive",
+                        onPress: () => onRemoveProfile(profile.id),
+                      },
+                    ],
+                  );
+                }}
+                style={({ pressed }) => [styles.deleteBtn, pressed ? { opacity: 0.6 } : null]}
+              >
+                <MaterialCommunityIcons
+                  color={theme.tertiaryForeground}
+                  name="trash-can-outline"
+                  size={18}
+                />
+              </Pressable>
+            </View>
           );
         })
       )}
@@ -126,21 +138,22 @@ const styles = StyleSheet.create({
     textAlign: "center",
   },
   card: {
+    alignItems: "center",
     borderRadius: radii.md,
     borderWidth: 1,
-    padding: 12,
-    rowGap: 4,
-  },
-  cardTop: {
-    alignItems: "center",
     columnGap: 8,
     flexDirection: "row",
-    justifyContent: "space-between",
+    padding: 12,
+  },
+  cardMain: {
+    flex: 1,
+    justifyContent: "center",
+    minHeight: 44,
+    rowGap: 4,
   },
   cardTitleWrap: {
     alignItems: "center",
     columnGap: 8,
-    flex: 1,
     flexDirection: "row",
   },
   cardTitle: {

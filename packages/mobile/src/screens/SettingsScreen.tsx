@@ -2,6 +2,8 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Keyboard,
+  KeyboardAvoidingView,
   ScrollView,
   StyleSheet,
   Text,
@@ -166,6 +168,11 @@ export function SettingsScreen({
   }, [apiClient]);
 
   useEffect(() => {
+    // 进入设置页时收起聊天输入法，避免键盘盖住设置内容。
+    Keyboard.dismiss();
+  }, []);
+
+  useEffect(() => {
     void loadPersonalSettings();
     return () => {
       // 切换服务器或卸载时作废仍在进行中的读取，避免旧响应落到新服务器。
@@ -217,7 +224,11 @@ export function SettingsScreen({
   }, [onLogout]);
 
   return (
-    <View style={[styles.container, { backgroundColor: theme.background }]}>
+    <KeyboardAvoidingView
+      behavior="padding"
+      keyboardVerticalOffset={insets.top}
+      style={[styles.container, { backgroundColor: theme.background }]}
+    >
       <View
         style={[
           styles.header,
@@ -234,6 +245,7 @@ export function SettingsScreen({
           styles.content,
           { paddingBottom: Math.max(spacing["2xl"], insets.bottom + spacing.lg) },
         ]}
+        keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
@@ -434,7 +446,7 @@ export function SettingsScreen({
           />
         </View>
       </ScrollView>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

@@ -21,12 +21,12 @@ import { radii, spacing } from "../theme/tokens";
 import {
   areAllItemsExpanded,
   buildCotTimelineViewModel,
+  collectRecordDescendants,
   createInitialExpandState,
   extractToolDetailView,
   isSafeExternalUrl,
   resolveItemExpanded,
   resolveTimelineLevel,
-  resolveToolEventStableKey,
   toggleAllItemsExpanded,
   toggleSingleItemExpanded,
   toggleTimelineCollapsed,
@@ -92,13 +92,22 @@ export function CotTimeline({
   const level = resolveTimelineLevel(expandState, defaultExpanded, isStreaming);
   const isOpen = level !== "collapsed";
 
-  const wasOpenRef = useRef(false);
+  // 回调放 ref：MessageBubble 每次渲染都会新建箭头函数，若让它进依赖数组，
+  // 父级 setState 引起的重渲染会让 effect 反复重跑（hydrate 请求回路）。
+  const requestDetailRef = useRef(onRequestDetail);
+  useEffect(() => {
+    requestDetailRef.current = onRequestDetail;
+  }, [onRequestDetail]);
+
+  // 只在「收起 → 展开」这一刻按需拉取完整详情；挂载时已展开（流式中）不请求，
+  // 此时 trace 事件本身就是完整的。
+  const wasOpenRef = useRef(isOpen);
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
-      void onRequestDetail?.();
+      void requestDetailRef.current?.();
     }
     wasOpenRef.current = isOpen;
-  }, [isOpen, onRequestDetail]);
+  }, [isOpen]);
 
   if (!viewModel.hasContent) {
     return null;
@@ -137,14 +146,12 @@ export function CotTimeline({
     );
   };
 
-  const openDetailModal = (record: ToolOperationRecord, children: ToolOperationRecord[] = []) => {
-    setDetailSelection({ record, children });
-  };
-
-  const openChildDetailModal = (child: ToolOperationRecord) => {
+  // 详情始终按 record.id 从台账取全部后代：卡片、分组条目、内联子步骤三个入口
+  // 得到同一份集合，多级嵌套也不会因为调用方传了空数组而丢失。
+  const openDetailModal = (record: ToolOperationRecord) => {
     setDetailSelection((current) => ({
-      record: child,
-      children: [],
+      record,
+      children: collectRecordDescendants(record.id, viewModel.index),
       parentSelection: current ?? undefined,
     }));
   };
@@ -206,7 +213,7 @@ export function CotTimeline({
             <Pressable
               accessibilityLabel="停止继续调用工具"
               accessibilityRole="button"
-              hitSlop={6}
+              hitSlop={10}
               onPress={onStopTools}
               style={({ pressed }) => [
                 styles.stopToolsPill,
@@ -225,7 +232,7 @@ export function CotTimeline({
           <Pressable
             accessibilityLabel={isOpen ? "收起过程" : "展开过程"}
             accessibilityRole="button"
-            hitSlop={8}
+            hitSlop={{ top: 12, bottom: 12, left: 8, right: 8 }}
             onPress={handleToggleBar}
             style={styles.summaryChevronBtn}
           >
@@ -290,6 +297,12 @@ export function CotTimeline({
               </Pressable>
             ) : null}
           </View>
+
+          {viewModel.steps.length === 0 ? (
+            <Text style={[styles.emptyProcessText, { color: theme.tertiaryForeground }]}>
+              本轮只记录了思考耗时，没有可展开的过程步骤。
+            </Text>
+          ) : null}
 
           <View style={styles.timelineList}>
             {viewModel.steps.map((step, index) => {
@@ -363,7 +376,7 @@ export function CotTimeline({
       {/* Full Tool Result BottomSheetModal */}
       <ToolDetailModal
         onClose={() => setDetailSelection(null)}
-        onOpenChild={openChildDetailModal}
+        onOpenChild={openDetailModal}
         onReturnParent={() =>
           setDetailSelection((current) => current?.parentSelection ?? null)
         }
@@ -443,7 +456,7 @@ function CotToolCard({
   step: CotToolStep;
   expanded: boolean;
   onToggle: () => void;
-  onOpenDetail: (record: ToolOperationRecord, children: ToolOperationRecord[]) => void;
+  onOpenDetail: (record: ToolOperationRecord) => void;
   theme: AppTheme;
 }) {
   const { record, children, title, iconKey, summaryText } = step;
@@ -509,8 +522,8 @@ function CotToolCard({
         <View style={[styles.cardBody, { borderTopColor: theme.border }]}>
           <ToolInlinePreview
             childrenRecords={children}
-            onOpenDetail={() => onOpenDetail(record, children)}
-            onOpenChildDetail={(child) => onOpenDetail(child, [])}
+            onOpenDetail={() => onOpenDetail(record)}
+            onOpenChildDetail={onOpenDetail}
             record={record}
             theme={theme}
           />
@@ -530,7 +543,7 @@ function CotToolGroupCard({
   step: CotToolGroupStep;
   expanded: boolean;
   onToggle: () => void;
-  onOpenDetail: (record: ToolOperationRecord, children: ToolOperationRecord[]) => void;
+  onOpenDetail: (record: ToolOperationRecord) => void;
   theme: AppTheme;
 }) {
   const statusLabel = resolveStatusLabel(step.status);
@@ -587,9 +600,9 @@ function CotToolGroupCard({
 
       {expanded ? (
         <View style={[styles.cardBody, { borderTopColor: theme.border }]}>
-          {step.items.map((item, idx) => (
+          {step.items.map((item) => (
             <CotGroupItemRow
-              key={resolveToolEventStableKey(item.record.event, idx)}
+              key={item.record.id}
               item={item}
               onOpenDetail={onOpenDetail}
               theme={theme}
@@ -607,7 +620,7 @@ function CotGroupItemRow({
   theme,
 }: {
   item: CotToolStep;
-  onOpenDetail: (record: ToolOperationRecord, children: ToolOperationRecord[]) => void;
+  onOpenDetail: (record: ToolOperationRecord) => void;
   theme: AppTheme;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -666,8 +679,8 @@ function CotGroupItemRow({
         <View style={[styles.cardBody, { borderTopColor: theme.border }]}>
           <ToolInlinePreview
             childrenRecords={children}
-            onOpenChildDetail={(child) => onOpenDetail(child, [])}
-            onOpenDetail={() => onOpenDetail(record, children)}
+            onOpenChildDetail={onOpenDetail}
+            onOpenDetail={() => onOpenDetail(record)}
             record={record}
             theme={theme}
           />
@@ -716,9 +729,9 @@ function ToolInlinePreview({
             子步骤（{childrenRecords.length}）
           </Text>
           <View style={styles.childrenList}>
-            {shownChildren.map((child, idx) => (
+            {shownChildren.map((child) => (
               <ChildSubStepRow
-                key={resolveToolEventStableKey(child.event, idx)}
+                key={child.id}
                 child={child}
                 onPress={() => onOpenChildDetail(child)}
                 theme={theme}
@@ -735,6 +748,7 @@ function ToolInlinePreview({
 
       <Pressable
         accessibilityRole="button"
+        hitSlop={4}
         onPress={onOpenDetail}
         style={({ pressed }) => [
           styles.detailButton,
@@ -1173,6 +1187,7 @@ function ToolDetailModal({
         parentSelection ? (
           <Pressable
             accessibilityRole="button"
+            hitSlop={4}
             onPress={onReturnParent}
             style={[
               styles.backParentBtn,
@@ -1275,9 +1290,9 @@ function ToolDetailModal({
             关联子步骤（{children.length}）
           </Text>
           <View style={styles.childrenList}>
-            {children.map((child, idx) => (
+            {children.map((child) => (
               <ChildSubStepRow
-                key={resolveToolEventStableKey(child.event, idx)}
+                key={child.id}
                 child={child}
                 onPress={() => onOpenChild(child)}
                 theme={theme}
@@ -1427,6 +1442,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     columnGap: 2,
     flexDirection: "row",
+    justifyContent: "center",
     paddingVertical: 2,
   },
   summaryActionText: {
@@ -1472,6 +1488,7 @@ const styles = StyleSheet.create({
     columnGap: 3,
     flexDirection: "row",
     flexShrink: 0,
+    minHeight: 32,
     paddingHorizontal: 10,
     paddingVertical: 4,
   },
@@ -1518,7 +1535,8 @@ const styles = StyleSheet.create({
   },
   cardHeaderPress: {
     flexDirection: "column",
-    minHeight: 42,
+    // 手机可点行统一 ≥44px（ADR-0045）。
+    minHeight: 44,
     paddingHorizontal: spacing.md,
     paddingVertical: 9,
     rowGap: 4,
@@ -1583,7 +1601,7 @@ const styles = StyleSheet.create({
   },
   groupSubHeaderPress: {
     flexDirection: "column",
-    minHeight: 38,
+    minHeight: 44,
     paddingHorizontal: spacing.sm,
     paddingVertical: 8,
     rowGap: 3,
@@ -1638,6 +1656,7 @@ const styles = StyleSheet.create({
   hitCard: {
     borderRadius: radii.sm,
     borderWidth: StyleSheet.hairlineWidth,
+    minHeight: 44,
     padding: spacing.sm,
     rowGap: 3,
   },
@@ -1670,6 +1689,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     columnGap: 6,
     flexDirection: "row",
+    minHeight: 44,
   },
   urlRowText: {
     flex: 1,
@@ -1704,6 +1724,10 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 18,
   },
+  emptyProcessText: {
+    fontSize: 12,
+    lineHeight: 18,
+  },
   childrenBox: {
     rowGap: 6,
   },
@@ -1716,7 +1740,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     columnGap: 8,
     flexDirection: "row",
-    minHeight: 36,
+    minHeight: 44,
     paddingHorizontal: spacing.sm,
     paddingVertical: 6,
   },
@@ -1745,6 +1769,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     columnGap: 5,
     flexDirection: "row",
+    minHeight: 40,
     paddingHorizontal: 12,
     paddingVertical: 6,
   },
@@ -1758,6 +1783,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     columnGap: 4,
     flexDirection: "row",
+    minHeight: 32,
     paddingHorizontal: 10,
     paddingVertical: 5,
   },
@@ -1771,6 +1797,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     columnGap: 8,
     flexDirection: "row",
+    minHeight: 44,
     padding: spacing.sm,
   },
 });

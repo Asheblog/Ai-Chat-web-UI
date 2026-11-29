@@ -92,6 +92,8 @@ export function AuthScreen({
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
   const handleSubmit = async () => {
+    // 键盘 “完成” 与按钮共用同一提交入口：提交中再次触发不得重复发起登录/注册。
+    if (isSubmitting) return;
     const trimmedUser = username.trim();
     if (!trimmedUser || !password) {
       setErrorMessage("请输入用户名和密码。");
@@ -128,6 +130,7 @@ export function AuthScreen({
   return (
     <KeyboardAvoidingView
       behavior="padding"
+      keyboardVerticalOffset={insets.top}
       style={[styles.flex, { backgroundColor: theme.background }]}
     >
       <ScrollView
@@ -140,6 +143,8 @@ export function AuthScreen({
       >
         <View style={styles.inner}>
         <Pressable
+          accessibilityLabel={`更换服务端地址，当前 ${serverName ? `${serverName} · ` : ""}${endpoint}`}
+          accessibilityRole="button"
           onPress={onEditEndpoint}
           style={[
             styles.serverChip,
@@ -221,8 +226,9 @@ export function AuthScreen({
                 />
                 <Pressable
                   {...passwordToggleAccessibility(showPassword)}
-                  hitSlop={8}
+                  hitSlop={12}
                   onPress={() => setShowPassword((v) => !v)}
+                  style={({ pressed }) => (pressed ? { opacity: 0.6 } : null)}
                 >
                   <MaterialCommunityIcons
                     color={theme.tertiaryForeground}
@@ -235,6 +241,8 @@ export function AuthScreen({
 
             {errorMessage ? (
               <View
+                accessibilityLiveRegion="polite"
+                accessibilityRole="alert"
                 style={[
                   styles.banner,
                   { backgroundColor: theme.dangerSurface, borderColor: theme.danger },
@@ -248,6 +256,7 @@ export function AuthScreen({
 
             {infoMessage ? (
               <View
+                accessibilityLiveRegion="polite"
                 style={[
                   styles.banner,
                   { backgroundColor: theme.primarySurface, borderColor: theme.primary },
@@ -298,6 +307,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     columnGap: 8,
     flexDirection: "row",
+    minHeight: 44,
     paddingHorizontal: 14,
     paddingVertical: 10,
   },

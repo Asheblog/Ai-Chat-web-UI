@@ -18,6 +18,10 @@ describe("Ink & Mist 移动端主题", () => {
     expect(dark.foreground).toBe("#ECEEE7");
     expect(dark.tertiaryForeground).toBe("#9BA095");
     expect(dark.borderStrong).toBe("#434C3B");
+    expect(dark.switchTrackOff).toBe("#3E4638");
+    expect(dark.switchThumb).toBe("#FFFFFF");
+    expect(light.switchTrackOff).toBe("#C9CBC3");
+    expect(light.switchThumb).toBe("#FFFFFF");
   });
 
   it("浅色同步全部品牌色，深色保留墨绿夜底只同步主信号色", () => {

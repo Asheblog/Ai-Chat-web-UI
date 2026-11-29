@@ -10,11 +10,13 @@ export const DEFAULT_MOBILE_PREFERENCES: MobilePreferences = {
   hapticsEnabled: true,
   voiceLocale: "zh-CN",
   defaultReasoningEnabled: true,
-  defaultReasoningEffort: "medium",
+  // "unset" 表示未显式选择强度：请求省略 reasoningEffort，由服务端沿用系统默认（ADR-0045）。
+  defaultReasoningEffort: "unset",
   defaultWebSearchEnabled: false,
   defaultPythonToolEnabled: false,
   defaultDeepResearchEnabled: false,
-  webSearchScope: "webpage",
+  // 空串表示用户尚未显式选择搜索范围，调用方应按 stored || 系统 web_search_scope || "webpage" 解析。
+  webSearchScope: "",
 };
 
 export async function loadMobilePreferences(): Promise<MobilePreferences> {

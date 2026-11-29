@@ -16,7 +16,11 @@ import type { ChatMessage } from "../chat-types";
 import { ChatComposer } from "../components/chat/ChatComposer";
 import { ImagePreviewModal } from "../components/chat/ImagePreviewModal";
 import { SessionExtensionsSheet } from "../components/sheets/SessionExtensionsSheet";
-import { MobileApiError, type MobileApiClient } from "../mobile-api-client";
+import {
+  MobileApiError,
+  type MobileApiClient,
+  type ResearchPlanDecision,
+} from "../mobile-api-client";
 import { lightTap, successTap, warningTap } from "../native/haptics";
 import { pickDocumentFile, pickImagesFromLibrary, takePhotoWithCamera } from "../native/media";
 import { useIncomingSharedText } from "../native/share-intent";
@@ -48,7 +52,11 @@ import {
   isDefaultSessionTitle,
   mergePagedOlderMessages,
   mergeRefreshedMessages,
+  canHydrateMessageDetail,
+  mergeRefreshedWindow,
   normalizeMessage,
+  resolveSessionReasoningEffort,
+  resolveWebSearchScope,
 } from "./chat-message-utils";
 import { ChatStreamCoordinator } from "./chat-stream-coordinator";
 import { resolveSkillBindingVersion } from "./chat-skill-utils";
@@ -140,6 +148,9 @@ export function ChatScreen({
   const prevClearSignalRef = useRef(clearSignal);
   const sessionTitleRef = useRef(session.title);
   sessionTitleRef.current = session.title;
+  const messagesRef = useRef<ChatMessage[]>([]);
+  const oldestLoadedPageRef = useRef<number | null>(null);
+  const hydratedDetailIdsRef = useRef(new Set<number>());
 
   const [containerTopOffset, setContainerTopOffset] = useState(insets.top);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -159,8 +170,8 @@ export function ChatScreen({
   const [reasoningEnabled, setReasoningEnabled] = useState(
     session.reasoningEnabled ?? systemSettings?.reasoningEnabled ?? preferences.defaultReasoningEnabled,
   );
-  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(
-    session.reasoningEffort ?? preferences.defaultReasoningEffort ?? systemSettings?.openaiReasoningEffort ?? "unset",
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() =>
+    resolveSessionReasoningEffort(session.reasoningEffort, systemSettings?.openaiReasoningEffort),
   );
   const [webSearchEnabled, setWebSearchEnabled] = useState(
     preferences.defaultWebSearchEnabled,
@@ -174,6 +185,8 @@ export function ChatScreen({
   const [webSearchScope, setWebSearchScope] = useState(
     preferences.webSearchScope || systemSettings?.webSearchScope || "webpage",
   );
+  messagesRef.current = messages;
+  oldestLoadedPageRef.current = oldestLoadedPage;
   const [traceEnabled, setTraceEnabled] = useState(
     Boolean(isAdmin && systemSettings?.taskTraceEnabled && systemSettings?.taskTraceDefaultOn),
   );
@@ -220,15 +233,19 @@ export function ChatScreen({
     systemSettings?.webSearchAgentEnable && systemSettings?.webSearchHasApiKey,
   );
   const webSearchDisabledNote = useMemo(() => {
-    if (!systemSettings?.webSearchAgentEnable) return "管理员未启用联网搜索";
-    if (!systemSettings?.webSearchHasApiKey) return "尚未配置搜索 API Key";
+    // 读不到系统设置（无权限 / 请求失败）不等于管理员关闭，必须区分这两种状态。
+    if (!systemSettings) return "无法读取服务器工具设置";
+    if (!systemSettings.webSearchAgentEnable) return "管理员未启用联网搜索";
+    if (!systemSettings.webSearchHasApiKey) return "尚未配置搜索 API Key";
     return undefined;
-  }, [systemSettings?.webSearchAgentEnable, systemSettings?.webSearchHasApiKey]);
+  }, [systemSettings]);
 
   const canUsePythonTool = Boolean(systemSettings?.pythonToolEnable);
-  const pythonToolDisabledNote = !systemSettings?.pythonToolEnable
-    ? "管理员未开启 Python 工具"
-    : undefined;
+  const pythonToolDisabledNote = !systemSettings
+    ? "无法读取服务器工具设置"
+    : !systemSettings.pythonToolEnable
+      ? "管理员未开启 Python 工具"
+      : undefined;
 
   const isMetasoEngine = Boolean(
     systemSettings?.webSearchEnabledEngines?.includes("metaso") &&
@@ -248,13 +265,9 @@ export function ChatScreen({
       session.reasoningEnabled ?? systemSettings?.reasoningEnabled ?? preferences.defaultReasoningEnabled,
     );
     setReasoningEffort(
-      session.reasoningEffort ??
-        preferences.defaultReasoningEffort ??
-        systemSettings?.openaiReasoningEffort ??
-        "unset",
+      resolveSessionReasoningEffort(session.reasoningEffort, systemSettings?.openaiReasoningEffort),
     );
   }, [
-    preferences.defaultReasoningEffort,
     preferences.defaultReasoningEnabled,
     session.id,
     session.reasoningEffort,
@@ -286,6 +299,22 @@ export function ChatScreen({
       setPythonToolEnabled(false);
     }
   }, [canUsePythonTool, pythonToolEnabled]);
+
+  // 联网范围：显式保存值优先，其次系统设置；系统值到达后再刷新，避免被非空偏好永久遮住。
+  useEffect(() => {
+    const next = resolveWebSearchScope({
+      storedScope: preferences.webSearchScope,
+      systemScope: systemSettings?.webSearchScope,
+      canUseWebSearch,
+      isMetasoEngine,
+    });
+    setWebSearchScope((prev) => (prev === next ? prev : next));
+  }, [
+    canUseWebSearch,
+    isMetasoEngine,
+    preferences.webSearchScope,
+    systemSettings?.webSearchScope,
+  ]);
 
   useEffect(() => {
     onStreamingChange?.(session.id, isStreaming);
@@ -353,21 +382,25 @@ export function ChatScreen({
         // 后发的刷新请求优先：丢弃旧请求的迟到响应，避免历史消息倒序覆盖。
         if (messageRequestRef.current !== requestId) return null;
         const normalized = (payload.messages ?? []).map(normalizeMessage).filter(Boolean);
-        let nextList: ChatMessage[] = normalized;
+        // 消息内容可能随刷新更新，允许重新 hydrate 一次；同一次挂载内不会因此循环请求。
+        hydratedDetailIdsRef.current.clear();
         if (mode === "initial") {
           setMessages(normalized);
           setOldestLoadedPage(payload.pagination?.page ?? 1);
-        } else {
-          setMessages((prev) => {
-            nextList = mergeRefreshedMessages(prev, normalized);
-            return nextList;
-          });
-          setOldestLoadedPage((prev) => prev ?? payload.pagination?.page ?? 1);
+          return { total: payload.pagination?.total, messages: normalized };
         }
-        return {
-          total: payload.pagination?.total,
-          messages: nextList,
-        };
+        // 用 ref 读取最新列表（setState updater 不是同步执行，不能依赖它在返回前赋值）；
+        // 同时保留已分页加载、且早于最新窗口的本地历史，窗口内被删除的旧回复不会复活。
+        const merged = mergeRefreshedMessages(messagesRef.current, normalized);
+        const window = mergeRefreshedWindow(
+          messagesRef.current,
+          merged,
+          payload.pagination?.page,
+          oldestLoadedPageRef.current,
+        );
+        setMessages(window.messages);
+        setOldestLoadedPage(window.oldestLoadedPage);
+        return { total: payload.pagination?.total, messages: window.messages };
       } catch (error) {
         if (messageRequestRef.current !== requestId) return null;
         showError(error instanceof Error ? error.message : "加载消息失败，请重试。", "load");
@@ -381,6 +414,21 @@ export function ChatScreen({
     },
     [apiClient, session.id, showError],
   );
+
+  /** 同步抽屉里的消息数与最后预览：成功、停止和服务端已保存片段的场景共用。 */
+  const refreshSessionSummary = useCallback(async () => {
+    const refreshed = await loadMessages("refresh");
+    if (!refreshed) return;
+    const totalCount =
+      typeof refreshed.total === "number" ? refreshed.total : refreshed.messages.length;
+    const lastMsg = refreshed.messages[refreshed.messages.length - 1];
+    onSessionUpdated({
+      id: session.id,
+      _count: { messages: totalCount },
+      lastMessagePreview: lastMsg?.content?.slice(0, 240) ?? null,
+      lastMessageAt: lastMsg?.createdAt ?? new Date().toISOString(),
+    });
+  }, [loadMessages, onSessionUpdated, session.id]);
 
   const hasOlderMessages = typeof oldestLoadedPage === "number" && oldestLoadedPage > 1;
 
@@ -836,20 +884,7 @@ export function ChatScreen({
         }
 
         if (coordinatorRef.current.isCurrent(generation)) {
-          const refreshed = await loadMessages("refresh");
-          if (refreshed) {
-            const totalCount =
-              typeof refreshed.total === "number"
-                ? refreshed.total
-                : refreshed.messages.length;
-            const lastMsg = refreshed.messages[refreshed.messages.length - 1];
-            onSessionUpdated({
-              id: session.id,
-              _count: { messages: totalCount },
-              lastMessagePreview: lastMsg?.content?.slice(0, 240) ?? null,
-              lastMessageAt: lastMsg?.createdAt ?? new Date().toISOString(),
-            });
-          }
+          await refreshSessionSummary();
         }
         return "completed";
       } catch (error) {
@@ -911,10 +946,9 @@ export function ChatScreen({
       dismissError,
       enabledSkillIds,
       isMetasoEngine,
-      loadMessages,
       markActiveAssistant,
       messages,
-      onSessionUpdated,
+      refreshSessionSummary,
       pythonToolEnabled,
       reasoningEffort,
       reasoningEnabled,
@@ -933,11 +967,17 @@ export function ChatScreen({
 
   const handleSend = useCallback(async () => {
     const rawContent = input.trim();
+    // 首屏历史尚未加载完成时发送，会在 setMessages 合并时丢失本地气泡。
+    if (isLoading) {
+      setNoticeMessage("正在加载历史消息，请稍候再发送。");
+      return;
+    }
     const workspaceFiles = sessionDocuments.filter(
       (doc): doc is SessionDocumentItem & { workspacePath: string } =>
         doc.source === "workspace" && Boolean(doc.workspacePath),
     );
-    const hasDocs = sessionDocuments.length > 0;
+    // 只有已就绪的工作区文件才能替代文字；RAG 会话文档不算可发送内容（ADR-0045）。
+    const hasDocs = workspaceFiles.length > 0;
     const effectiveImages = isVisionEnabled ? pendingImages : [];
 
     if (isUploadingDoc) {
@@ -998,6 +1038,7 @@ export function ChatScreen({
     isStreaming,
     isUploadingDoc,
     isVisionEnabled,
+    isLoading,
     pendingImages,
     replyToMessage,
     sessionDocuments,
@@ -1028,8 +1069,14 @@ export function ChatScreen({
       await apiClient.cancelStream(active.sessionId, stream.clientMessageId, stream.messageId);
     } catch {
       setNoticeMessage("已停止本地接收，但服务端取消未确认，请下拉刷新查看最终状态。");
+    } finally {
+      // 服务端仍会保存已生成的片段；刷新摘要，避免抽屉计数与预览停留在发送前。
+      // 用户若在取消请求返回前已开始新流，则跳过，防止覆盖新消息。
+      if (coordinatorRef.current.activeSessionId == null && streamRef.current == null) {
+        void refreshSessionSummary();
+      }
     }
-  }, [apiClient, markAssistantById]);
+  }, [apiClient, markAssistantById, refreshSessionSummary]);
 
   const handleStopTools = useCallback(async () => {
     const stream = streamRef.current;
@@ -1054,18 +1101,52 @@ export function ChatScreen({
     }
   }, [apiClient, session.id, showError]);
 
+  const handleResearchPlanDecision = useCallback(
+    async (toolCallId: string, decision: ResearchPlanDecision, feedback?: string) => {
+      void lightTap();
+      // 失败由审批卡片原位呈现（与提交动作同一处），不再叠加全页面错误横幅。
+      const result = await apiClient.respondToResearchPlan(
+        session.id,
+        toolCallId,
+        decision,
+        feedback,
+      );
+      const noticeByDecision: Record<ResearchPlanDecision, string> = {
+        approve: "已确认深度研究计划，研究继续。",
+        adjust: "已提交调整意见，等待新的研究计划。",
+        cancel: "已取消本轮深度研究。",
+        continue: "已选择基于已有知识继续，本轮不会联网。",
+      };
+      setNoticeMessage(noticeByDecision[decision]);
+      return result;
+    },
+    [apiClient, session.id],
+  );
+
   const handleRequestDetail = useCallback(
     async (message: ChatMessage) => {
-      if (typeof message.id !== "number" || message.id <= 0) return;
-      const key = String(message.id);
-      if (loadingDetailIds[key]) return;
+      const messageId = message.id;
+      const key = String(messageId);
+      // CotTimeline 展开时每次渲染都会重新触发 onRequestDetail；同一消息只 hydrate 一次，
+      // 避免“请求→loading 状态变化→重渲染→再请求”的循环。失败后保持已尝试状态，
+      // 由下拉刷新重置，防止错误分支形成重试风暴。
+      if (
+        !canHydrateMessageDetail(
+          hydratedDetailIdsRef.current,
+          messageId,
+          Boolean(loadingDetailIds[key]),
+        )
+      ) {
+        return;
+      }
+      hydratedDetailIdsRef.current.add(messageId);
 
       setLoadingDetailIds((prev) => ({ ...prev, [key]: true }));
       try {
-        const detailed = await apiClient.getMessageProgress(session.id, message.id);
+        const detailed = await apiClient.getMessageProgress(session.id, messageId);
         setMessages((current) =>
           current.map((item) =>
-            item.id === message.id
+            item.id === messageId
               ? mergeRefreshedMessages([item], [detailed])[0] ?? item
               : item,
           ),
@@ -1262,7 +1343,10 @@ export function ChatScreen({
   const canSend =
     (input.trim().length > 0 ||
       (isVisionEnabled && pendingImages.length > 0) ||
-      sessionDocuments.length > 0) &&
+      sessionDocuments.some(
+        (doc) => doc.source === "workspace" && Boolean(doc.workspacePath),
+      )) &&
+    !isLoading &&
     !isStreaming &&
     !isUploadingDoc;
 
@@ -1291,7 +1375,11 @@ export function ChatScreen({
         .updateSession(session.id, {
           reasoningEffort: effort === "unset" ? null : effort,
         })
-        .then(onSessionUpdated)
+        .then((updated) => {
+          onSessionUpdated(updated);
+          // 最近一次显式选择供新会话继承；选 unset 也记住，表示新会话继续跟随服务端默认。
+          onUpdatePreferences?.({ defaultReasoningEffort: effort });
+        })
         .catch((error) => {
           setReasoningEffort(previous);
           showError(
@@ -1299,7 +1387,7 @@ export function ChatScreen({
           );
         });
     },
-    [apiClient, onSessionUpdated, reasoningEffort, session.id, showError],
+    [apiClient, onSessionUpdated, onUpdatePreferences, reasoningEffort, session.id, showError],
   );
 
   const handleToggleWebSearch = useCallback(
@@ -1723,6 +1811,13 @@ export function ChatScreen({
                   }}
                   onRequestDetail={
                     typeof item.id === "number" ? handleRequestDetail : undefined
+                  }
+                  onResearchPlanDecision={
+                    isStreaming &&
+                    streamingAssistantId === item.id &&
+                    coordinatorRef.current.activeSessionId === session.id
+                      ? handleResearchPlanDecision
+                      : undefined
                   }
                   onRetry={handleRetryAssistantMessage}
                   onStopTools={handleStopTools}

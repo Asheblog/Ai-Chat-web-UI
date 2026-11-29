@@ -2,9 +2,9 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import type { ReactNode } from "react";
 import {
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -141,7 +141,8 @@ export function IconButton({
         {
           backgroundColor:
             backgroundColor ?? (pressed ? theme.surfaceHover : theme.surfaceSubtle),
-          opacity: disabled ? 0.45 : 1,
+          // 显式传入透明或品牌色背景时，靠透明度给出按压反馈，避免看起来点不动。
+          opacity: disabled ? 0.45 : pressed && backgroundColor ? 0.72 : 1,
         },
         style,
       ]}
@@ -306,9 +307,7 @@ export function CapsuleSwitch({
   importantForAccessibility?: "auto" | "yes" | "no" | "no-hide-descendants";
   pointerEvents?: "box-none" | "none" | "box-only" | "auto";
 }) {
-  const inactiveTrack = theme.scheme === "dark" ? "#3E4638" : "#C9CBC3";
-  const trackColor = value ? theme.primary : inactiveTrack;
-  const trackBorder = value ? theme.primary : theme.borderStrong;
+  const trackColor = value ? theme.primary : theme.switchTrackOff;
 
   return (
     <View
@@ -321,11 +320,10 @@ export function CapsuleSwitch({
         {
           alignItems: value ? "flex-end" : "flex-start",
           backgroundColor: trackColor,
-          borderColor: trackBorder,
         },
       ]}
     >
-      <View style={styles.capsuleThumb} />
+      <View style={[styles.capsuleThumb, { backgroundColor: theme.switchThumb }]} />
     </View>
   );
 }
@@ -350,10 +348,10 @@ export function SwitchRow({
       {...buildSwitchRowAccessibility({ title, subtitle, value, disabled })}
       disabled={disabled}
       onPress={() => onValueChange(!value)}
-      style={[
+      style={({ pressed }) => [
         styles.switchRow,
         {
-          backgroundColor: theme.surface,
+          backgroundColor: pressed && !disabled ? theme.surfaceHover : theme.surface,
           borderColor: theme.border,
           opacity: disabled ? 0.55 : 1,
         },
@@ -401,16 +399,24 @@ export function BottomSheetModal({
   return (
     <Modal
       animationType="slide"
+      navigationBarTranslucent
       onRequestClose={onClose}
       presentationStyle="overFullScreen"
+      statusBarTranslucent
       transparent
       visible={visible}
     >
+      {/* 弹层显式铺满系统栏；KAV 在 adjustResize 缩高后会重算为 0，不会叠加键盘高度。 */}
       <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : "padding"}
+        behavior="padding"
         style={[styles.sheetOverlay, { backgroundColor: theme.scrim }]}
       >
-        <Pressable onPress={onClose} style={styles.sheetBackdrop} />
+        <Pressable
+          accessible={false}
+          importantForAccessibility="no"
+          onPress={onClose}
+          style={styles.sheetBackdrop}
+        />
         <View
           style={[
             styles.sheetContainer,
@@ -472,15 +478,24 @@ export function ActionMenuModal({
 }) {
   const insets = useSafeAreaInsets();
 
+  // 会话/工具操作弹出前收起输入法，避免底部菜单被键盘挡住。
   return (
     <Modal
       animationType="fade"
+      navigationBarTranslucent
       onRequestClose={onClose}
+      onShow={() => Keyboard.dismiss()}
+      statusBarTranslucent
       transparent
       visible={visible}
     >
       <View style={[styles.menuOverlay, { backgroundColor: theme.scrim }]}>
-        <Pressable onPress={onClose} style={StyleSheet.absoluteFill} />
+        <Pressable
+          accessible={false}
+          importantForAccessibility="no"
+          onPress={onClose}
+          style={StyleSheet.absoluteFill}
+        />
         <View
           style={[
             styles.menuSheet,
@@ -535,7 +550,7 @@ export function ActionMenuModal({
               </Pressable>
             ))}
           </View>
-          <View style={[styles.menuCancelDivider, { backgroundColor: theme.backgroundAlt }]} />
+          <View style={[styles.menuCancelDivider, { backgroundColor: theme.surfaceSubtle }]} />
           <Pressable
             accessibilityLabel="取消"
             accessibilityRole="button"
@@ -611,14 +626,12 @@ const styles = StyleSheet.create({
   },
   capsuleTrack: {
     borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
     height: 24,
     justifyContent: "center",
     padding: 2,
     width: 44,
   },
   capsuleThumb: {
-    backgroundColor: "#FFFFFF",
     borderRadius: 10,
     elevation: 2,
     height: 20,

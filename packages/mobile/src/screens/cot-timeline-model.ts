@@ -40,7 +40,6 @@ export type CotToolStep = {
   record: ToolOperationRecord;
   children: ToolOperationRecord[];
   title: string;
-  toolLabel: string;
   iconKey: ToolDisplayIconKey;
   summaryText: string | null;
 };
@@ -48,7 +47,6 @@ export type CotToolStep = {
 export type CotToolGroupStep = {
   kind: "toolGroup";
   key: string;
-  toolType: string;
   label: string;
   iconKey: ToolDisplayIconKey;
   summaryText: string;
@@ -141,14 +139,6 @@ function asObject(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
-export function resolveToolEventStableKey(event: ToolEvent, fallbackIndex: number): string {
-  const id = readNonEmptyString(event.id);
-  if (id) return `id:${id}`;
-  const callId = readNonEmptyString(event.callId);
-  if (callId) return `call:${callId}`;
-  return `idx:${fallbackIndex}`;
-}
-
 export function isSafeExternalUrl(url: string | null | undefined): boolean {
   if (!url) return false;
   return /^https?:\/\//i.test(url.trim());
@@ -218,24 +208,142 @@ export function formatDurationShort(seconds: number | null | undefined): string 
   return rem > 0 ? `${minutes}m ${rem}s` : `${minutes}m`;
 }
 
-export function summarizeReasoningText(text: string, ordinal: number): string {
-  const cleaned = text
-    .replace(/```[\s\S]*?(?:```|$)/g, " ")
+/**
+ * 推理段标题上限：含省略号不超过 30 个 Unicode 码点（GLOSSARY「Cot Timeline」/ ADR-0044）。
+ * 与 Web 的 reasoning-summary 规则一致：按码点而不是 UTF-16 单元计数，emoji 不翻倍。
+ */
+export const REASONING_SUMMARY_MAX_LENGTH = 30;
+
+/** 短于此码点长度的句子不当作段意，继续找更长的句子。 */
+const MIN_INFORMATIVE_LENGTH = 6;
+
+const FENCED_CODE = /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/g;
+const CODE_BODY = /(?:```|~~~)[^\n]*\n([\s\S]*?)(?:(?:```|~~~)|$)/g;
+const IMAGE_MARKER = /!\[([^\]]*)\]\([^)]*\)/g;
+const LINK_MARKER = /\[([^\]]+)\]\([^)]*\)/g;
+const INLINE_CODE_MARKER = /`([^`\n]*)`/g;
+const HTML_TAG = /<[^>\n]+>/g;
+const HEADING_MARKER = /^#{1,6}\s+/;
+const BLOCKQUOTE_MARKER = /^>\s?/;
+const LIST_MARKER = /^(?:[-*+]|\d+[.)])\s+/;
+const EMPHASIS_PAIR = /(\*\*|__|~~)(.+?)\1/g;
+const ITALIC_MARKER = /\*([^*\n]+)\*/g;
+const SENTENCE_BREAK = /[。！？!?；;]+/;
+const TRAILING_PUNCTUATION = /[。．.！!？?；;，,、：:\s]+$/;
+const SOFT_BREAK = /[，,、；;：:\s]/;
+const LEADING_BOILERPLATE_TOKEN =
+  /^(?:好的|好|嗯+|哦|收到|了解|明白|没问题|当然|行|okay|ok)(?=[，,、。.!！？?？:：;\s]|$)/i;
+const LEADING_SEPARATORS = /^[，,、。.!！？?？:：;\s]+/;
+
+const toCodepoints = (value: string): string[] => Array.from(value);
+
+const collapseWhitespace = (value: string): string => value.replace(/\s+/g, " ").trim();
+
+const stripInlineMarkup = (line: string): string =>
+  line
+    .replace(HEADING_MARKER, "")
+    .replace(BLOCKQUOTE_MARKER, "")
+    .replace(LIST_MARKER, "")
+    .replace(EMPHASIS_PAIR, "$2")
+    .replace(ITALIC_MARKER, "$1")
+    .replace(INLINE_CODE_MARKER, "$1")
+    .replace(IMAGE_MARKER, "$1")
+    .replace(LINK_MARKER, "$1")
+    .replace(HTML_TAG, " ")
+    .replace(/\|/g, " ");
+
+const toCleanLines = (text: string): string[] => {
+  if (!text) return [];
+  return text
+    .replace(FENCED_CODE, "\n")
     .split(/\r?\n/)
-    .map((line) =>
-      line
-        .replace(/^#{1,6}\s+/, "")
-        .replace(/^>\s?/, "")
-        .replace(/^(?:[-*+]|\d+[.)])\s+/, "")
-        .replace(/\*\*|__|~~|`/g, "")
-        .trim(),
-    )
-    .find((line) => line.length > 0);
-  if (!cleaned) return `第 ${ordinal} 段推理`;
-  const firstSentence = cleaned.split(/[。！？!?；;]/)[0]?.trim() || cleaned;
-  const chars = Array.from(firstSentence);
-  if (chars.length <= 32) return firstSentence;
-  return `${chars.slice(0, 31).join("").trimEnd()}…`;
+    .map((line) => collapseWhitespace(stripInlineMarkup(line)))
+    .filter((line) => line.length > 0);
+};
+
+const toSentences = (lines: string[]): string[] => {
+  const sentences: string[] = [];
+  for (const line of lines) {
+    for (const piece of line.split(SENTENCE_BREAK)) {
+      const sentence = piece.trim();
+      if (sentence) sentences.push(sentence);
+    }
+  }
+  return sentences;
+};
+
+const stripLeadingBoilerplate = (sentence: string): string => {
+  let rest = sentence.trim();
+  for (;;) {
+    const next = rest
+      .replace(LEADING_BOILERPLATE_TOKEN, "")
+      .replace(LEADING_SEPARATORS, "")
+      .trim();
+    if (next === rest) return rest;
+    rest = next;
+    if (!rest) return "";
+  }
+};
+
+const pickLeadSentence = (lines: string[]): string | null => {
+  const candidates = toSentences(lines)
+    .map(stripLeadingBoilerplate)
+    .filter((sentence) => sentence.length > 0);
+  if (candidates.length === 0) return null;
+  return (
+    candidates.find((sentence) => toCodepoints(sentence).length >= MIN_INFORMATIVE_LENGTH) ??
+    candidates[0]
+  );
+};
+
+/** 正文里没有可用句子时，才退回首个围栏代码块的首个非空行（保留标识符原文）。 */
+const firstCodeLine = (text: string): string | null => {
+  if (!text) return null;
+  const pattern = new RegExp(CODE_BODY.source, "g");
+  let match: RegExpExecArray | null = pattern.exec(text);
+  while (match !== null) {
+    for (const raw of match[1].split(/\r?\n/)) {
+      const line = collapseWhitespace(raw);
+      if (line) return line;
+    }
+    match = pattern.exec(text);
+  }
+  return null;
+};
+
+const trimTrailingPunctuation = (value: string): string => value.replace(TRAILING_PUNCTUATION, "").trim();
+
+const fitToReasoningTitleBudget = (value: string, maxLength: number): string => {
+  const chars = toCodepoints(collapseWhitespace(trimTrailingPunctuation(value)));
+  if (chars.length === 0) return "";
+  if (chars.length <= maxLength) return chars.join("");
+
+  const budget = maxLength - 1;
+  const head = chars.slice(0, budget);
+  let cut = head;
+  const minBreak = Math.ceil(budget / 2);
+  for (let index = head.length - 1; index >= minBreak; index -= 1) {
+    if (!SOFT_BREAK.test(head[index])) continue;
+    const candidate = toCodepoints(trimTrailingPunctuation(head.slice(0, index).join("")));
+    if (candidate.length >= 4) {
+      cut = candidate;
+      break;
+    }
+  }
+  const sentence = trimTrailingPunctuation(cut.join(""));
+  return `${sentence || cut.join("")}…`;
+};
+
+export function summarizeReasoningText(text: string, ordinal: number): string {
+  const raw = typeof text === "string" ? text : "";
+  const lead = pickLeadSentence(toCleanLines(raw));
+  const code = lead ? null : firstCodeLine(raw);
+  const title = lead
+    ? fitToReasoningTitleBudget(lead, REASONING_SUMMARY_MAX_LENGTH)
+    : code
+      ? fitToReasoningTitleBudget(code, REASONING_SUMMARY_MAX_LENGTH)
+      : "";
+  return title || `第 ${ordinal} 段推理`;
 }
 
 function resolveRecordToolType(record: ToolOperationRecord): string {
@@ -302,7 +410,11 @@ function buildReadGroupSummary(reads: ToolOperationRecord[]): string {
   return `已读取 ${reads.length} 个网页`;
 }
 
-function collectDescendants(rootId: string, index: ToolOperationIndex): ToolOperationRecord[] {
+/** 收集一条记录的全部后代（含多级嵌套），按台账子记录顺序深度优先。 */
+export function collectRecordDescendants(
+  rootId: string,
+  index: ToolOperationIndex,
+): ToolOperationRecord[] {
   const byId = new Map(index.records.map((r) => [r.id, r]));
   const result: ToolOperationRecord[] = [];
   const visited = new Set<string>([rootId]);
@@ -324,7 +436,7 @@ function collectDescendants(rootId: string, index: ToolOperationIndex): ToolOper
 }
 
 function buildToolStep(record: ToolOperationRecord, index: ToolOperationIndex): CotToolStep {
-  const children = collectDescendants(record.id, index);
+  const children = collectRecordDescendants(record.id, index);
   const toolType = resolveRecordToolType(record);
   const display = resolveToolDisplay(toolType);
   const title = buildToolStepTitle(record.event);
@@ -354,7 +466,6 @@ function buildToolStep(record: ToolOperationRecord, index: ToolOperationIndex): 
     record,
     children,
     title,
-    toolLabel: describeToolEvent(record.event),
     iconKey: display.iconKey,
     summaryText: summaryParts.length > 0 ? summaryParts.join(" · ") : null,
   };
@@ -376,8 +487,7 @@ function pushToolsAtOffset(
     const display = resolveToolDisplay("web_search");
     steps.push({
       kind: "toolGroup",
-      key: `grp:web_search:${offsetKey}:${items[0].record.id}`,
-      toolType: "web_search",
+      key: `grp:web_search:${offsetKey}`,
       label: display.label,
       iconKey: display.iconKey,
       summaryText: buildSearchGroupSummary(searchRecords, readRecords),
@@ -389,8 +499,7 @@ function pushToolsAtOffset(
     const display = resolveToolDisplay("web_search");
     steps.push({
       kind: "toolGroup",
-      key: `grp:web_search:${offsetKey}:${items[0].record.id}`,
-      toolType: "web_search",
+      key: `grp:web_search:${offsetKey}`,
       label: display.label,
       iconKey: display.iconKey,
       summaryText: buildSearchGroupSummary(searchRecords, []),
@@ -406,8 +515,7 @@ function pushToolsAtOffset(
       const display = resolveToolDisplay("read_url");
       steps.push({
         kind: "toolGroup",
-        key: `grp:read_url:${offsetKey}:${items[0].record.id}`,
-        toolType: "read_url",
+        key: `grp:read_url:${offsetKey}`,
         label: display.label,
         iconKey: display.iconKey,
         summaryText: buildReadGroupSummary(readRecords),
@@ -495,10 +603,6 @@ export function buildCotTimelineViewModel({
     }
   }
 
-  if (steps.length === 0 && raw.trim()) {
-    pushReasoning(0, raw.length);
-  }
-
   const expandableKeys: string[] = [];
   const autoExpandKeys = new Set<string>();
   let lastReasoningKey: string | null = null;
@@ -535,7 +639,8 @@ export function buildCotTimelineViewModel({
   });
 
   return {
-    hasContent: steps.length > 0,
+    // 推理被折叠/未保存时后端仍会给出耗时：过程入口按 Web 的做法保留一行「思考 4s」。
+    hasContent: steps.length > 0 || formatDurationShort(reasoningDurationSeconds) !== null,
     summaryView,
     steps,
     expandableKeys,
@@ -609,20 +714,28 @@ function buildSummaryView({
   }
 
   const sublineParts: string[] = [];
-  if (isActive && activeRecord && summary.detailChips.length > 0) {
-    sublineParts.push(...summary.detailChips);
-  } else if (!isActive) {
-    for (const chip of summary.detailChips) {
-      if (chip.startsWith("搜索 ") && toolCounts.get("联网搜索") && summary.engineCount === toolCounts.get("联网搜索")) {
-        continue;
-      }
-      if (chip.startsWith("读取 ") && toolCounts.get("网页读取") && summary.readCount === toolCounts.get("网页读取")) {
-        continue;
-      }
+  // 「搜索 N 次 / 读取 N 篇」是事件口径，顶栏的「联网搜索 N 次」是父调用口径；
+  // 两者并排会出现「1 次」与「14 次」自相矛盾，这里只补命中、失败这类增量事实，
+  // 嵌套深度单独用「子任务」表达（ADR-0044：父调用与子任务分开计数）。
+  const pushIncrementalChips = (chips: readonly string[]) => {
+    for (const chip of chips) {
+      if (chip.startsWith("搜索 ") || chip.startsWith("读取 ")) continue;
       sublineParts.push(chip);
     }
+  };
+
+  if (isActive) {
+    if (activeRecord) pushIncrementalChips(summary.detailChips);
+  } else {
+    pushIncrementalChips(summary.detailChips);
+  }
+  if (operationSummary.subtasks > 0) sublineParts.push(`子任务 ${operationSummary.subtasks} 次`);
+  if (!isActive) {
     if (operationSummary.degraded > 0) sublineParts.push(`降级 ${operationSummary.degraded} 项`);
     if (operationSummary.orphans > 0) sublineParts.push(`归属未知 ${operationSummary.orphans} 项`);
+    if (operationSummary.ambiguous > 0) {
+      sublineParts.push(`父调用歧义 ${operationSummary.ambiguous} 项`);
+    }
   }
 
   let tone: CotSummaryTone = "neutral";
@@ -648,7 +761,21 @@ function buildSummaryView({
     totalToolCount: operationSummary.totalOperations,
     activeCount: summary.activeCount,
     failedCount: operationSummary.failedOperations,
-    ariaLabel: summary.ariaLabel,
+    // 无障碍名称要覆盖按钮上真正的可见文字（headline/subline），
+    // 并且只数渲染出来的步骤，不用含嵌套事件的节点总数。
+    ariaLabel: [
+      headlineParts.join(" · "),
+      steps.length > 0 ? `过程 ${steps.length} 步` : null,
+      operationSummary.subtasks > 0 ? `子任务 ${operationSummary.subtasks} 次` : null,
+      operationSummary.failedOperations > 0
+        ? `失败 ${operationSummary.failedOperations} 次`
+        : null,
+      operationSummary.orphans + operationSummary.ambiguous > 0
+        ? `归属未知 ${operationSummary.orphans + operationSummary.ambiguous} 项`
+        : null,
+    ]
+      .filter((part): part is string => Boolean(part))
+      .join("，"),
     summary,
     operationSummary,
   };
@@ -929,4 +1056,94 @@ export function extractToolDetailView(record: ToolOperationRecord): ToolDetailVi
     truncated: record.truncated,
     relation: record.relation,
   };
+}
+
+/* ---------------------------------------------------------------------------
+ * 消息级展示辅助（MessageBubble 复用；纯函数，便于按公开 seam 做定向回归）
+ * ------------------------------------------------------------------------- */
+
+export type CompressedGroupItemView = {
+  key: string;
+  roleLabel: string;
+  timeLabel: string;
+  content: string;
+};
+
+export type CompressedGroupView = {
+  /** 压缩进摘要的历史消息条数：优先真实条目数，其次后端 metadata.compressedCount。 */
+  count: number;
+  /** 后端持久化的展开状态；Web 用 body.expanded ?? meta.expanded 同源。 */
+  initialExpanded: boolean;
+  items: CompressedGroupItemView[];
+};
+
+const COMPRESSED_ROLE_LABELS: Record<string, string> = {
+  user: "用户",
+  assistant: "助手",
+  system: "系统",
+};
+
+/** 压缩组条目的角色标签：与 Web 的 roleLabel 一致，未知角色回落为原文或「消息」。 */
+export function resolveCompressedRoleLabel(role: string): string {
+  const trimmed = typeof role === "string" ? role.trim() : "";
+  if (!trimmed) return "消息";
+  return COMPRESSED_ROLE_LABELS[trimmed] ?? trimmed;
+}
+
+/** 上下文压缩摘要消息的展示模型：条数、初始展开态与历史条目。 */
+export function buildCompressedGroupView({
+  compressedMessages,
+  metadata,
+  expanded,
+}: {
+  compressedMessages?: ReadonlyArray<unknown> | null;
+  metadata?: Record<string, unknown> | null;
+  expanded?: boolean | null;
+} = {}): CompressedGroupView {
+  const items: CompressedGroupItemView[] = [];
+  if (Array.isArray(compressedMessages)) {
+    for (const raw of compressedMessages) {
+      const record = asObject(raw);
+      if (!record) continue;
+      const id =
+        typeof record.id === "number" || typeof record.id === "string" ? String(record.id) : "";
+      const role = typeof record.role === "string" ? record.role : "";
+      const content = typeof record.content === "string" ? record.content : "";
+      const createdAt = typeof record.createdAt === "string" ? record.createdAt : "";
+      if (!id && !content) continue;
+      items.push({
+        // 身份来自消息 id + 创建时间；不掺入下标，重新渲染或补充历史都不会换 key。
+        key: `${id || "item"}:${createdAt || "unknown"}`,
+        roleLabel: resolveCompressedRoleLabel(role),
+        timeLabel: createdAt ? formatMessageTime(createdAt) : "",
+        content,
+      });
+    }
+  }
+
+  const metaCount = Number(metadata?.compressedCount);
+  const count =
+    items.length > 0
+      ? items.length
+      : Number.isFinite(metaCount) && metaCount > 0
+        ? Math.floor(metaCount)
+        : 0;
+
+  return { count, initialExpanded: expanded === true, items };
+}
+
+/** 消息时间标签：当天只给 HH:MM，跨天补 MM-DD。无效时间返回空串。 */
+export function formatMessageTime(raw?: string | null): string {
+  if (!raw) return "";
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const hm = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  if (sameDay) return hm;
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${hm}`;
 }

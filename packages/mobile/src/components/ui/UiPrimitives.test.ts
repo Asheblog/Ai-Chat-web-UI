@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
+  Keyboard: { dismiss: vi.fn() },
   KeyboardAvoidingView: () => null,
   Modal: () => null,
   Platform: { OS: "android" },
@@ -17,7 +18,7 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 24, left: 0, right: 0 }),
 }));
 
-import { KeyboardAvoidingView, Pressable, Text, View } from "react-native";
+import { KeyboardAvoidingView, Modal, Pressable, Text, View } from "react-native";
 
 import { createTheme } from "../../theme/tokens";
 import {
@@ -98,6 +99,17 @@ describe("SwitchRow 可访问语义", () => {
     expect(innerSwitch?.props.importantForAccessibility).toBe("no-hide-descendants");
   });
 
+  it("按下整行时给出背景反馈，禁用后不再变化", () => {
+    const row = renderSwitchRow();
+    const style = row.props.style as (state: { pressed: boolean }) => unknown;
+    expect(flattenStyle(style({ pressed: true })).backgroundColor).toBe(lightTheme.surfaceHover);
+    expect(flattenStyle(style({ pressed: false })).backgroundColor).toBe(lightTheme.surface);
+
+    const disabledRow = renderSwitchRow({ disabled: true });
+    const disabledStyle = disabledRow.props.style as (state: { pressed: boolean }) => unknown;
+    expect(flattenStyle(disabledStyle({ pressed: true })).backgroundColor).toBe(lightTheme.surface);
+  });
+
   it("没有说明文字时不留下空提示", () => {
     const row = SwitchRow({
       title: "深度思考",
@@ -110,7 +122,7 @@ describe("SwitchRow 可访问语义", () => {
 });
 
 describe("CapsuleSwitch 胶囊开关渲染", () => {
-  it("浅色与深色模式下均使用 #FFFFFF 滑块并保持清晰轨道对比度", () => {
+  it("浅色与深色模式下均使用 token 化滑块并保持清晰轨道对比度", () => {
     const lightOn = CapsuleSwitch({ value: true, theme: lightTheme });
     const lightOff = CapsuleSwitch({ value: false, theme: lightTheme });
     const darkOn = CapsuleSwitch({ value: true, theme: darkTheme });
@@ -125,14 +137,14 @@ describe("CapsuleSwitch 胶囊开关渲染", () => {
     });
     expect(flattenStyle(lightOff.props.style)).toMatchObject({
       alignItems: "flex-start",
-      backgroundColor: "#C9CBC3",
+      backgroundColor: lightTheme.switchTrackOff,
     });
     expect(flattenStyle(darkOn.props.style)).toMatchObject({
       backgroundColor: darkTheme.primary,
       alignItems: "flex-end",
     });
     expect(flattenStyle(darkOff.props.style)).toMatchObject({
-      backgroundColor: "#3E4638",
+      backgroundColor: darkTheme.switchTrackOff,
       alignItems: "flex-start",
     });
 
@@ -141,7 +153,7 @@ describe("CapsuleSwitch 胶囊开关渲染", () => {
       width: 20,
       height: 20,
       borderRadius: 10,
-      backgroundColor: "#FFFFFF",
+      backgroundColor: darkTheme.switchThumb,
     });
   });
 });
@@ -183,6 +195,12 @@ describe("BottomSheetModal 与 ActionMenuModal 底部安全区与键盘", () => 
     expect(kavNodes).toHaveLength(1);
     expect(kavNodes[0]?.props.behavior).toBe("padding");
 
+    // 弹层显式铺满系统栏，避免 dialog 的 fitsSystemWindows 与 insets 叠加。
+    const modalNodes = findNodes(tree, (el) => el.type === Modal);
+    expect(modalNodes).toHaveLength(1);
+    expect(modalNodes[0]?.props.statusBarTranslucent).toBe(true);
+    expect(modalNodes[0]?.props.navigationBarTranslucent).toBe(true);
+
     const sheetContainers = findNodes(
       tree,
       (el) => el.type === View && flattenStyle(el.props.style).borderTopLeftRadius === 22,
@@ -215,5 +233,10 @@ describe("BottomSheetModal 与 ActionMenuModal 底部安全区与键盘", () => 
       (el) => el.type === Pressable && el.props.accessibilityLabel === "取消",
     );
     expect(cancelBtns).toHaveLength(1);
+
+    const modalNodes = findNodes(tree, (el) => el.type === Modal);
+    expect(modalNodes).toHaveLength(1);
+    expect(modalNodes[0]?.props.statusBarTranslucent).toBe(true);
+    expect(modalNodes[0]?.props.navigationBarTranslucent).toBe(true);
   });
 });

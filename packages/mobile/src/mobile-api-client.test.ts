@@ -88,7 +88,7 @@ describe("MobileApiClient", () => {
     expect(onUnauthorized).not.toHaveBeenCalled();
   });
 
-  it("归一化 /api/settings/system 的 snake_case 与 camelCase 字段，并在 404/403 时安全回退", async () => {
+  it("复用 shared 设置编解码归一化 /api/settings/system，并保留移动端强度 fallback", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValueOnce(
@@ -104,7 +104,10 @@ describe("MobileApiClient", () => {
               web_search_scope: "scholar",
               web_search_include_summary: true,
               title_summary_enabled: true,
+              title_summary_max_length: 99,
               task_trace_enabled: true,
+              // 非管理员响应只带 fallback，不带 openai_reasoning_effort。
+              reasoning_effort_fallback: "max",
             },
           }),
           { status: 200 },
@@ -116,7 +119,7 @@ describe("MobileApiClient", () => {
       getToken: () => "token",
     });
 
-    const settings = await client.getSystemSettings();
+    const settings = (await client.getSystemSettings())!;
     expect(settings).toMatchObject({
       pythonToolEnable: true,
       webSearchAgentEnable: true,
@@ -126,18 +129,145 @@ describe("MobileApiClient", () => {
       webSearchScope: "scholar",
       webSearchIncludeSummary: true,
       titleSummaryEnabled: true,
+      // shared 契约把上限收敛到 5–50。
+      titleSummaryMaxLength: 50,
       taskTraceEnabled: true,
+      openaiReasoningEffort: "max",
+      reasoningEnabled: true,
+      chatMaxConcurrentStreams: 1,
     });
+    // 服务端未返回的权限字段必须保持未知，不能当作“已关闭”。
+    expect(settings.ragEnabled).toBeUndefined();
+    expect(settings.knowledgeBaseEnabled).toBeUndefined();
 
+    // 权限不可用是“读不到”，必须与“管理员关闭全部能力”区分。
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValueOnce(
         new Response(JSON.stringify({ success: false, error: "Forbidden" }), { status: 403 }),
       ),
     );
-    const fallback = await client.getSystemSettings();
-    expect(fallback.pythonToolEnable).toBe(false);
-    expect(fallback.webSearchAgentEnable).toBe(false);
+    await expect(client.getSystemSettings()).resolves.toBeNull();
+
+    // 200 但没有 data 同样无法判断能力状态。
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: true, data: null }), { status: 200 }),
+      ),
+    );
+    await expect(client.getSystemSettings()).resolves.toBeNull();
+
+    // 网络/服务端错误仍要抛出，不能静默降级成“全部关闭”。
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: false, error: "Internal error" }), { status: 500 }),
+      ),
+    );
+    await expect(client.getSystemSettings()).rejects.toThrow("Internal error");
+  });
+
+  it("区分显式关闭的 rag/知识库开关，并丢弃非法搜索范围", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              rag_enabled: false,
+              knowledge_base_enabled: true,
+              web_search_scope: "not-a-scope",
+              openai_reasoning_effort: "high",
+              reasoning_effort_fallback: "low",
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+    const client = new MobileApiClient({
+      endpoint: "https://chat.example.com",
+      getToken: () => "token",
+    });
+
+    const settings = (await client.getSystemSettings())!;
+    expect(settings.ragEnabled).toBe(false);
+    expect(settings.knowledgeBaseEnabled).toBe(true);
+    expect(settings.webSearchScope).toBe("webpage");
+    // 管理员可见的显式值优先于 fallback。
+    expect(settings.openaiReasoningEffort).toBe("high");
+  });
+
+  it("过程详情缺少 message 时抛出可读错误而不是 TypeError", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: true, data: null }), { status: 200 }),
+      ),
+    );
+    const client = new MobileApiClient({
+      endpoint: "https://chat.example.com",
+      getToken: () => "token",
+    });
+
+    await expect(client.getMessageProgress(5, 88)).rejects.toThrow(
+      "未能读取该消息的过程详情，请刷新后重试。",
+    );
+  });
+
+  it("按 Web 契约提交深度研究计划确认，且空 feedback 不进入请求体", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { sessionId: 5, toolCallId: "call-plan-1", revision: 1 },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { sessionId: 5, toolCallId: "call-plan-1", revision: 2 },
+          }),
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new MobileApiClient({
+      endpoint: "https://chat.example.com",
+      getToken: () => "token",
+    });
+
+    await expect(
+      client.respondToResearchPlan(5, "call-plan-1", "approve"),
+    ).resolves.toEqual({ sessionId: 5, toolCallId: "call-plan-1", revision: 1 });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "https://chat.example.com/api/chat/stream/research-plan/respond",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ sessionId: 5, toolCallId: "call-plan-1", decision: "approve" }),
+      }),
+    );
+
+    await client.respondToResearchPlan(5, "call-plan-1", "adjust", "多补充来源对比");
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "https://chat.example.com/api/chat/stream/research-plan/respond",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          sessionId: 5,
+          toolCallId: "call-plan-1",
+          decision: "adjust",
+          feedback: "多补充来源对比",
+        }),
+      }),
+    );
   });
 
   it("支持标题总结、消息详情拉取、分页参数、stopTools 返回值与工作区文件上传/删除", async () => {

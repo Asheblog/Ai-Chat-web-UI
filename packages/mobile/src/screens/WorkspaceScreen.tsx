@@ -156,6 +156,10 @@ export function WorkspaceScreen({
 
     if (settingsRes.status === "fulfilled") {
       setSystemSettings(settingsRes.value);
+    } else {
+      // 读取失败时旧设置可能已过时：清空，避免继续用上一轮的联网/Python 权限。
+      setSystemSettings(null);
+      problems.push("无法读取服务器工具设置，联网与 Python 开关状态未知。");
     }
 
     if (problems.length > 0) {

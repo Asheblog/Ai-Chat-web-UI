@@ -1,6 +1,6 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useEffect, useMemo, useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { selectionTap } from "../../native/haptics";
 import type { ModelItem } from "../../session-types";
@@ -30,7 +30,10 @@ export function ModelPickerSheet({
   const [query, setQuery] = useState("");
 
   useEffect(() => {
-    if (!visible) {
+    if (visible) {
+      // 打开面板时收起输入法，让搜索框与模型列表完整可见。
+      Keyboard.dismiss();
+    } else {
       setQuery("");
     }
   }, [visible]);
@@ -66,7 +69,11 @@ export function ModelPickerSheet({
   return (
     <BottomSheetModal
       onClose={onClose}
-      subtitle={`共 ${usableCount} 个可用模型`}
+      subtitle={
+        disabled
+          ? `回复生成中，暂不可切换模型 · 共 ${usableCount} 个可用模型`
+          : `共 ${usableCount} 个可用模型`
+      }
       theme={theme}
       title="选择对话模型"
       visible={visible}
@@ -125,8 +132,11 @@ export function ModelPickerSheet({
 
               return (
                 <Pressable
-                  key={`${model.connectionId ?? "x"}-${model.id}`}
+                  accessibilityHint={`来自 ${groupName}`}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled, selected: active }}
                   disabled={disabled}
+                  key={`${model.connectionId ?? "x"}-${model.id}`}
                   onPress={() => {
                     if (disabled) return;
                     void selectionTap();
