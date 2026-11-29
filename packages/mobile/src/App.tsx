@@ -1,6 +1,13 @@
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import {
+  ActivityIndicator,
+  AppState,
+  StyleSheet,
+  Text,
+  View,
+  type AppStateStatus,
+} from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
 import type { AuthSession } from "./auth-types";
@@ -33,6 +40,7 @@ import {
   saveMobilePreferences,
 } from "./storage/preferences-storage";
 import {
+  hasServerProfileBrandingChanged,
   loadServerProfilesState,
   removeServerProfile,
   saveServerProfilesState,
@@ -43,6 +51,12 @@ import { spacing } from "./theme/tokens";
 import type { BrandingInfo, MobilePreferences, ServerProfile } from "./types/mobile";
 
 type SaveState = "idle" | "checking" | "saved";
+
+function profileToBranding(profile: ServerProfile | null | undefined): BrandingInfo | null {
+  return profile && (profile.brandTheme || profile.brandText)
+    ? { ...(profile.brandTheme ?? {}), brand_text: profile.brandText ?? null }
+    : null;
+}
 
 export default function App() {
   return (
@@ -178,7 +192,7 @@ function MobileRoot() {
         if (active) {
           setEndpointInput(active.endpoint);
           setIsEditingEndpoint(false);
-          applyBranding(active.brandTheme ?? null);
+          applyBranding(profileToBranding(active));
         }
       } catch {
         if (mounted) {
@@ -270,6 +284,47 @@ function MobileRoot() {
     restoreNonce,
   ]);
 
+  useEffect(() => {
+    if (isEditingEndpoint || !apiClient || !activeEndpoint || !activeProfileId) {
+      return;
+    }
+
+    let cancelled = false;
+    let prevState: AppStateStatus = AppState.currentState;
+    const profileId = activeProfileId;
+    const endpoint = activeEndpoint;
+    const client = apiClient;
+
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      const wasBackground = prevState === "background" || prevState === "inactive";
+      prevState = nextState;
+      if (!wasBackground || nextState !== "active") {
+        return;
+      }
+
+      void (async () => {
+        try {
+          const branding = await client.getBranding();
+          if (cancelled || activeProfileIdRef.current !== profileId) {
+            return;
+          }
+          applyBranding(branding);
+          const currentProfile = profilesRef.current.find((p) => p.id === profileId) ?? null;
+          if (hasServerProfileBrandingChanged(currentProfile, branding)) {
+            await refreshProfileBranding(endpoint, branding);
+          }
+        } catch {
+          // 前台静默刷新失败时不打断当前会话，保留已缓存的品牌配置。
+        }
+      })();
+    });
+
+    return () => {
+      cancelled = true;
+      subscription.remove();
+    };
+  }, [activeEndpoint, activeProfileId, apiClient, applyBranding, isEditingEndpoint, refreshProfileBranding]);
+
   const handleUpdatePreferences = useCallback(
     (patch: Partial<MobilePreferences>) => {
       const next = { ...preferencesRef.current, ...patch };
@@ -327,7 +382,7 @@ function MobileRoot() {
         applySession(null);
         setRestoreError(null);
       }
-      applyBranding(branding ?? profile.brandTheme ?? null);
+      applyBranding(branding ?? profileToBranding(profile));
       setActiveProfileId(profile.id);
       setEndpointInput(profile.endpoint);
       setIsEditingEndpoint(false);
@@ -352,7 +407,7 @@ function MobileRoot() {
       if (switching) {
         applySession(null);
         setRestoreError(null);
-        applyBranding(profile.brandTheme ?? null);
+        applyBranding(profileToBranding(profile));
       }
       setActiveProfileId(profile.id);
       setEndpointInput(profile.endpoint);
@@ -373,7 +428,7 @@ function MobileRoot() {
         applySession(null);
         setRestoreError(null);
         const nextActive = next.profiles.find((p) => p.id === next.activeProfileId) ?? null;
-        applyBranding(nextActive?.brandTheme ?? null);
+        applyBranding(profileToBranding(nextActive));
       }
 
       profilesRef.current = next.profiles;
@@ -443,7 +498,7 @@ function MobileRoot() {
 
   const content = (() => {
     if (isLoadingStored) {
-      return <LoadingView message="正在初始化 AIChat Mobile…" />;
+      return <LoadingView message="正在初始化…" />;
     }
 
     if (restorePending) {
@@ -496,6 +551,7 @@ function MobileRoot() {
       return (
         <AuthScreen
           apiClient={apiClient}
+          brandName={activeProfile.brandText ?? null}
           endpoint={activeProfile.endpoint}
           onAuthenticated={handleAuthenticated}
           onEditEndpoint={() => {
@@ -513,6 +569,7 @@ function MobileRoot() {
     return (
       <EndpointScreen
         activeProfileId={activeProfileId}
+        brandName={activeProfile?.brandText ?? null}
         canSubmit={canSubmit}
         endpointInput={endpointInput}
         errorMessage={errorMessage}

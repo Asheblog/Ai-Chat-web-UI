@@ -11,6 +11,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { AuthSession } from "../auth-types";
+import { formatAuthTitle } from "../branding";
 import { KeyboardAvoidingContainer } from "../components/ui/KeyboardAvoidingContainer";
 import { Button, SegmentedControl, SurfaceCard } from "../components/ui/UiPrimitives";
 import type { MobileApiClient } from "../mobile-api-client";
@@ -68,6 +69,7 @@ type AuthScreenProps = {
   apiClient: MobileApiClient;
   endpoint: string;
   serverName?: string;
+  brandName?: string | null;
   onAuthenticated: (session: AuthSession) => Promise<void> | void;
   onEditEndpoint: () => void;
   theme: AppTheme;
@@ -77,6 +79,7 @@ export function AuthScreen({
   apiClient,
   endpoint,
   serverName,
+  brandName = null,
   onAuthenticated,
   onEditEndpoint,
   theme,
@@ -161,7 +164,7 @@ export function AuthScreen({
         </Pressable>
 
         <Text style={[styles.title, { color: theme.foreground }]}>
-          {mode === "login" ? "登录到工作区" : "创建新账号"}
+          {formatAuthTitle(mode, brandName)}
         </Text>
 
         <SegmentedControl

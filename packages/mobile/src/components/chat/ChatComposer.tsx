@@ -13,6 +13,7 @@ import {
   View,
 } from "react-native";
 
+import { formatComposerPlaceholder } from "../../branding";
 import type { ChatMessage } from "../../chat-types";
 import { lightTap } from "../../native/haptics";
 import type { AppTheme } from "../../theme/tokens";
@@ -22,6 +23,7 @@ import { ActionMenuModal } from "../ui/UiPrimitives";
 
 type ChatComposerProps = {
   theme: AppTheme;
+  brandName?: string | null;
   value: string;
   onChangeText: (text: string) => void;
   onSend: () => void;
@@ -59,6 +61,7 @@ type ChatComposerProps = {
 
 export function ChatComposer({
   theme,
+  brandName = null,
   value,
   onChangeText,
   onSend,
@@ -274,7 +277,7 @@ export function ChatComposer({
         <TextInput
           multiline
           onChangeText={onChangeText}
-          placeholder="给 AIChat 发消息…"
+          placeholder={formatComposerPlaceholder(brandName)}
           placeholderTextColor={theme.tertiaryForeground}
           style={[styles.input, { color: theme.foreground }]}
           textAlignVertical="center"

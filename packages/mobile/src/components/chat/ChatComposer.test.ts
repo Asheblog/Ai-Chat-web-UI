@@ -293,4 +293,44 @@ describe("ChatComposer 能力栏、占位提示与暗黑对比度", () => {
       }),
     );
   });
+
+  it("支持传入自定义品牌名更新输入框占位提示", () => {
+    const tree = ChatComposer({
+      theme: createTheme("light"),
+      brandName: "星云智聊",
+      value: "",
+      onChangeText: () => {},
+      onSend: () => {},
+      onStop: () => {},
+      isStreaming: false,
+      canSend: false,
+      reasoningEnabled: false,
+      onToggleReasoning: () => {},
+      webSearchEnabled: false,
+      onToggleWebSearch: () => {},
+      selectedKbCount: 0,
+      selectedSkillsCount: 0,
+      onOpenExtensions: () => {},
+      pendingImages: [],
+      onRemoveImage: () => {},
+      onPickCamera: () => {},
+      onPickGallery: () => {},
+      onPickDocument: () => {},
+      isUploadingDoc: false,
+      sessionDocuments: [],
+      onDetachDocument: () => {},
+      replyToMessage: null,
+      onClearReply: () => {},
+      isListeningVoice: false,
+      onPressVoice: () => {},
+    });
+
+    const placeholders: string[] = [];
+    walkElements(tree, (el) => {
+      if (typeof el.props?.placeholder === "string") {
+        placeholders.push(el.props.placeholder);
+      }
+    });
+    expect(placeholders).toContain("给 星云智聊 发消息…");
+  });
 });

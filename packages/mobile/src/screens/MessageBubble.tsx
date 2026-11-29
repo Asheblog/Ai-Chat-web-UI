@@ -12,6 +12,7 @@ import {
   View,
 } from "react-native";
 
+import { formatAssistantName } from "../branding";
 import type { ChatMessage } from "../chat-types";
 import { ResearchPlanApprovalCard } from "../components/chat/ResearchPlanApprovalCard";
 import { RichMarkdown } from "../components/chat/RichMarkdown";
@@ -28,6 +29,7 @@ export type MessageBubbleProps = {
   message: ChatMessage;
   endpoint: string;
   theme: AppTheme;
+  brandName?: string | null;
   onRetry?: (message: ChatMessage) => void;
   onReply?: (message: ChatMessage) => void;
   onPreviewImage?: (uri: string) => void;
@@ -265,6 +267,7 @@ export function MessageBubble({
   message,
   endpoint,
   theme,
+  brandName = null,
   onRetry,
   onReply,
   onPreviewImage,
@@ -499,8 +502,8 @@ export function MessageBubble({
               {isSystem ? "SYS" : "AI"}
             </Text>
           </View>
-          <Text style={[styles.roleText, { color: theme.mutedForeground }]}>
-            {isSystem ? "系统提示" : "AIChat 助手"}
+          <Text numberOfLines={1} style={[styles.roleText, { color: theme.mutedForeground }]}>
+            {isSystem ? "系统提示" : formatAssistantName(brandName)}
           </Text>
           {isStreaming ? <ActivityIndicator color={theme.primary} size="small" /> : null}
         </View>
@@ -874,6 +877,7 @@ const styles = StyleSheet.create({
   },
   assistantHeader: {
     alignItems: "center",
+    columnGap: 8,
     flexDirection: "row",
     justifyContent: "space-between",
     minHeight: 44,
@@ -883,11 +887,14 @@ const styles = StyleSheet.create({
     columnGap: 8,
     flex: 1,
     flexDirection: "row",
+    flexShrink: 1,
+    minWidth: 0,
   },
   assistantHeaderRight: {
     alignItems: "center",
     columnGap: 6,
     flexDirection: "row",
+    flexShrink: 0,
   },
   avatar: {
     alignItems: "center",
@@ -901,6 +908,7 @@ const styles = StyleSheet.create({
     fontWeight: "800",
   },
   roleText: {
+    flexShrink: 1,
     fontSize: 12,
     fontWeight: "600",
   },

@@ -16,6 +16,7 @@ import type { ServerProfile } from "../types/mobile";
 import { normalizeServerEndpointKey } from "./server-identity";
 import {
   buildServerProfileId,
+  hasServerProfileBrandingChanged,
   loadServerProfilesState,
   removeServerProfile,
   saveServerProfilesState,
@@ -185,5 +186,75 @@ describe("多服务器配置与迁移", () => {
       expect(id).toMatch(/^[a-z0-9._-]+$/);
       expect(id.length).toBeLessThanOrEqual(64);
     }
+  });
+
+  it("upsertServerProfile 裁剪 brand_text、支持显式清空、并在离线时不丢失已缓存品牌名", () => {
+    const created = upsertServerProfile([], {
+      endpoint: "https://chat.example.com",
+      branding: { brand_text: "  星云智聊  ", brand_primary: "#0F766E" },
+    });
+    expect(created.profile.brandText).toBe("星云智聊");
+    expect(created.profile.name).toBe("星云智聊");
+
+    // branding 为 null/undefined（例如离线或仅重连）时保留已有 brandText 与 brandTheme
+    const offlinePreserved = upsertServerProfile(created.profiles, {
+      endpoint: "https://chat.example.com",
+      branding: null,
+    });
+    expect(offlinePreserved.profile.brandText).toBe("星云智聊");
+    expect(offlinePreserved.profile.name).toBe("星云智聊");
+    expect(offlinePreserved.profile.brandTheme?.brand_primary).toBe("#0F766E");
+
+    // 显式传入空字符串/空白 brand_text 时清除旧品牌名，name 回退为主机名
+    const cleared = upsertServerProfile(offlinePreserved.profiles, {
+      endpoint: "https://chat.example.com",
+      branding: { brand_text: "   ", brand_primary: "#0F766E" },
+    });
+    expect(cleared.profile.brandText).toBeNull();
+    expect(cleared.profile.name).toBe("chat.example.com");
+  });
+
+  it("hasServerProfileBrandingChanged 对未变化配置返回 false，对名称或任一品牌色变更返回 true", () => {
+    const { profile } = upsertServerProfile([], {
+      endpoint: "https://chat.example.com",
+      branding: {
+        brand_text: "星云智聊",
+        brand_primary: "#0F766E",
+        brand_background: "",
+      },
+    });
+
+    expect(
+      hasServerProfileBrandingChanged(profile, {
+        brand_text: "  星云智聊  ",
+        brand_primary: "#0F766E",
+        brand_primary_foreground: null,
+        brand_background: undefined,
+        brand_surface: "",
+        brand_foreground: null,
+        brand_muted_foreground: null,
+      }),
+    ).toBe(false);
+
+    expect(hasServerProfileBrandingChanged(null, { brand_text: "星云智聊" })).toBe(true);
+    expect(
+      hasServerProfileBrandingChanged(profile, {
+        brand_text: "AIChat",
+        brand_primary: "#0F766E",
+      }),
+    ).toBe(true);
+    expect(
+      hasServerProfileBrandingChanged(profile, {
+        brand_text: "星云智聊",
+        brand_primary: "#1D4ED8",
+      }),
+    ).toBe(true);
+    expect(
+      hasServerProfileBrandingChanged(profile, {
+        brand_text: "星云智聊",
+        brand_primary: "#0F766E",
+        brand_surface: "#F8FAFC",
+      }),
+    ).toBe(true);
   });
 });

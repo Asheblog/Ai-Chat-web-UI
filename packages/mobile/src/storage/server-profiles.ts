@@ -1,5 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
+import { normalizeBrandName } from "../branding";
 import type { BrandingInfo, ServerProfile } from "../types/mobile";
 import { loadServerEndpoint } from "../server-endpoint-storage";
 import { buildServerProfileId, normalizeServerEndpointKey } from "./server-identity";
@@ -9,6 +10,15 @@ export { buildServerProfileId };
 const PROFILES_KEY = "aichat.serverProfiles.v1";
 const ACTIVE_PROFILE_ID_KEY = "aichat.activeServerProfileId.v1";
 
+const BRAND_THEME_KEYS = [
+  "brand_primary",
+  "brand_primary_foreground",
+  "brand_background",
+  "brand_surface",
+  "brand_foreground",
+  "brand_muted_foreground",
+] as const;
+
 export type KeyValueStorage = {
   getItem: (key: string) => Promise<string | null>;
   setItem: (key: string, value: string) => Promise<void>;
@@ -17,10 +27,16 @@ export type KeyValueStorage = {
 
 const defaultStorage: KeyValueStorage = AsyncStorage;
 
+function normalizeBrandColor(value?: string | null): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export function deriveServerName(endpoint: string, brandText?: string | null): string {
-  const trimmedBrand = typeof brandText === "string" ? brandText.trim() : "";
-  if (trimmedBrand) {
-    return trimmedBrand;
+  const normalizedBrand = normalizeBrandName(brandText);
+  if (normalizedBrand) {
+    return normalizedBrand;
   }
   try {
     const parsed = new URL(endpoint);
@@ -129,14 +145,21 @@ export function upsertServerProfile(
     (p) => normalizeServerEndpointKey(p.endpoint) === endpointKey,
   );
 
+  const hasBrandTextField =
+    Boolean(input.branding) &&
+    Object.prototype.hasOwnProperty.call(input.branding, "brand_text");
+  const resolvedBrandText = hasBrandTextField
+    ? normalizeBrandName(input.branding?.brand_text)
+    : normalizeBrandName(existing?.brandText);
+
   const profile: ServerProfile = {
     id: existing?.id ?? pickProfileId(profiles, endpoint),
     name:
       (typeof input.name === "string" && input.name.trim()) ||
-      deriveServerName(endpoint, input.branding?.brand_text ?? existing?.brandText),
+      deriveServerName(endpoint, resolvedBrandText),
     endpoint,
     lastConnectedAt: new Date().toISOString(),
-    brandText: input.branding?.brand_text ?? existing?.brandText ?? null,
+    brandText: resolvedBrandText,
     brandTheme: input.branding
       ? {
           brand_primary: input.branding.brand_primary,
@@ -154,6 +177,24 @@ export function upsertServerProfile(
     profiles: [profile, ...rest],
     profile,
   };
+}
+
+export function hasServerProfileBrandingChanged(
+  profile: ServerProfile | null | undefined,
+  branding: BrandingInfo,
+): boolean {
+  if (!profile) {
+    return true;
+  }
+  if (normalizeBrandName(profile.brandText) !== normalizeBrandName(branding.brand_text)) {
+    return true;
+  }
+  for (const key of BRAND_THEME_KEYS) {
+    if (normalizeBrandColor(profile.brandTheme?.[key]) !== normalizeBrandColor(branding[key])) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function removeServerProfile(

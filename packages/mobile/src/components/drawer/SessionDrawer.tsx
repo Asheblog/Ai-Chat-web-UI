@@ -14,6 +14,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { MobileUser } from "../../auth-types";
+import { resolveBrandName } from "../../branding";
 import { lightTap } from "../../native/haptics";
 import type { ChatSession } from "../../session-types";
 import type { AppTheme } from "../../theme/tokens";
@@ -199,8 +200,8 @@ export function SessionDrawerContent({
         <View style={styles.brandRow}>
           <View style={styles.brandLeft}>
             <View style={[styles.brandDot, { backgroundColor: theme.primary }]} />
-            <Text style={[styles.brandName, { color: theme.foreground }]}>
-              {activeServer?.brandText || "AIChat"}
+            <Text numberOfLines={1} style={[styles.brandName, { color: theme.foreground }]}>
+              {resolveBrandName(activeServer?.brandText)}
             </Text>
           </View>
           {onClose ? (
@@ -584,13 +585,17 @@ const styles = StyleSheet.create({
   },
   brandRow: {
     alignItems: "center",
+    columnGap: 8,
     flexDirection: "row",
     justifyContent: "space-between",
   },
   brandLeft: {
     alignItems: "center",
     columnGap: 8,
+    flex: 1,
     flexDirection: "row",
+    flexShrink: 1,
+    minWidth: 0,
   },
   brandDot: {
     borderRadius: 5,
@@ -598,6 +603,7 @@ const styles = StyleSheet.create({
     width: 10,
   },
   brandName: {
+    flexShrink: 1,
     fontSize: 17,
     fontWeight: "800",
   },

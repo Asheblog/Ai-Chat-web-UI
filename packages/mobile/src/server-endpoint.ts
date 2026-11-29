@@ -21,7 +21,7 @@ export function normalizeServerEndpoint(input: string): EndpointValidationResult
   const trimmed = input.trim();
 
   if (!trimmed) {
-    return { ok: false, message: "请输入 AIChat 服务端地址。" };
+    return { ok: false, message: "请输入服务端地址。" };
   }
 
   let parsed: URL;

@@ -11,6 +11,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { formatEndpointBadge, formatEndpointTitle } from "../branding";
 import { KeyboardAvoidingContainer } from "../components/ui/KeyboardAvoidingContainer";
 import { Badge, Button, SurfaceCard } from "../components/ui/UiPrimitives";
 import { lightTap } from "../native/haptics";
@@ -23,6 +24,7 @@ type SaveState = "idle" | "checking" | "saved";
 
 type EndpointScreenProps = {
   theme: AppTheme;
+  brandName?: string | null;
   endpointInput: string;
   normalizedPreview: EndpointValidationResult;
   canSubmit: boolean;
@@ -41,6 +43,7 @@ type EndpointScreenProps = {
 
 export function EndpointScreen({
   theme,
+  brandName = null,
   endpointInput,
   normalizedPreview,
   canSubmit,
@@ -79,8 +82,8 @@ export function EndpointScreen({
           <View style={styles.brandRow}>
             <View style={[styles.brandPill, { backgroundColor: theme.primarySurface }]}>
               <MaterialCommunityIcons color={theme.signalText} name="star-four-points" size={16} />
-              <Text style={[styles.brandPillText, { color: theme.signalText }]}>
-                AIChat Mobile
+              <Text numberOfLines={1} style={[styles.brandPillText, { color: theme.signalText }]}>
+                {formatEndpointBadge(brandName)}
               </Text>
             </View>
             {onCancelEdit ? (
@@ -97,7 +100,7 @@ export function EndpointScreen({
           </View>
 
           <Text style={[styles.title, { color: theme.foreground }]}>
-            连接你的 AIChat 服务端
+            {formatEndpointTitle(brandName)}
           </Text>
           <Text style={[styles.subtitle, { color: theme.mutedForeground }]}>
             支持局域网自托管 HTTP、公网 HTTPS 以及多服务器快速切换，跨端数据与 Web 端实时同步。
@@ -333,6 +336,7 @@ const styles = StyleSheet.create({
   },
   brandRow: {
     alignItems: "center",
+    columnGap: 12,
     flexDirection: "row",
     justifyContent: "space-between",
   },
@@ -341,10 +345,13 @@ const styles = StyleSheet.create({
     borderRadius: radii.pill,
     columnGap: 6,
     flexDirection: "row",
+    flexShrink: 1,
+    minWidth: 0,
     paddingHorizontal: 12,
     paddingVertical: 6,
   },
   brandPillText: {
+    flexShrink: 1,
     fontSize: 13,
     fontWeight: "700",
   },
