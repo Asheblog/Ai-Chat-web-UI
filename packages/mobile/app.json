@@ -2,7 +2,7 @@
   "expo": {
     "name": "AIChat Mobile",
     "slug": "aichat-mobile",
-    "version": "1.0.3",
+    "version": "1.0.4",
     "orientation": "default",
     "scheme": "aichat",
     "userInterfaceStyle": "automatic",
@@ -25,7 +25,7 @@
     ],
     "ios": {
       "bundleIdentifier": "com.aichat.mobile",
-      "buildNumber": "5",
+      "buildNumber": "6",
       "supportsTablet": true,
       "infoPlist": {
         "NSCameraUsageDescription": "用于拍摄照片并发送给 AI 对话模型进行视觉分析。",
@@ -39,7 +39,7 @@
     },
     "android": {
       "package": "com.aichat.mobile",
-      "versionCode": 5,
+      "versionCode": 6,
       "softwareKeyboardLayoutMode": "resize",
       "usesCleartextTraffic": true,
       "adaptiveIcon": {
