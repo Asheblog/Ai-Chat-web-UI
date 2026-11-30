@@ -1,5 +1,5 @@
 import { Monitor, Moon, MoreHorizontal, PanelLeft, Settings, Sun } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type Ref } from "react";
 import type { ServerProfile, ThemeMode } from "../../shared/types";
 import { formatEndpointBadge } from "../domain/branding";
 import { AppMark } from "./common/AppMark";
@@ -26,6 +26,7 @@ export function TitleBar({
   onToggleSidebar,
   showSettingsButton = false,
   settingsActive = false,
+  headerRef,
   onOpenSettings,
   onOpenServers,
 }: {
@@ -38,6 +39,7 @@ export function TitleBar({
   onToggleSidebar?: () => void;
   showSettingsButton?: boolean;
   settingsActive?: boolean;
+  headerRef?: Ref<HTMLElement>;
   onOpenSettings?: () => void;
   onOpenServers: () => void;
 }) {
@@ -65,7 +67,7 @@ export function TitleBar({
   };
 
   return (
-    <header className="titlebar" data-platform={platform}>
+    <header ref={headerRef} className="titlebar" data-platform={platform}>
       <div className="titlebar-left">
         {showSidebarToggle && onToggleSidebar ? (
           <button
@@ -117,7 +119,10 @@ export function TitleBar({
             aria-label="打开设置"
             className="titlebar-icon-btn"
             data-active={settingsActive ? "true" : "false"}
-            onClick={onOpenSettings}
+            onClick={(event) => {
+              event.currentTarget.focus();
+              onOpenSettings();
+            }}
             title="设置与偏好"
             type="button"
           >

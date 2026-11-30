@@ -14,6 +14,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useReducer,
   useRef,
   useState,
@@ -46,6 +47,7 @@ import {
   SwitchRow,
 } from "./common/Primitives";
 import { openExternalUrl } from "./common/native-helpers";
+import { useModalInteraction } from "./common/useModalInteraction";
 
 export {
   canSubmitPersonalSettings,
@@ -64,7 +66,7 @@ const SETTINGS_TABS: ReadonlyArray<{
   Icon: typeof SlidersHorizontal;
 }> = [
   { id: "general", label: "外观与常规", Icon: SlidersHorizontal },
-  { id: "personal", label: "个人记忆", Icon: Sparkles },
+  { id: "personal", label: "个人偏好", Icon: Sparkles },
   { id: "chat", label: "对话默认", Icon: MessageSquare },
   { id: "account", label: "账号与服务器", Icon: Server },
 ];
@@ -98,7 +100,6 @@ export function SettingsView({
 }) {
   const titleId = useId();
   const tabIdPrefix = useId();
-  const modalRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Record<SettingsTabId, HTMLButtonElement | null>>({
     general: null,
     personal: null,
@@ -113,8 +114,17 @@ export function SettingsView({
   );
   const personalScopeRef = useRef(0);
   const saveInFlightRef = useRef(false);
+  const savedPersonalRef = useRef({ prompt: "", contextEnabled: true });
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
+  const [horizontalTabs, setHorizontalTabs] = useState(() => window.innerWidth < 620);
+
+  useEffect(() => {
+    const update = () => setHorizontalTabs(window.innerWidth < 620);
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
 
   const loadPersonalSettings = useCallback(async () => {
     const scope = personalScopeRef.current + 1;
@@ -122,11 +132,16 @@ export function SettingsView({
     dispatchPersonal({ type: "reload", scope });
     try {
       const value = await apiClient.getPersonalSettings();
+      const prompt = value.personal_prompt ?? "";
+      const contextEnabled = value.context_enabled ?? true;
+      if (personalScopeRef.current === scope) {
+        savedPersonalRef.current = { prompt: prompt.trim(), contextEnabled };
+      }
       dispatchPersonal({
         type: "loaded",
         scope,
-        prompt: value.personal_prompt ?? "",
-        contextEnabled: value.context_enabled ?? true,
+        prompt,
+        contextEnabled,
       });
     } catch (error) {
       dispatchPersonal({
@@ -157,36 +172,39 @@ export function SettingsView({
     };
   }, [apiClient]);
 
-  const modalBlocked = logoutConfirmOpen || suspended;
-
-  useEffect(() => {
-    if (modalRef.current) {
-      modalRef.current.inert = modalBlocked;
+  const modalBlocked = logoutConfirmOpen || discardConfirmOpen || suspended;
+  const handleClose = () => {
+    if (modalBlocked || saveInFlightRef.current) return;
+    const saved = savedPersonalRef.current;
+    if (personal.status === "ready" && (
+      personal.prompt.trim() !== saved.prompt || personal.contextEnabled !== saved.contextEnabled
+    )) {
+      setDiscardConfirmOpen(true);
+    } else {
+      onBack();
     }
-  }, [modalBlocked]);
+  };
+  const modalRef = useModalInteraction(true, handleClose);
 
-  useEffect(() => {
-    if (modalBlocked) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        onBack();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [modalBlocked, onBack]);
+  useLayoutEffect(() => {
+    modalRef.current?.toggleAttribute("inert", modalBlocked);
+  }, [modalBlocked, modalRef]);
 
   const handleSavePersonal = useCallback(async () => {
     if (!canSubmitPersonalSettings(personal) || saveInFlightRef.current) return;
     saveInFlightRef.current = true;
     const scope = personal.scope;
+    const prompt = personal.prompt.trim();
+    const { contextEnabled } = personal;
     dispatchPersonal({ type: "saveStarted", scope });
     try {
       await apiClient.updatePersonalSettings({
-        personal_prompt: personal.prompt.trim() || null,
-        context_enabled: personal.contextEnabled,
+        personal_prompt: prompt || null,
+        context_enabled: contextEnabled,
       });
+      if (personalScopeRef.current === scope) {
+        savedPersonalRef.current = { prompt, contextEnabled };
+      }
       dispatchPersonal({ type: "saveSucceeded", scope, message: "个人设置已同步到服务端。" });
     } catch (error) {
       dispatchPersonal({
@@ -202,15 +220,16 @@ export function SettingsView({
   const handleBackdropMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (modalBlocked) return;
     if (event.target === event.currentTarget) {
-      onBack();
+      event.preventDefault();
+      handleClose();
     }
   };
 
   const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
     let nextIndex: number | null = null;
-    if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+    if (event.key === (horizontalTabs ? "ArrowRight" : "ArrowDown")) {
       nextIndex = (index + 1) % SETTINGS_TABS.length;
-    } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+    } else if (event.key === (horizontalTabs ? "ArrowLeft" : "ArrowUp")) {
       nextIndex = (index - 1 + SETTINGS_TABS.length) % SETTINGS_TABS.length;
     } else if (event.key === "Home") {
       nextIndex = 0;
@@ -240,12 +259,18 @@ export function SettingsView({
           aria-modal="true"
           className="settings-modal"
           role="dialog"
+          tabIndex={-1}
         >
           <aside className="settings-nav-rail">
             <h2 className="settings-modal-title" id={titleId}>
               设置与偏好
             </h2>
-            <div aria-label="设置分类" className="settings-nav-list" role="tablist">
+            <div
+              aria-label="设置分类"
+              aria-orientation={horizontalTabs ? "horizontal" : "vertical"}
+              className="settings-nav-list"
+              role="tablist"
+            >
               {SETTINGS_TABS.map((tab, index) => {
                 const selected = tab.id === activeTab;
                 const TabIcon = tab.Icon;
@@ -258,6 +283,7 @@ export function SettingsView({
                     aria-controls={`${tabIdPrefix}-panel-${tab.id}`}
                     aria-selected={selected}
                     className="settings-nav-item"
+                    data-modal-initial-focus={selected ? "" : undefined}
                     id={`${tabIdPrefix}-tab-${tab.id}`}
                     onClick={() => setActiveTab(tab.id)}
                     onKeyDown={(event) => handleTabKeyDown(event, index)}
@@ -279,10 +305,11 @@ export function SettingsView({
               <h3 className="settings-pane-title">{activeTabMeta.label}</h3>
               <IconButton
                 className="settings-close-btn"
+                disabled={personal.saving}
                 ghost
                 icon={<X size={16} />}
                 label="关闭设置"
-                onClick={onBack}
+                onClick={handleClose}
               />
             </div>
 
@@ -392,8 +419,8 @@ export function SettingsView({
                         onValueChange={(next) =>
                           dispatchPersonal({ type: "setContextEnabled", value: next })
                         }
-                        subtitle="允许对话携带个人上下文记忆"
-                        title="上下文记忆 (Context Enabled)"
+                        subtitle="发送消息时携带当前会话的历史记录"
+                        title="会话上下文"
                         value={personal.contextEnabled}
                       />
                       <div className="settings-prompt-block">
@@ -513,7 +540,7 @@ export function SettingsView({
                     <div className="settings-meta-row">
                       <span className="settings-meta-label">服务端版本</span>
                       <span className="settings-meta-value num-mono">
-                        {typeof appInfo?.version === "string" ? appInfo.version : "已连接"}
+                        {appInfo?.version || "未提供"}
                       </span>
                     </div>
                     <div className="settings-meta-row">
@@ -576,6 +603,18 @@ export function SettingsView({
         }}
         title="退出当前账号"
         visible={logoutConfirmOpen}
+      />
+      <ConfirmModal
+        confirmLabel="放弃更改"
+        destructive
+        message="个人偏好尚未同步到服务器。关闭设置将丢弃这些更改。"
+        onCancel={() => setDiscardConfirmOpen(false)}
+        onConfirm={() => {
+          setDiscardConfirmOpen(false);
+          onBack();
+        }}
+        title="放弃未保存的个人偏好？"
+        visible={discardConfirmOpen}
       />
     </>
   );

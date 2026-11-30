@@ -1,5 +1,5 @@
 import { AlertCircle, Loader2, Plus, RefreshCw, Settings, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   ChatSession,
   DesktopPreferences,
@@ -83,10 +83,11 @@ export function WorkspaceView({
 
   // 设置以覆盖层呈现：对话视图保持挂载，生成中打开设置不会触发 ChatView 卸载取消。
   // 被覆盖的侧栏与对话区设为 inert，键盘与辅助技术不会落入不可见内容。
-  useEffect(() => {
-    if (stageRef.current) stageRef.current.inert = settingsOpen;
-    if (sidebarShellRef.current) sidebarShellRef.current.inert = settingsOpen;
-  }, [isWide, settingsOpen, sidebarOpen]);
+  useLayoutEffect(() => {
+    const blocked = settingsOpen || serverManagerOpen;
+    stageRef.current?.toggleAttribute("inert", blocked);
+    sidebarShellRef.current?.toggleAttribute("inert", blocked);
+  }, [isWide, serverManagerOpen, settingsOpen, sidebarOpen]);
 
   const showError = useCallback((message: string, kind: "load" | "action" = "action") => {
     setErrorMessage(message);
@@ -308,6 +309,7 @@ export function WorkspaceView({
 
   useEffect(() => {
     const unsubscribe = window.aichatDesktop?.window?.onCommand?.((cmd) => {
+      if (settingsOpen || serverManagerOpen) return;
       if (cmd === "new-chat") {
         void handleCreateSession();
       } else if (cmd === "open-settings") {
@@ -317,7 +319,6 @@ export function WorkspaceView({
       } else if (cmd === "toggle-sidebar") {
         onSetSidebarOpen(!sidebarOpen);
       } else if (cmd === "focus-search") {
-        onSetSettingsOpen(false);
         onSetSidebarOpen(true);
         window.requestAnimationFrame(() => {
           searchInputRef.current?.focus();
@@ -337,6 +338,8 @@ export function WorkspaceView({
     onSetSettingsOpen,
     onSetSidebarOpen,
     refreshSessions,
+    serverManagerOpen,
+    settingsOpen,
     sidebarOpen,
   ]);
 

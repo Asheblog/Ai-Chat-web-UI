@@ -1,5 +1,6 @@
 import { Loader2, X } from "lucide-react";
-import { useEffect, useId, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useId, useLayoutEffect, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useModalInteraction } from "./useModalInteraction";
 
 export type ButtonVariant = "primary" | "signal" | "secondary" | "soft" | "danger" | "ghost";
 
@@ -175,6 +176,7 @@ export function Modal({
   headerRight,
   footer,
   size = "md",
+  suspended = false,
 }: {
   visible: boolean;
   title: string;
@@ -184,20 +186,14 @@ export function Modal({
   headerRight?: ReactNode;
   footer?: ReactNode;
   size?: "sm" | "md" | "lg";
+  suspended?: boolean;
 }) {
   const titleId = useId();
+  const panelRef = useModalInteraction(visible, onClose);
 
-  useEffect(() => {
-    if (!visible) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose, visible]);
+  useLayoutEffect(() => {
+    panelRef.current?.toggleAttribute("inert", suspended);
+  }, [panelRef, suspended, visible]);
 
   if (!visible) return null;
 
@@ -207,14 +203,16 @@ export function Modal({
     <div
       className="modal-backdrop"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (!suspended && event.target === event.currentTarget) onClose();
       }}
     >
       <div
+        ref={panelRef}
         aria-labelledby={titleId}
         aria-modal="true"
         className={["modal-panel", sizeClass].filter(Boolean).join(" ")}
         role="dialog"
+        tabIndex={-1}
       >
         <div className="modal-header">
           <div className="modal-header-text">
@@ -260,7 +258,7 @@ export function ConfirmModal({
     <Modal
       footer={
         <>
-          <Button label={cancelLabel} onClick={onCancel} variant="secondary" />
+          <Button data-modal-initial-focus label={cancelLabel} onClick={onCancel} variant="secondary" />
           <Button
             label={confirmLabel}
             loading={loading}

@@ -1,5 +1,5 @@
 import { KeyRound, Loader2, RefreshCw, Server } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   AuthSession,
   DesktopPreferences,
@@ -52,6 +52,7 @@ function readSystemScheme(): ResolvedColorScheme {
 }
 
 export function App() {
+  const titlebarRef = useRef<HTMLElement>(null);
   const [preferences, setPreferences] = useState<DesktopPreferences>(DEFAULT_DESKTOP_PREFERENCES);
   const preferencesRef = useRef<DesktopPreferences>(DEFAULT_DESKTOP_PREFERENCES);
   const [systemScheme, setSystemScheme] = useState<ResolvedColorScheme>(() => readSystemScheme());
@@ -89,6 +90,10 @@ export function App() {
     typeof window !== "undefined" ? window.innerWidth >= 768 : true,
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  useLayoutEffect(() => {
+    titlebarRef.current?.toggleAttribute("inert", settingsOpen || serverManagerOpen);
+  }, [settingsOpen, serverManagerOpen]);
 
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === activeProfileId) ?? null,
@@ -655,9 +660,10 @@ export function App() {
     <div className="app-shell">
       <TitleBar
         activeProfile={activeProfile}
+        headerRef={titlebarRef}
         onChangeThemeMode={(mode) => handleUpdatePreferences({ themeMode: mode })}
         onOpenServers={() => setServerManagerOpen(true)}
-        onOpenSettings={() => setSettingsOpen((prev) => !prev)}
+        onOpenSettings={() => setSettingsOpen(true)}
         onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
         platform={platform}
         settingsActive={settingsOpen}

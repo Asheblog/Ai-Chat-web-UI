@@ -201,8 +201,8 @@ describe("SettingsView", () => {
 
     renderSettings({ apiClient });
 
-    // Personal settings fetch starts on mount; switching to 个人记忆 shows failure guard
-    fireEvent.click(screen.getByRole("tab", { name: "个人记忆" }));
+    // Personal settings fetch starts on mount; switching to 个人偏好 shows failure guard
+    fireEvent.click(screen.getByRole("tab", { name: "个人偏好" }));
 
     await waitFor(() => {
       expect(screen.getByText("读取服务端个人设置失败")).toBeInTheDocument();
@@ -218,17 +218,17 @@ describe("SettingsView", () => {
     fireEvent.change(screen.getByLabelText("个人默认提示词 (Personal Prompt)"), {
       target: { value: "用中文回答（更新）" },
     });
-    fireEvent.click(screen.getByRole("switch", { name: "上下文记忆 (Context Enabled)" }));
+    fireEvent.click(screen.getByRole("switch", { name: "会话上下文" }));
 
-    // Switch away to 对话默认 and back to 个人记忆: unsaved draft and switch state must persist
+    // Switch away to 对话默认 and back to 个人偏好: unsaved draft and switch state must persist
     fireEvent.click(screen.getByRole("tab", { name: "对话默认" }));
     expect(screen.getByRole("switch", { name: "新对话默认深度思考" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "个人记忆" }));
+    fireEvent.click(screen.getByRole("tab", { name: "个人偏好" }));
 
     expect(screen.getByLabelText("个人默认提示词 (Personal Prompt)")).toHaveValue(
       "用中文回答（更新）",
     );
-    expect(screen.getByRole("switch", { name: "上下文记忆 (Context Enabled)" })).toHaveAttribute(
+    expect(screen.getByRole("switch", { name: "会话上下文" })).toHaveAttribute(
       "aria-checked",
       "true",
     );
@@ -319,6 +319,30 @@ describe("SettingsView", () => {
       /\.settings-modal\s*\{[^}]*width:\s*min\(640px,\s*100%\);[^}]*height:\s*min\(460px,\s*calc\(100vh - 64px\)\);/s,
     );
     expect(appCss).toContain("@media (max-width: 767px)");
-    expect(appCss).toContain("@media (max-width: 620px)");
+    expect(appCss).toContain("--chat-edge-padding: 16px");
+    expect(appCss).toContain("padding: 20px var(--chat-edge-padding) 24px");
+    expect(appCss).toContain("padding: 10px var(--chat-edge-padding) 16px");
+    expect(appCss).toContain("@media (width < 620px)");
+  });
+
+  it("lets Escape cancel the discard confirmation without losing unsaved personal preferences", async () => {
+    const { container, onBack } = renderSettings();
+    fireEvent.click(screen.getByRole("tab", { name: "个人偏好" }));
+    const prompt = await screen.findByLabelText("个人默认提示词 (Personal Prompt)");
+    prompt.focus();
+    fireEvent.change(prompt, { target: { value: "暂未保存的新提示词" } });
+
+    fireEvent.keyDown(prompt, { key: "Escape" });
+    const confirm = screen.getByRole("dialog", { name: "放弃未保存的个人偏好？" });
+    expect(within(confirm).getByRole("button", { name: "取消" })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(prompt).toHaveFocus());
+    expect(prompt).toHaveValue("暂未保存的新提示词");
+    expect(onBack).not.toHaveBeenCalled();
+
+    fireEvent.mouseDown(container.querySelector(".settings-modal-backdrop")!);
+    fireEvent.click(within(screen.getByRole("dialog", { name: "放弃未保存的个人偏好？" }))
+      .getByRole("button", { name: "放弃更改" }));
+    expect(onBack).toHaveBeenCalledTimes(1);
   });
 });
