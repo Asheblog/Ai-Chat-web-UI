@@ -113,4 +113,55 @@ describe('StreamMetaStore', () => {
     store.requestStopTools(next)
     expect(store.shouldStopTools(unrelated)).toBe(false)
   })
+
+  test('creates runController on registration and aborts both controllers on cancelStreamMeta', () => {
+    const store = new MemoryStreamMetaStore()
+    const meta = store.registerStreamMeta({
+      sessionId: 6,
+      actorIdentifier: 'user:6',
+      clientMessageId: 'run-ctrl-1',
+      assistantMessageId: 60,
+    })
+    expect(meta).toBeTruthy()
+    expect(meta?.runController).toBeInstanceOf(AbortController)
+    expect(meta?.runController.signal.aborted).toBe(false)
+
+    const providerController = new AbortController()
+    store.updateStreamMetaController(meta, providerController)
+
+    expect(store.cancelStreamMeta(null)).toBe(false)
+    expect(store.cancelStreamMeta(meta)).toBe(true)
+    expect(meta?.cancelled).toBe(true)
+    expect(providerController.signal.aborted).toBe(true)
+    expect(meta?.runController.signal.aborted).toBe(true)
+    // Idempotent second call returns false
+    expect(store.cancelStreamMeta(meta)).toBe(false)
+  })
+
+  test('cancelAllStreamsForSession aborts runController and releaseStreamMeta does not', () => {
+    const store = new MemoryStreamMetaStore()
+    const normalMeta = store.registerStreamMeta({
+      sessionId: 7,
+      actorIdentifier: 'user:7',
+      clientMessageId: 'normal-1',
+      assistantMessageId: 70,
+    })
+    const providerController = new AbortController()
+    store.updateStreamMetaController(normalMeta, providerController)
+    store.releaseStreamMeta(normalMeta)
+    expect(normalMeta?.controller).toBeNull()
+    expect(normalMeta?.runController.signal.aborted).toBe(false)
+    expect(providerController.signal.aborted).toBe(false)
+
+    const cancelMeta = store.registerStreamMeta({
+      sessionId: 8,
+      actorIdentifier: 'user:8',
+      clientMessageId: 'cancel-all-1',
+      assistantMessageId: 80,
+    })
+    const cancelledCount = store.cancelAllStreamsForSession(8)
+    expect(cancelledCount).toBe(1)
+    expect(cancelMeta?.cancelled).toBe(true)
+    expect(cancelMeta?.runController.signal.aborted).toBe(true)
+  })
 })

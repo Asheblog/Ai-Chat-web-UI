@@ -5,6 +5,8 @@ export type AgentStreamMeta = {
   sessionId: number
   actorId: string
   controller: AbortController | null
+  /** Run-level AbortController: aborted only on explicit run/session cancel, not HTTP SSE disconnect */
+  runController: AbortController
   cancelled: boolean
   clientMessageId: string | null
   assistantClientMessageId: string | null
@@ -42,6 +44,7 @@ export interface StreamMetaStore {
   findStreamMetaByClientMessageId(sessionId: number, clientMessageId?: string | null): AgentStreamMeta | null
   findStreamMetaByAssistantClientMessageId(sessionId: number, assistantClientMessageId?: string | null): AgentStreamMeta | null
   findAllStreamMetaBySessionId(sessionId: number): AgentStreamMeta[]
+  cancelStreamMeta(meta: AgentStreamMeta | null): boolean
   cancelAllStreamsForSession(sessionId: number): number
   getStreamMetaByKey(key: string | null | undefined): AgentStreamMeta | null
   requestStopTools(meta: AgentStreamMeta | null): StopToolsRequestOutcome
@@ -121,6 +124,7 @@ export class MemoryStreamMetaStore implements StreamMetaStore {
       sessionId,
       actorId: actorIdentifier,
       controller: null,
+      runController: new AbortController(),
       cancelled: false,
       clientMessageId: clientMessageId ?? null,
       assistantClientMessageId: assistantClientMessageId ?? null,
@@ -202,19 +206,32 @@ export class MemoryStreamMetaStore implements StreamMetaStore {
     return results
   }
 
+  cancelStreamMeta(meta: AgentStreamMeta | null): boolean {
+    if (!meta) return false
+    const wasCancelled = meta.cancelled
+    meta.cancelled = true
+    if (meta.controller) {
+      try {
+        meta.controller.abort()
+      } catch {
+        // ignore abort errors
+      }
+    }
+    if (meta.runController && !meta.runController.signal.aborted) {
+      try {
+        meta.runController.abort()
+      } catch {
+        // ignore abort errors
+      }
+    }
+    return !wasCancelled
+  }
+
   cancelAllStreamsForSession(sessionId: number): number {
     const streams = this.findAllStreamMetaBySessionId(sessionId)
     let cancelledCount = 0
     for (const meta of streams) {
-      if (!meta.cancelled) {
-        meta.cancelled = true
-        if (meta.controller) {
-          try {
-            meta.controller.abort()
-          } catch {
-            // ignore abort errors
-          }
-        }
+      if (this.cancelStreamMeta(meta)) {
         cancelledCount++
       }
       this.releaseStreamMeta(meta)

@@ -214,6 +214,7 @@ class InstalledSkillToolHandler implements IToolHandler {
         versionId: this.skillVersionId,
         timeoutMs: this.manifest.runtime.timeout_ms,
         maxOutputChars: this.manifest.runtime.max_output_chars,
+        signal: context.requestSignal,
       })
       const durationMs = Math.max(0, Date.now() - startedAt)
 

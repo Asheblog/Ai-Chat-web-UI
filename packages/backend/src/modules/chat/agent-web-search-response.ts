@@ -19,6 +19,7 @@ import { ToolLogManager } from './tool-log-manager';
 import { persistAssistantFinalResponse, upsertAssistantMessageByClientId } from './assistant-message-service';
 import {
   buildAgentStreamKey,
+  cancelStreamMeta,
   deriveAssistantClientMessageId,
   persistStreamMeta,
   registerStreamMeta,
@@ -30,6 +31,7 @@ import {
   deletePendingStreamCancelKey,
   shouldStopTools,
 } from './stream-state';
+import { combineAbortSignals } from '../../utils/abort-signal';
 import type { RAGService } from '../../services/document/rag-service';
 import { enrichToolEventReasoningOffsets } from '@aichat/shared/tool-events';
 import { normalizeToolCallEventPayload } from '../../agent-runtime/tool-call-event';
@@ -180,6 +182,7 @@ export type AgentResponseParams = {
   streamProgressPersistIntervalMs: number;
   traceRecorder: TaskTraceRecorder;
   idleTimeoutMs: number;
+  heartbeatIntervalMs?: number;
   maxConcurrentStreams: number;
   concurrencyErrorMessage: string;
   ragService?: RAGService | null;
@@ -223,10 +226,15 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
     streamProgressPersistIntervalMs,
     traceRecorder,
     idleTimeoutMs,
+    heartbeatIntervalMs,
     maxConcurrentStreams,
     concurrencyErrorMessage,
     ragService,
   } = params;
+  const resolvedHeartbeatMs =
+    typeof heartbeatIntervalMs === 'number' && Number.isFinite(heartbeatIntervalMs)
+      ? heartbeatIntervalMs
+      : 15_000;
 
   const traceMetadataExtras: Record<string, unknown> = {};
   let traceStatus: TaskTraceStatus = 'running';
@@ -276,6 +284,7 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
   const streamKey =
     streamMeta?.streamKey ??
     buildAgentStreamKey(sessionId, resolvedClientMessageId, userMessageRecord?.id ?? null);
+  const runSignal = streamMeta.runController.signal;
   const assistantPlaceholderClientMessageId =
     typeof assistantClientMessageId === 'string' && assistantClientMessageId.trim().length > 0
       ? assistantClientMessageId
@@ -293,16 +302,60 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
   const stream = new ReadableStream({
     async start(controller) {
       let downstreamClosed = false;
+      let inToolExecution = false;
       let assistantProgressLastPersistAt = 0;
       let assistantProgressLastPersistedLength = 0;
       let assistantReasoningPersistLength = 0;
       let assistantProgressPersistChain: Promise<void> = Promise.resolve();
       const idleTimeout = idleTimeoutMs > 0 ? idleTimeoutMs : null;
       let idleWatchTimer: ReturnType<typeof setInterval> | null = null;
+      let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
       let lastChunkAt = Date.now();
       let idleWarned = false;
       const startedAt = Date.now();
       let firstChunkAt: number | null = null;
+
+      const markDownstreamClosed = (reason: string, extra?: Record<string, unknown>) => {
+        if (downstreamClosed) return;
+        downstreamClosed = true;
+        if (heartbeatTimer) {
+          clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
+        }
+        traceRecorder.log('stream:downstream_closed', {
+          sessionId,
+          messageId: activeAssistantMessageId,
+          reason,
+          elapsedMs: Date.now() - startedAt,
+          inToolExecution,
+          ...(extra ?? {}),
+        });
+      };
+
+      const onRequestAbort = () => {
+        markDownstreamClosed('request-signal-abort');
+      };
+      if (requestSignal) {
+        if (requestSignal.aborted) {
+          markDownstreamClosed('request-already-aborted');
+        } else {
+          requestSignal.addEventListener('abort', onRequestAbort, { once: true });
+        }
+      }
+
+      const cleanupTimersAndListeners = () => {
+        if (idleWatchTimer) {
+          clearInterval(idleWatchTimer);
+          idleWatchTimer = null;
+        }
+        if (heartbeatTimer) {
+          clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
+        }
+        if (requestSignal) {
+          requestSignal.removeEventListener('abort', onRequestAbort);
+        }
+      };
 
       // 工具台账唯一写入点：身份 / 来源 / 父子 / 时间字段的映射与合并由 manager 负责，
       // 本文件只负责把已归一化的工具事件送进去（SSE 载荷保持不变）。
@@ -447,15 +500,17 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
 
       const safeEnqueue = (payload: Record<string, unknown>) => {
         if (!downstreamClosed && requestSignal?.aborted) {
-          downstreamClosed = true;
+          markDownstreamClosed('request-signal-aborted');
         }
         if (downstreamClosed) return false;
         try {
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
           traceRecorder.log('sse:dispatch', summarizeSsePayload(payload));
           return true;
-        } catch {
-          downstreamClosed = true;
+        } catch (error) {
+          markDownstreamClosed('enqueue-error', {
+            error: error instanceof Error ? error.message : String(error),
+          });
           return false;
         }
       };
@@ -473,9 +528,7 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
         for (const key of cancelKeys) {
           if (hasPendingStreamCancelKey(key)) {
             deletePendingStreamCancelKey(key);
-            if (streamMeta) {
-              streamMeta.cancelled = true;
-            }
+            cancelStreamMeta(streamMeta);
             return true;
           }
         }
@@ -503,6 +556,8 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
       };
 
       const sendToolEvent = (payload: Record<string, unknown>) => {
+        lastChunkAt = Date.now();
+        idleWarned = false;
         const normalized = normalizeToolCallEventPayload(payload);
         const lookupId = resolveToolLogLookupId(normalized);
         const isFirstSight = lookupId
@@ -529,12 +584,29 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
           if (!idleTimeout || downstreamClosed) return;
           const idleFor = Date.now() - lastChunkAt;
           if (idleFor >= idleTimeout && !idleWarned) {
-            traceRecorder.log('stream.keepalive_timeout', { idleMs: idleFor });
+            traceRecorder.log('stream.keepalive_timeout', { idleMs: idleFor, inToolExecution });
             idleWarned = true;
           }
         }, Math.min(Math.max(1000, idleTimeout / 2), 5000));
       };
       startIdleWatch();
+
+      if (resolvedHeartbeatMs > 0) {
+        const intervalMs = Math.max(1000, resolvedHeartbeatMs);
+        heartbeatTimer = setInterval(() => {
+          if (!downstreamClosed && requestSignal?.aborted) {
+            markDownstreamClosed('request-signal-aborted');
+          }
+          if (downstreamClosed) return;
+          try {
+            controller.enqueue(encoder.encode(': ping\n\n'));
+          } catch (error) {
+            markDownstreamClosed('heartbeat-enqueue-error', {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }, intervalMs);
+      }
 
       const appendReasoningChunk = (text: string, meta?: Record<string, unknown>) => {
         if (!text || shouldIgnoreReasoningMeta(meta)) return;
@@ -595,13 +667,19 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
             assistantClientMessageId: streamMeta?.assistantClientMessageId ?? null,
             revision,
           });
-          const outcome: ResearchPlanApprovalOutcome = await waitForResearchPlanApproval(
-            entry,
-            {
-              timeoutMs: researchPlanApprovalTimeoutMs,
-              signal: requestSignal ?? undefined,
-            },
-          );
+          const combined = combineAbortSignals(requestSignal, runSignal);
+          let outcome: ResearchPlanApprovalOutcome;
+          try {
+            outcome = await waitForResearchPlanApproval(
+              entry,
+              {
+                timeoutMs: researchPlanApprovalTimeoutMs,
+                signal: combined.signal,
+              },
+            );
+          } finally {
+            combined.cleanup();
+          }
           if (outcome.decision === 'approve') {
             markResearchPlanApproved(researchPlanGate);
             return { decision: 'approve', revision: researchPlanGate.revision };
@@ -692,6 +770,9 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
         iteration: number,
         toolsEnabled = true,
       ) => {
+        if (checkCancelled() || runSignal.aborted) {
+          throw new Error('Agent stream cancelled by client');
+        }
         const { body: chatBody, messages: preparedMessages, textPromptAdded } = buildToolRequest({
           requestData,
           messages,
@@ -971,10 +1052,15 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
           assistantClientMessageId: streamMeta?.assistantClientMessageId ?? null,
           revision: 0,
         });
-        return waitForResearchPlanApproval(entry, {
-          timeoutMs: researchPlanApprovalTimeoutMs,
-          signal: requestSignal ?? undefined,
-        });
+        const combined = combineAbortSignals(requestSignal, runSignal);
+        try {
+          return await waitForResearchPlanApproval(entry, {
+            timeoutMs: researchPlanApprovalTimeoutMs,
+            signal: combined.signal,
+          });
+        } finally {
+          combined.cleanup();
+        }
       };
 
       if (deepResearchRequested && !toolFlags.webSearch) {
@@ -1011,6 +1097,7 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
               ? 'research_plan_expired'
               : 'research_plan_cancelled',
           );
+          cleanupTimersAndListeners();
           return;
         }
       }
@@ -1218,25 +1305,32 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
               }
             }
             const finishTiming = toolWallTimer.start();
-            const toolResult = await toolRegistry.handleToolCall(
-              toolName,
-              toolCall,
-              args,
-              {
-                sessionId,
-                actorIdentifier,
-                actorUserId: actorUserId ?? null,
-                messageId: activeAssistantMessageId,
-                provider,
-                connectionId: session.connection?.id ?? null,
-                modelRawId: session.modelRawId ?? null,
-                modelCapabilities,
-                requestSignal,
-                emitReasoning,
-                sendToolEvent,
-                sendStreamEvent,
-              },
-            ).finally(finishTiming);
+            inToolExecution = true;
+            let toolResult: Awaited<ReturnType<typeof toolRegistry.handleToolCall>>;
+            try {
+              toolResult = await toolRegistry.handleToolCall(
+                toolName,
+                toolCall,
+                args,
+                {
+                  sessionId,
+                  actorIdentifier,
+                  actorUserId: actorUserId ?? null,
+                  messageId: activeAssistantMessageId,
+                  provider,
+                  connectionId: session.connection?.id ?? null,
+                  modelRawId: session.modelRawId ?? null,
+                  modelCapabilities,
+                  requestSignal: runSignal,
+                  emitReasoning,
+                  sendToolEvent,
+                  sendStreamEvent,
+                },
+              );
+            } finally {
+              inToolExecution = false;
+              finishTiming();
+            }
             // 只清点证据，不改写工具结果
             noteToolEvidence(toolName, toolResult, typeof iteration === 'number' ? iteration : 0);
             return toolResult;
@@ -1590,10 +1684,7 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
         try {
           controller.close();
         } catch { }
-        if (idleWatchTimer) {
-          clearInterval(idleWatchTimer);
-          idleWatchTimer = null;
-        }
+        cleanupTimersAndListeners();
         setStreamController(null);
         releaseStreamMetaHandle();
         // 最后一轮的用量事件在这里结算；逐轮累计只进追踪元数据，不参与计费

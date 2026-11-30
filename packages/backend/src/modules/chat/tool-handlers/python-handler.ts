@@ -187,6 +187,39 @@ export class PythonToolHandler implements IToolHandler {
         },
       }
     } catch (pythonError: unknown) {
+      const isCancelled =
+        pythonError instanceof WorkspaceServiceError &&
+        pythonError.code === 'WORKSPACE_EXEC_CANCELLED'
+      if (isCancelled) {
+        context.sendToolEvent({
+          id: callId,
+          tool: 'python_runner',
+          stage: 'result',
+          status: 'aborted',
+          phase: 'aborted',
+          summary: 'Python 执行已取消',
+          details: {
+            ...baseDetails,
+            cancelled: true,
+            code: pythonError.code,
+            statusCode: pythonError.statusCode,
+          },
+        })
+        return {
+          toolCallId: callId,
+          toolName: this.toolName,
+          message: {
+            role: 'tool',
+            tool_call_id: toolCall.id,
+            name: 'python_runner',
+            content: JSON.stringify({
+              cancelled: true,
+              error_code: pythonError.code,
+              status_code: pythonError.statusCode,
+            }),
+          },
+        }
+      }
       const message = pythonError instanceof Error ? pythonError.message : 'Python 执行失败'
       const isRuntimeUnavailable =
         pythonError instanceof WorkspaceServiceError &&

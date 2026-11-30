@@ -187,5 +187,100 @@ describe('executeSkillRuntime', () => {
       // Only venv create + 1 code run + 1 script exec
       expect(result.exitCode).toBe(0)
     })
+
+    it('forwards AbortSignal to Docker executor runs', async () => {
+      const controller = new AbortController()
+      mockDocker.run
+        .mockResolvedValueOnce(makeDockerResult({ exitCode: 0 })) // venv create
+        .mockResolvedValueOnce(makeDockerResult({ exitCode: 0, stdout: '{"ok":true}' }))
+
+      const result = await executeSkillRuntime({
+        runtime: pythonRuntimeManifest as any,
+        packageRoot: '/tmp/skill',
+        entry: 'main.py',
+        input: {},
+        actorUserId: 5,
+        skillId: 100,
+        versionId: 200,
+        signal: controller.signal,
+      })
+
+      expect(result.exitCode).toBe(0)
+      expect(mockDocker.run).toHaveBeenCalledTimes(2)
+      for (const call of mockDocker.run.mock.calls) {
+        expect(call[0]).toEqual(
+          expect.objectContaining({
+            signal: controller.signal,
+          }),
+        )
+      }
+    })
+  })
+
+  describe('Non-Python runtime cancellation', () => {
+    it('kills child process and rejects when AbortSignal fires during spawn', async () => {
+      const controller = new AbortController()
+      const child = new EventEmitter() as any
+      child.stdout = new EventEmitter()
+      child.stderr = new EventEmitter()
+      child.stdin = {
+        write: jest.fn(),
+        end: jest.fn(),
+      }
+      child.kill = jest.fn(() => {
+        process.nextTick(() => child.emit('close', null))
+      })
+      spawn.mockReturnValueOnce(child)
+
+      const promise = executeSkillRuntime({
+        runtime: {
+          type: 'node',
+          command: 'node',
+          args: [],
+          timeout_ms: 30_000,
+          max_output_chars: 20_000,
+          env: {},
+        } as any,
+        packageRoot: '/tmp/skill',
+        entry: 'main.js',
+        input: { hello: 'world' },
+        signal: controller.signal,
+      })
+
+      controller.abort()
+
+      await expect(promise).rejects.toMatchObject({
+        code: 'WORKSPACE_EXEC_CANCELLED',
+        statusCode: 499,
+      })
+      expect(child.kill).toHaveBeenCalledWith('SIGKILL')
+    })
+
+    it('rejects immediately without spawning when AbortSignal is already aborted', async () => {
+      const controller = new AbortController()
+      controller.abort()
+
+      await expect(
+        executeSkillRuntime({
+          runtime: {
+            type: 'node',
+            command: 'node',
+            args: [],
+            timeout_ms: 30_000,
+            max_output_chars: 20_000,
+            env: {},
+          } as any,
+          packageRoot: '/tmp/skill',
+          entry: 'main.js',
+          input: {},
+          signal: controller.signal,
+        }),
+      ).rejects.toMatchObject({
+        code: 'WORKSPACE_EXEC_CANCELLED',
+        statusCode: 499,
+      })
+
+      expect(spawn).not.toHaveBeenCalled()
+    })
   })
 })

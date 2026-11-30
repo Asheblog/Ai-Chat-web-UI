@@ -43,8 +43,12 @@ jest.mock('../../skills/skill-registry', () => ({
       },
     ],
     getAllowedToolNames: () => new Set<string>(['python_runner', 'web_search', 'read_url']),
-    // 由各用例通过 globalThis.__webSearchToolResult 按工具名注入结果
-    handleToolCall: jest.fn(async (toolName: string) => {
+    // 由各用例通过 globalThis.__webSearchToolResult 或 __webSearchToolHandler 按工具名注入结果
+    handleToolCall: jest.fn(async (toolName: string, toolCall: any, args: any, context: any) => {
+      const handler = (globalThis as any).__webSearchToolHandler
+      if (typeof handler === 'function') {
+        return handler(toolName, toolCall, args, context)
+      }
       const results = (globalThis as any).__webSearchToolResult
       return results && results[toolName] ? results[toolName] : null
     }),
@@ -56,6 +60,7 @@ jest.mock('../../../agent-runtime/tool-orchestrator', () => ({
 }))
 
 import { runToolOrchestration } from '../../../agent-runtime/tool-orchestrator'
+import { persistAssistantFinalResponse } from '../assistant-message-service'
 import { streamMetaStore } from '../../../services/chat/stream-meta-store'
 import { createAgentWebSearchResponse } from '../agent-web-search-response'
 
@@ -141,6 +146,7 @@ const answerOutcome = (overrides: Record<string, unknown> = {}) => ({
 afterEach(() => {
   jest.clearAllMocks()
   delete (globalThis as any).__webSearchToolResult
+  delete (globalThis as any).__webSearchToolHandler
 })
 
 describe('agent web search answer delivery terminal', () => {
@@ -540,5 +546,216 @@ describe('agent web search answer delivery terminal', () => {
     expect(events.some((event) => event.event === 'stream:cancelled')).toBe(true)
     expect(events.some((event) => event.event === 'agent:answer_outcome')).toBe(false)
     expect(recorder.finalize).toHaveBeenCalledWith('cancelled', expect.anything())
+  })
+
+  it('keeps tool requestSignal un-aborted on HTTP disconnect, completes, persists final answer, and logs stream:downstream_closed', async () => {
+    const { events, recorder } = createTraceRecorder()
+    const httpController = new AbortController()
+    let observedToolSignal: AbortSignal | undefined
+    let abortedDuringTool = false
+
+    ;(globalThis as any).__webSearchToolHandler = async (
+      _toolName: string,
+      toolCall: any,
+      _args: any,
+      context: any,
+    ) => {
+      observedToolSignal = context.requestSignal
+      // Simulate downstream HTTP SSE disconnect mid-tool execution
+      httpController.abort()
+      await Promise.resolve()
+      abortedDuringTool = Boolean(context.requestSignal?.aborted)
+      return {
+        toolCallId: toolCall?.id ?? 'call_py',
+        toolName: 'python_runner',
+        message: {
+          role: 'tool',
+          tool_call_id: toolCall?.id ?? 'call_py',
+          name: 'python_runner',
+          content: '{"stdout":"42"}',
+        },
+      }
+    }
+
+    runOrchestration.mockImplementation(async (params) => {
+      // Simulate pre-tool disconnect check as well: signal still stays decoupled
+      await params.handleToolCall?.(
+        'python_runner',
+        { id: 'call_py', function: { name: 'python_runner', arguments: '{}' } } as any,
+        {},
+        0,
+      )
+      return {
+        status: 'completed',
+        content: '最终计算结果是 42。',
+        answerOutcome: answerOutcome({
+          delivered: true,
+          reason: null,
+          source: 'none',
+          contentLength: 11,
+          signal: { finishReason: 'stop' },
+        }) as any,
+        usage: { prompt_tokens: 50, completion_tokens: 10 },
+        messages: [],
+        reasoningChunks: [],
+        toolSchema: 'tools',
+        stopReason: null,
+        finalAnswerGenerated: true,
+      } as any
+    })
+
+    const response = await createAgentWebSearchResponse({
+      ...baseParams(109, recorder),
+      requestSignal: httpController.signal,
+    } as any)
+    await response.text()
+
+    expect(observedToolSignal).toBeDefined()
+    expect(abortedDuringTool).toBe(false)
+    expect(observedToolSignal?.aborted).toBe(false)
+    expect(persistAssistantFinalResponse).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 109,
+        content: '最终计算结果是 42。',
+      }),
+    )
+    const closedEvent = events.find((event) => event.event === 'stream:downstream_closed')
+    expect(closedEvent).toBeDefined()
+    expect(closedEvent?.payload).toMatchObject({
+      sessionId: 109,
+      reason: 'request-signal-abort',
+      inToolExecution: true,
+    })
+    expect(recorder.finalize).toHaveBeenCalledWith('completed', expect.anything())
+  })
+
+  it('aborts tool context requestSignal on explicit cancelStreamMeta or pendingCancelMarker', async () => {
+    const { events, recorder } = createTraceRecorder()
+    let observedToolSignal: AbortSignal | undefined
+    let abortedAfterCancel = false
+
+    ;(globalThis as any).__webSearchToolHandler = async (
+      _toolName: string,
+      toolCall: any,
+      _args: any,
+      context: any,
+    ) => {
+      observedToolSignal = context.requestSignal
+      const meta = streamMetaStore.findStreamMetaByClientMessageId(110, 'client-cancel-tool')
+      streamMetaStore.cancelStreamMeta(meta)
+      abortedAfterCancel = Boolean(context.requestSignal?.aborted)
+      return {
+        toolCallId: toolCall?.id ?? 'call_py_cancel',
+        toolName: 'python_runner',
+        message: {
+          role: 'tool',
+          tool_call_id: toolCall?.id ?? 'call_py_cancel',
+          name: 'python_runner',
+          content: '{"error":"cancelled"}',
+        },
+      }
+    }
+
+    runOrchestration.mockImplementation(async (params) => {
+      await params.handleToolCall?.(
+        'python_runner',
+        { id: 'call_py_cancel', function: { name: 'python_runner', arguments: '{}' } } as any,
+        {},
+        0,
+      )
+      params.checkAbort?.()
+      return { status: 'completed', content: 'unreachable' } as any
+    })
+
+    const response = await createAgentWebSearchResponse({
+      ...baseParams(110, recorder),
+      clientMessageId: 'client-cancel-tool',
+    } as any)
+    await readSseEvents(response)
+
+    expect(observedToolSignal).toBeDefined()
+    expect(abortedAfterCancel).toBe(true)
+    expect(observedToolSignal?.aborted).toBe(true)
+    expect(events.some((event) => event.event === 'stream:cancelled')).toBe(true)
+    expect(recorder.finalize).toHaveBeenCalledWith('cancelled', expect.anything())
+
+    // Also verify pendingCancelMarker triggers cancelStreamMeta -> aborts runSignal
+    const { events: markerEvents, recorder: markerRecorder } = createTraceRecorder()
+    let markerToolSignal: AbortSignal | undefined
+    ;(globalThis as any).__webSearchToolHandler = async (
+      _toolName: string,
+      toolCall: any,
+      _args: any,
+      context: any,
+    ) => {
+      markerToolSignal = context.requestSignal
+      return {
+        toolCallId: toolCall?.id ?? 'call_marker',
+        toolName: 'python_runner',
+        message: { role: 'tool', tool_call_id: toolCall?.id ?? 'call_marker', name: 'python_runner', content: '{}' },
+      }
+    }
+    runOrchestration.mockImplementation(async (params) => {
+      await params.handleToolCall?.(
+        'python_runner',
+        { id: 'call_marker', function: { name: 'python_runner', arguments: '{}' } } as any,
+        {},
+        0,
+      )
+      streamMetaStore.registerPendingCancelMarker({ sessionId: 111, clientMessageId: 'client-marker-tool' })
+      params.checkAbort?.()
+      return { status: 'completed', content: 'unreachable' } as any
+    })
+    const markerResp = await createAgentWebSearchResponse({
+      ...baseParams(111, markerRecorder),
+      clientMessageId: 'client-marker-tool',
+    } as any)
+    await readSseEvents(markerResp)
+    expect(markerToolSignal?.aborted).toBe(true)
+    expect(markerEvents.some((event) => event.event === 'stream:cancelled')).toBe(true)
+  })
+
+  it('writes SSE heartbeat comments (: ping) during idle agent execution', async () => {
+    const { recorder } = createTraceRecorder()
+    jest.useFakeTimers()
+    try {
+      let releaseOrchestration!: () => void
+      const orchestrationGate = new Promise<void>((resolve) => {
+        releaseOrchestration = resolve
+      })
+      runOrchestration.mockImplementation(async () => {
+        await orchestrationGate
+        return {
+          status: 'completed',
+          content: 'done after idle',
+          answerOutcome: answerOutcome({
+            delivered: true,
+            reason: null,
+            source: 'none',
+            contentLength: 15,
+            signal: { finishReason: 'stop' },
+          }) as any,
+          usage: null,
+          messages: [],
+          reasoningChunks: [],
+          toolSchema: 'tools',
+          stopReason: null,
+          finalAnswerGenerated: true,
+        } as any
+      })
+
+      const response = await createAgentWebSearchResponse({
+        ...baseParams(112, recorder),
+        heartbeatIntervalMs: 1000,
+      } as any)
+      const textPromise = response.text()
+      await jest.advanceTimersByTimeAsync(1100)
+      releaseOrchestration()
+      const body = await textPromise
+
+      expect(body).toContain(': ping\n\n')
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })

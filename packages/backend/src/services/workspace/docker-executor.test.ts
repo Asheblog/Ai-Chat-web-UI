@@ -238,6 +238,34 @@ describe('DockerExecutor', () => {
     expect(spawnCalls.some((args) => args[0] === 'kill')).toBe(true)
     expect(spawnCalls.some((args) => args[0] === 'rm')).toBe(true)
   })
+
+  it('rejects already-aborted signal without calling spawnFn', async () => {
+    delete process.env.HOSTNAME
+    const controller = new AbortController()
+    controller.abort()
+    const spawnFn = jest.fn()
+
+    const executor = new DockerExecutor({
+      workspaceConfig: baseConfig(),
+      spawnFn: spawnFn as any,
+    })
+
+    await expect(
+      executor.run({
+        workspaceRoot: '/tmp/ws-pre-aborted',
+        command: ['python', '-c', 'print(1)'],
+        timeoutMs: 5_000,
+        maxOutputChars: 1024,
+        networkMode: 'none',
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({
+      code: 'WORKSPACE_EXEC_CANCELLED',
+      statusCode: 499,
+    } satisfies Partial<WorkspaceServiceError>)
+
+    expect(spawnFn).not.toHaveBeenCalled()
+  })
 })
 
 describe('parseMountInfo', () => {

@@ -235,6 +235,9 @@ export class DockerExecutor {
   }
 
   async run(options: DockerRunOptions): Promise<DockerRunResult> {
+    if (options.signal?.aborted) {
+      throw new WorkspaceServiceError('workspace 执行已取消', 499, 'WORKSPACE_EXEC_CANCELLED')
+    }
     await this.assertDockerAvailable()
     if (options.signal?.aborted) {
       throw new WorkspaceServiceError('workspace 执行已取消', 499, 'WORKSPACE_EXEC_CANCELLED')

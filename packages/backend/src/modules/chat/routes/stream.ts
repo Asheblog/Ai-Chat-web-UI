@@ -6,6 +6,7 @@ import type { ApiResponse, Actor } from '../../../types'
 import { BackendLogger as log } from '../../../utils/logger'
 import {
   buildAgentStreamKey,
+  cancelStreamMeta,
   clearPendingCancelMarkers,
   findStreamMetaByAssistantClientMessageId,
   findStreamMetaByClientMessageId,
@@ -253,16 +254,13 @@ export const registerChatStreamRoutes = (router: Hono, deps: ChatStreamRoutesDep
       matchedMeta?.assistantClientMessageId ?? assistantClientIdFromRequest ?? normalizedClientMessageId ?? null
 
     if (matchedMeta) {
-      matchedMeta.cancelled = true
+      cancelStreamMeta(matchedMeta)
       cancelResearchPlanApprovalByMessage({
         sessionId,
         messageId: matchedMeta.assistantMessageId,
         clientMessageId: matchedMeta.clientMessageId,
         assistantClientMessageId: matchedMeta.assistantClientMessageId,
       })
-      try {
-        matchedMeta.controller?.abort()
-      } catch {}
       clearPendingCancelMarkers({
         sessionId,
         messageId: matchedMeta.assistantMessageId,

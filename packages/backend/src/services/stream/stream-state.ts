@@ -53,6 +53,9 @@ export const findAllStreamMetaBySessionId = (...args: Parameters<StreamMetaStore
 export const cancelAllStreamsForSession = (...args: Parameters<StreamMetaStore['cancelAllStreamsForSession']>) =>
   streamMetaStore.cancelAllStreamsForSession(...args)
 
+export const cancelStreamMeta = (...args: Parameters<StreamMetaStore['cancelStreamMeta']>) =>
+  streamMetaStore.cancelStreamMeta(...args)
+
 export const getStreamMetaByKey = (...args: Parameters<StreamMetaStore['getStreamMetaByKey']>) =>
   streamMetaStore.getStreamMetaByKey(...args)
 

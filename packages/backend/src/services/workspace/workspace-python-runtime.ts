@@ -230,6 +230,9 @@ export class WorkspacePythonRuntime {
         'WORKSPACE_PYTHON_CODE_TOO_LARGE',
       )
     }
+    if (params.signal?.aborted) {
+      throw new WorkspaceServiceError('workspace 执行已取消', 499, 'WORKSPACE_EXEC_CANCELLED')
+    }
 
     const workspace = await this.workspaceService.ensureWorkspace(params.sessionId)
     const beforeArtifacts = await ArtifactService.snapshotArtifactTree(workspace.artifactsPath)

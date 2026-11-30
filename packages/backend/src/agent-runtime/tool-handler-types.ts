@@ -44,6 +44,7 @@ export interface ToolCallContext {
   modelCapabilities?: {
     vision?: boolean
   }
+  /** Run-level cancellation signal (aborted only on explicit run/session cancel, not downstream HTTP SSE disconnect), matching battle-service.ts */
   requestSignal?: AbortSignal
   emitReasoning: (content: string, meta?: Record<string, unknown>) => void
   sendToolEvent: (payload: Record<string, unknown>) => void

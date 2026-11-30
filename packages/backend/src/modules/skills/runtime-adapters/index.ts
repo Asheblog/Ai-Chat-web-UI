@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import type { SkillRuntimeManifest } from '../types'
 import { pythonRuntimeService } from '../../../services/python-runtime'
 import { DockerExecutor, dockerExecutor } from '../../../services/workspace/docker-executor'
+import { WorkspaceServiceError } from '../../../services/workspace/workspace-errors'
 import { getAppConfig } from '../../../config/app-config'
 
 const SAFE_ENV_KEYS = new Set([
@@ -65,6 +66,7 @@ export interface RuntimeExecutionOptions {
   versionId?: number
   timeoutMs?: number
   maxOutputChars?: number
+  signal?: AbortSignal
 }
 
 export interface RuntimeExecutionResult {
@@ -151,7 +153,13 @@ function spawnWithTimeout(options: {
   stdin: string
   timeoutMs: number
   maxOutputChars: number
+  signal?: AbortSignal
 }): Promise<RuntimeExecutionResult> {
+  if (options.signal?.aborted) {
+    return Promise.reject(
+      new WorkspaceServiceError('Skill 执行已取消', 499, 'WORKSPACE_EXEC_CANCELLED'),
+    )
+  }
   const startedAt = Date.now()
   return new Promise((resolve, reject) => {
     const stdoutChunks: Buffer[] = []
@@ -159,6 +167,8 @@ function spawnWithTimeout(options: {
     let stdoutLength = 0
     let stderrLength = 0
     let truncated = false
+    let settled = false
+    let cancelled = false
 
     const child = spawn(options.command, options.args, {
       cwd: options.cwd,
@@ -166,14 +176,63 @@ function spawnWithTimeout(options: {
       stdio: 'pipe',
     })
 
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL')
-      reject(new Error(`Skill runtime timeout (${options.timeoutMs}ms)`))
+    let timer: NodeJS.Timeout | null = null
+
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      options.signal?.removeEventListener('abort', onAbort)
+    }
+
+    const settleReject = (error: Error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    }
+
+    const settleResolve = (result: RuntimeExecutionResult) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(result)
+    }
+
+    const onAbort = () => {
+      cancelled = true
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // ignore
+      }
+      settleReject(new WorkspaceServiceError('Skill 执行已取消', 499, 'WORKSPACE_EXEC_CANCELLED'))
+    }
+
+    timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // ignore
+      }
+      settleReject(new Error(`Skill runtime timeout (${options.timeoutMs}ms)`))
     }, options.timeoutMs)
 
+    if (options.signal) {
+      if (options.signal.aborted) {
+        onAbort()
+        return
+      }
+      options.signal.addEventListener('abort', onAbort, { once: true })
+    }
+
     child.on('error', (error) => {
-      clearTimeout(timer)
-      reject(error)
+      if (cancelled) {
+        settleReject(new WorkspaceServiceError('Skill 执行已取消', 499, 'WORKSPACE_EXEC_CANCELLED'))
+        return
+      }
+      settleReject(error)
     })
 
     child.stdout.on('data', (chunk: Buffer) => {
@@ -189,8 +248,11 @@ function spawnWithTimeout(options: {
     })
 
     child.on('close', (code) => {
-      clearTimeout(timer)
-      resolve({
+      if (cancelled) {
+        settleReject(new WorkspaceServiceError('Skill 执行已取消', 499, 'WORKSPACE_EXEC_CANCELLED'))
+        return
+      }
+      settleResolve({
         stdout: Buffer.concat(stdoutChunks).toString('utf8'),
         stderr: Buffer.concat(stderrChunks).toString('utf8'),
         exitCode: typeof code === 'number' ? code : null,
@@ -237,6 +299,7 @@ async function executeInDockerSandbox(
     maxOutputChars: number
     networkMode: 'none' | 'default'
     env?: Record<string, string>
+    signal?: AbortSignal
   },
 ): Promise<{
   stdout: string
@@ -245,6 +308,10 @@ async function executeInDockerSandbox(
   truncated: boolean
   timeout: boolean
 }> {
+  if (options.signal?.aborted) {
+    throw new WorkspaceServiceError('Skill 执行已取消', 499, 'WORKSPACE_EXEC_CANCELLED')
+  }
+
   // Write a temporary wrapper script to set up environment and run the command
   const scriptId = randomUUID()
   const scriptRelativePath = path.join('.meta', 'runs', `${scriptId}.sh`)
@@ -269,6 +336,7 @@ async function executeInDockerSandbox(
     networkMode: options.networkMode,
     workdir: options.workdir,
     readOnlyMounts: options.readOnlyMounts,
+    signal: options.signal,
   })
 
   return {
@@ -292,7 +360,12 @@ async function executePythonSkillInDocker(options: {
   actorUserId?: number | null
   skillId?: number
   versionId?: number
+  signal?: AbortSignal
 }): Promise<RuntimeExecutionResult> {
+  if (options.signal?.aborted) {
+    throw new WorkspaceServiceError('Skill 执行已取消', 499, 'WORKSPACE_EXEC_CANCELLED')
+  }
+
   const {
     executor,
     workspaceRoot,
@@ -302,6 +375,7 @@ async function executePythonSkillInDocker(options: {
     timeoutMs,
     maxOutputChars,
     env,
+    signal,
   } = options
 
   const containerEntry = toContainerEntryPath(entryFile, packageRoot)
@@ -316,6 +390,7 @@ async function executePythonSkillInDocker(options: {
       timeoutMs: Math.max(10_000, timeoutMs),
       maxOutputChars: 10_000,
       networkMode: 'none',
+      signal,
     })
     if ((createResult.exitCode ?? 1) !== 0) {
       throw new Error(`初始化 Python 虚拟环境失败：${createResult.stderr || createResult.stdout || 'unknown error'}`)
@@ -343,6 +418,7 @@ async function executePythonSkillInDocker(options: {
         PYTHONDONTWRITEBYTECODE: '1',
         HOME: '/workspace',
       },
+      signal,
     })
 
     const detectedMissing = extractMissingModuleRequirements(`${runResult.stderr}\n${runResult.stdout}`)
@@ -393,6 +469,7 @@ async function executePythonSkillInDocker(options: {
         timeoutMs: 300_000,
         maxOutputChars: 20_000,
         networkMode: 'default',
+        signal,
       })
 
       if ((installResult.exitCode ?? 1) !== 0) {
@@ -405,6 +482,9 @@ async function executePythonSkillInDocker(options: {
         autoInstalledRequirements.push(requirement)
       }
     } catch (err) {
+      if (signal?.aborted || (err instanceof WorkspaceServiceError && err.code === 'WORKSPACE_EXEC_CANCELLED')) {
+        throw err
+      }
       installFailureReason = err instanceof Error ? err.message : String(err || 'pip install 失败')
       break
     }
@@ -429,6 +509,10 @@ async function executePythonSkillInDocker(options: {
 }
 
 export async function executeSkillRuntime(options: RuntimeExecutionOptions): Promise<RuntimeExecutionResult> {
+  if (options.signal?.aborted) {
+    throw new WorkspaceServiceError('Skill 执行已取消', 499, 'WORKSPACE_EXEC_CANCELLED')
+  }
+
   const entryFile = path.resolve(options.packageRoot, options.entry)
   const timeoutMs = Math.max(1000, options.timeoutMs ?? options.runtime.timeout_ms ?? 30000)
   const maxOutputChars = Math.max(256, options.maxOutputChars ?? options.runtime.max_output_chars ?? 20000)
@@ -455,6 +539,7 @@ export async function executeSkillRuntime(options: RuntimeExecutionOptions): Pro
         actorUserId: options.actorUserId ?? null,
         skillId: options.skillId,
         versionId: options.versionId,
+        signal: options.signal,
       })
 
       return {
@@ -475,6 +560,7 @@ export async function executeSkillRuntime(options: RuntimeExecutionOptions): Pro
       stdin: inputJson,
       timeoutMs,
       maxOutputChars,
+      signal: options.signal,
     })
 
   let result = await runOnce(cmd.command)

@@ -47,7 +47,12 @@ const runGitClone = async (params: {
   branch?: string
   targetPath: string
   timeoutMs: number
+  signal?: AbortSignal
 }) => {
+  if (params.signal?.aborted) {
+    throw new WorkspaceServiceError('workspace git clone 已取消', 499, 'WORKSPACE_EXEC_CANCELLED')
+  }
+
   const args = ['clone', '--depth=1']
   if (params.branch) {
     args.push('--branch', params.branch, '--single-branch')
@@ -56,6 +61,8 @@ const runGitClone = async (params: {
 
   return new Promise<{ stdout: string; stderr: string; exitCode: number | null; durationMs: number }>((resolve, reject) => {
     const startedAt = Date.now()
+    let settled = false
+    let cancelled = false
     const child = spawn('git', args, {
       cwd: params.cwd,
       stdio: 'pipe',
@@ -64,39 +71,92 @@ const runGitClone = async (params: {
 
     const stdoutChunks: Buffer[] = []
     const stderrChunks: Buffer[] = []
-    const timer =
-      params.timeoutMs > 0
-        ? setTimeout(() => {
-            try {
-              child.kill('SIGKILL')
-            } catch {
-              // ignore
-            }
-            reject(
-              new WorkspaceServiceError(
-                `git clone 超时（${params.timeoutMs}ms）`,
-                408,
-                'WORKSPACE_GIT_CLONE_TIMEOUT',
-              ),
-            )
-          }, params.timeoutMs)
-        : null
+    let timer: NodeJS.Timeout | null = null
 
-    child.on('error', (error: any) => {
-      if (timer) clearTimeout(timer)
-      if (error?.code === 'ENOENT') {
-        reject(new WorkspaceServiceError('系统未安装 git', 503, 'WORKSPACE_GIT_NOT_AVAILABLE'))
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      params.signal?.removeEventListener('abort', onAbort)
+    }
+
+    const settleReject = (error: Error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    }
+
+    const settleResolve = (result: { stdout: string; stderr: string; exitCode: number | null; durationMs: number }) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(result)
+    }
+
+    const onAbort = () => {
+      cancelled = true
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // ignore
+      }
+      settleReject(
+        new WorkspaceServiceError('workspace git clone 已取消', 499, 'WORKSPACE_EXEC_CANCELLED'),
+      )
+    }
+
+    if (params.timeoutMs > 0) {
+      timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // ignore
+        }
+        settleReject(
+          new WorkspaceServiceError(
+            `git clone 超时（${params.timeoutMs}ms）`,
+            408,
+            'WORKSPACE_GIT_CLONE_TIMEOUT',
+          ),
+        )
+      }, params.timeoutMs)
+    }
+
+    if (params.signal) {
+      if (params.signal.aborted) {
+        onAbort()
         return
       }
-      reject(error)
+      params.signal.addEventListener('abort', onAbort, { once: true })
+    }
+
+    child.on('error', (error: any) => {
+      if (cancelled) {
+        settleReject(
+          new WorkspaceServiceError('workspace git clone 已取消', 499, 'WORKSPACE_EXEC_CANCELLED'),
+        )
+        return
+      }
+      if (error?.code === 'ENOENT') {
+        settleReject(new WorkspaceServiceError('系统未安装 git', 503, 'WORKSPACE_GIT_NOT_AVAILABLE'))
+        return
+      }
+      settleReject(error)
     })
 
     child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk))
     child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk))
 
     child.on('close', (code) => {
-      if (timer) clearTimeout(timer)
-      resolve({
+      if (cancelled) {
+        settleReject(
+          new WorkspaceServiceError('workspace git clone 已取消', 499, 'WORKSPACE_EXEC_CANCELLED'),
+        )
+        return
+      }
+      settleResolve({
         stdout: Buffer.concat(stdoutChunks).toString('utf8'),
         stderr: Buffer.concat(stderrChunks).toString('utf8'),
         exitCode: typeof code === 'number' ? code : null,
@@ -214,6 +274,9 @@ export class WorkspaceGitCloneToolHandler implements IToolHandler {
     })
 
     try {
+      if (context.requestSignal?.aborted) {
+        throw new WorkspaceServiceError('workspace git clone 已取消', 499, 'WORKSPACE_EXEC_CANCELLED')
+      }
       const workspace = await workspaceService.ensureWorkspace(context.sessionId)
       const targetRelativePath = path.join('repos', targetFolder)
       const targetResolved = await resolveWorkspacePath(workspace.rootPath, targetRelativePath, {
@@ -239,6 +302,7 @@ export class WorkspaceGitCloneToolHandler implements IToolHandler {
         branch,
         targetPath: targetResolved.absolutePath,
         timeoutMs: this.config.gitCloneTimeoutMs,
+        signal: context.requestSignal,
       })
 
       if ((cloneResult.exitCode ?? 1) !== 0) {
@@ -280,6 +344,29 @@ export class WorkspaceGitCloneToolHandler implements IToolHandler {
         },
       }
     } catch (error) {
+      if (error instanceof WorkspaceServiceError && error.code === 'WORKSPACE_EXEC_CANCELLED') {
+        context.sendToolEvent({
+          id: callId,
+          tool: this.toolName,
+          stage: 'result',
+          status: 'aborted',
+          phase: 'aborted',
+          summary: '仓库克隆已取消',
+        })
+        return {
+          toolCallId: callId,
+          toolName: this.toolName,
+          message: {
+            role: 'tool',
+            tool_call_id: toolCall.id,
+            name: this.toolName,
+            content: JSON.stringify({
+              cancelled: true,
+              error_code: 'WORKSPACE_EXEC_CANCELLED',
+            }),
+          },
+        }
+      }
       const message = error instanceof Error ? error.message : 'workspace git clone 失败'
       context.sendToolEvent({
         id: callId,

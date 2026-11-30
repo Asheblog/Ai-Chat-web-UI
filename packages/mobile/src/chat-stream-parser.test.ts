@@ -27,4 +27,32 @@ describe("parseStreamLines", () => {
     expect(result.completed).toBe(false);
     expect(result.chunks).toEqual([{ type: "content", content: "partial" }]);
   });
+
+  it("ignores SSE : ping comments interleaved between data frames without breaking completion", () => {
+    const sse = [
+      'data: {"type":"content","content":"hello "}',
+      '',
+      ': ping',
+      '',
+      'data: {"type":"content","content":"world"}',
+      '',
+      ': ping',
+      '',
+      'data: {"type":"complete","content":"hello world"}',
+      '',
+      'data: [DONE]',
+      '',
+    ].join('\n');
+
+    const result = parseStreamLines(sse, true);
+
+    expect(result.completed).toBe(true);
+    expect(result.terminated).toBe(true);
+    expect(result.remaining).toBe('');
+    expect(result.chunks).toEqual([
+      { type: "content", content: "hello " },
+      { type: "content", content: "world" },
+      { type: "complete", content: "hello world" },
+    ]);
+  });
 });

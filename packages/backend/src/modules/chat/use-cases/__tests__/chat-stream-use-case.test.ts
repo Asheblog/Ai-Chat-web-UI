@@ -66,6 +66,7 @@ jest.mock('../../../chat/stream-state', () => ({
   __esModule: true,
   buildPendingCancelKeyByClientId: jest.fn().mockReturnValue('key'),
   buildPendingCancelKeyByMessageId: jest.fn().mockReturnValue('key'),
+  cancelStreamMeta: jest.fn().mockReturnValue(true),
   clearPendingCancelMarkers: jest.fn(),
   deriveAssistantClientMessageId: jest.fn().mockReturnValue('assistant-client-id'),
   // assistant-message-service 在创建/更新占位消息时调用；缺失会在每个用例里抛
@@ -78,6 +79,7 @@ jest.mock('../../../chat/stream-state', () => ({
     streamKey: 'test',
     cancelled: false,
     stopToolsRequested: false,
+    runController: new AbortController(),
   }),
   releaseStreamMeta: jest.fn(),
   // 编排器的 shouldStopTools 轮询入口：缺失会在工具轮次后抛 TypeError

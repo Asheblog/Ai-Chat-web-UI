@@ -493,6 +493,12 @@ export const createChatStreamHandler = (deps: ChatStreamRoutesDeps) => {
       const contextRemaining = preparedRequest.contextRemaining;
       const contextEnabled = preparedRequest.contextEnabled;
       const sysMap = preparedRequest.systemSettings;
+      // 读取系统设置（若存在则覆盖环境变量），用于网络稳定性与 usage 行为。
+      // 所有流式配置收敛到 StreamConfigResolver，避免 chat/battle/share 各自解析。
+      const normalizedSysMap = Object.fromEntries(
+        Object.entries(sysMap).map(([key, value]) => [key, value === '' ? undefined : value]),
+      )
+      const streamConfig = resolveStreamConfig({ sysMap: normalizedSysMap })
       const messagesPayload = preparedRequest.messagesPayload;
       const requestData: any = JSON.parse(JSON.stringify(preparedRequest.baseRequestBody));
       let providerRequest = preparedRequest.providerRequest;
@@ -755,6 +761,7 @@ export const createChatStreamHandler = (deps: ChatStreamRoutesDeps) => {
           streamProgressPersistIntervalMs: STREAM_PROGRESS_PERSIST_INTERVAL_MS,
           traceRecorder,
           idleTimeoutMs: traceDecision.config.idleTimeoutMs,
+          heartbeatIntervalMs: streamConfig.heartbeatIntervalMs,
           maxConcurrentStreams: resolvedMaxConcurrentStreams,
           concurrencyErrorMessage,
           ragService: sessionRagService, // 传递 RAG 服务实例
@@ -845,13 +852,6 @@ export const createChatStreamHandler = (deps: ChatStreamRoutesDeps) => {
         }
         return streamCancelled;
       };
-      // 读取系统设置（若存在则覆盖环境变量），用于网络稳定性与 usage 行为。
-      // 所有流式配置收敛到 StreamConfigResolver，避免 chat/battle/share 各自解析。
-      const normalizedSysMap = Object.fromEntries(
-        Object.entries(sysMap).map(([key, value]) => [key, value === '' ? undefined : value]),
-      )
-      const streamConfig = resolveStreamConfig({ sysMap: normalizedSysMap })
-
       // usage 透出与透传
       let USAGE_EMIT = streamConfig.usageEmit;
       let USAGE_PROVIDER_ONLY = streamConfig.usageProviderOnly;

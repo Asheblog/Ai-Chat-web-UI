@@ -21,14 +21,6 @@ const tryParseJson = (value: string): Record<string, unknown> | null => {
   }
 }
 
-const pushSsePayload = (
-  controller: ReadableStreamDefaultController<Uint8Array>,
-  encoder: { encode: (value?: string) => Uint8Array },
-  payload: unknown,
-) => {
-  controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`))
-}
-
 export const proxyChatStreamToExecution = (
   options: ProxyChatStreamToExecutionOptions,
 ): Response => {
@@ -52,18 +44,33 @@ export const proxyChatStreamToExecution = (
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
   const reader = legacyResponse.body.getReader()
+  let downstreamClosed = false
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       let buffer = ''
       let terminalEmitted = false
 
+      const safeEnqueueText = (text: string): boolean => {
+        if (downstreamClosed) return false
+        try {
+          controller.enqueue(encoder.encode(text))
+          return true
+        } catch {
+          downstreamClosed = true
+          return false
+        }
+      }
+
+      const pushSsePayload = (payload: unknown) =>
+        safeEnqueueText(`data: ${JSON.stringify(payload)}\n\n`)
+
       const emitEvents = async (events: ExecutionSseEvent[]) => {
         for (const event of events) {
           if (event.type === 'complete') {
             terminalEmitted = true
           }
-          pushSsePayload(controller, encoder, event)
+          pushSsePayload(event)
           if (onEvent) {
             await onEvent(event)
           }
@@ -81,7 +88,11 @@ export const proxyChatStreamToExecution = (
               const rawLine = buffer.slice(0, newlineIndex)
               buffer = buffer.slice(newlineIndex + 1)
               const line = rawLine.replace(/\r$/, '')
-              if (!line || line.startsWith(':')) continue
+              if (!line) continue
+              if (line.startsWith(':')) {
+                safeEnqueueText(`${line}\n\n`)
+                continue
+              }
               if (!line.startsWith('data:')) continue
               const payloadRaw = line.slice(5).trimStart()
               if (!payloadRaw) continue
@@ -104,8 +115,12 @@ export const proxyChatStreamToExecution = (
           const fallbackEvents = bridge.consume({ type: 'complete' })
           await emitEvents(fallbackEvents)
         }
-        controller.enqueue(encoder.encode('data: [DONE]\n\n'))
-        controller.close()
+        safeEnqueueText('data: [DONE]\n\n')
+        if (!downstreamClosed) {
+          try {
+            controller.close()
+          } catch {}
+        }
       } catch (error) {
         try {
           const events = bridge.consume({
@@ -113,14 +128,25 @@ export const proxyChatStreamToExecution = (
             error: error instanceof Error ? error.message : 'Stream proxy failed',
           })
           await emitEvents(events)
-          controller.enqueue(encoder.encode('data: [DONE]\n\n'))
-          controller.close()
+          safeEnqueueText('data: [DONE]\n\n')
+          if (!downstreamClosed) {
+            try {
+              controller.close()
+            } catch {}
+          }
         } catch {
-          controller.error(error)
+          if (!downstreamClosed) {
+            try {
+              controller.error(error)
+            } catch {}
+          }
         }
       } finally {
         reader.releaseLock()
       }
+    },
+    cancel() {
+      downstreamClosed = true
     },
   })
 

@@ -192,3 +192,29 @@ describe('removed fake stop endpoint', () => {
     expect(getStreamMetaByKey('client:client-stop-6')).toBeNull()
   })
 })
+
+describe('POST /stream/cancel', () => {
+  it('aborts runController even when provider controller is null during tool execution', async () => {
+    const meta = registerStreamMeta({
+      sessionId: 12,
+      actorIdentifier: 'user:1',
+      clientMessageId: 'client-cancel-1',
+      assistantMessageId: 120,
+    })
+    if (!meta) throw new Error('failed to register stream meta')
+    expect(meta.controller).toBeNull()
+    expect(meta.runController.signal.aborted).toBe(false)
+
+    const app = makeApp()
+    const res = await app.request('http://localhost/stream/cancel', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 12, clientMessageId: 'client-cancel-1' }),
+    })
+
+    expect(res.status).toBe(200)
+    expect(meta.cancelled).toBe(true)
+    expect(meta.runController.signal.aborted).toBe(true)
+    releaseStreamMeta(meta)
+  })
+})
