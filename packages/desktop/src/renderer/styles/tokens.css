@@ -1,0 +1,128 @@
+:root {
+  color-scheme: light;
+
+  /* Ink & Mist Light Palette */
+  --bg: #F6F6F2;
+  --bg-alt: #F0F0EC;
+  --surface: #FFFFFF;
+  --surface-subtle: #F0F0EC;
+  --surface-hover: #EAEAE4;
+  --fg: #14161A;
+  --muted-fg: #41464E;
+  --tertiary-fg: #6A6E72;
+  --border: #E6E6DF;
+  --border-strong: #D8D8CE;
+
+  /* Signal (Celadon) & Ink Action */
+  --primary: #0F766E;
+  --primary-pressed: #0B5F58;
+  --primary-fg: #FFFFFF;
+  --primary-surface: #E7F4F1;
+  --signal-text: #0B5B55;
+  --ink-btn-bg: #14161A;
+  --ink-btn-hover: #252930;
+  --ink-btn-fg: #FFFFFF;
+
+  /* Chat & Code Surfaces */
+  --user-bubble: #F0F0EC;
+  --code-bg: #F3F3EE;
+  --code-header: #EAEAE3;
+  --input-bg: #FFFFFF;
+  --avatar-bg: #E7F4F1;
+  --switch-track-off: #C9CBC3;
+  --switch-thumb: #FFFFFF;
+
+  /* Semantic Status */
+  --danger: #BF3B2C;
+  --danger-surface: #FDF2F1;
+  --success: #15803D;
+  --success-surface: #ECFDF3;
+  --warning: #A16207;
+  --warning-surface: #FEF9EC;
+  --scrim: rgba(15, 20, 18, 0.42);
+
+  /* Highlight.js Light Syntax Tokens */
+  --hljs-fg: #1F2328;
+  --hljs-comment: #6A6E72;
+  --hljs-keyword: #0F766E;
+  --hljs-string: #15803D;
+  --hljs-number: #A16207;
+  --hljs-title: #1D4ED8;
+  --hljs-attr: #7C3AED;
+  --hljs-built-in: #B45309;
+  --hljs-tag: #0F766E;
+  --hljs-deletion: #BF3B2C;
+
+  /* Typography & Layout (ADR-0041 / ADR-0042) */
+  --font-ui: "Source Sans 3", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI",
+    "Microsoft YaHei", "HarmonyOS Sans SC", "Noto Sans CJK SC", "Source Han Sans SC",
+    "WenQuanYi Micro Hei", -apple-system, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas,
+    "Liberation Mono", "Courier New", monospace;
+  --titlebar-height: 44px;
+  --sidebar-width: 276px;
+  --chat-max-width: 860px;
+
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-pill: 999px;
+}
+
+:root.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Ink & Mist Dark Palette (Ink-green night canvas) */
+  --bg: #0D0F0B;
+  --bg-alt: #131610;
+  --surface: #131610;
+  --surface-subtle: #1A1E16;
+  --surface-hover: #22271D;
+  --fg: #ECEEE7;
+  --muted-fg: #B3B8AC;
+  --tertiary-fg: #9BA095;
+  --border: #2C3326;
+  --border-strong: #434C3B;
+
+  /* Signal (Celadon) & Ink Action */
+  --primary: #36D3C4;
+  --primary-pressed: #2AC0B2;
+  --primary-fg: #0D0F0B;
+  --primary-surface: #16302D;
+  --signal-text: #62E3D7;
+  --ink-btn-bg: #ECEEE7;
+  --ink-btn-hover: #DCE0D5;
+  --ink-btn-fg: #0D0F0B;
+
+  /* Chat & Code Surfaces */
+  --user-bubble: #22271D;
+  --code-bg: #171B13;
+  --code-header: #1F241A;
+  --input-bg: #131610;
+  --avatar-bg: #16302D;
+  --switch-track-off: #3E4638;
+  --switch-thumb: #FFFFFF;
+
+  /* Semantic Status */
+  --danger: #E06B5E;
+  --danger-surface: #321614;
+  --success: #69CE8D;
+  --success-surface: #122B1B;
+  --warning: #D9A04A;
+  --warning-surface: #2E2211;
+  --scrim: rgba(0, 0, 0, 0.64);
+
+  /* Highlight.js Dark Syntax Tokens */
+  --hljs-fg: #E2E6DC;
+  --hljs-comment: #8D9486;
+  --hljs-keyword: #36D3C4;
+  --hljs-string: #7EE09F;
+  --hljs-number: #E6B768;
+  --hljs-title: #7BB7F7;
+  --hljs-attr: #C4A5FF;
+  --hljs-built-in: #F0A868;
+  --hljs-tag: #62E3D7;
+  --hljs-deletion: #E06B5E;
+}

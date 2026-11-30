@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- feat(desktop): 桌面客户端重构为 v1.0.0 独立 Ink & Mist 原生应用——将 `packages/desktop` 从远程 `WebContentsView` 站点外壳升级为基于 React 18 + Vite + TypeScript 的本地原生应用，复用 `@aichat/shared`（SSE 解析、CoT 时间轴、流式归约、品牌主题、LaTeX 归一化、设置编解码、图片限制与搜索范围契约）；主进程通过 `session.fromPartition('desktop-api').fetch` 提供 CORS-free API / SSE 与 `aichat-media://` 媒体代理（支持 `ENABLE_CORS=false` 自部署与重定向同源 Bearer 护栏），使用 `safeStorage` 按服务器档案加密隔离保存 Bearer 令牌，支持多服务器管理与旧版 `server.json` 一次性迁移；补齐模型与 6 档推理深度选择器、CoT 时间轴与详情弹窗、Stop Tools、深度研究计划确认、Markdown / 本地 KaTeX / 代码高亮、图片粘贴与文件拖放上传、工作区/RAG 文档及知识库/Skill/MCP 扩展管理、桌面快捷键与失焦通知。旧版托管外壳代码、`ui/` 与 `node --test` 用例已移除，CI/Release 工作流新增 `@aichat/shared` 构建与 `type-check` 门禁，继续按 ADR-0050 输出未签名 Windows x64 NSIS / macOS arm64 DMG 产物；升级后首次启动将自动把旧 `server.json` 迁入 `server-profiles.json`（需重新通过账号登录写入 `safeStorage` 令牌）。见 ADR-0053（替代 ADR-0049 托管形态）。
+
 - BREAKING: 桌面正式发布改为不签名——`desktop-release.yml` 删除两端 secret 预检、Windows `Verify Authenticode signatures` 与 macOS 签名/公证校验，构建改用 `CSC_IDENTITY_AUTO_DISCOVERY=false`、macOS 去掉 `-c.mac.notarize=true`，两个 job 名标注 (unsigned)；`desktop-signing-windows` / `desktop-signing-macos` 两个 Environment 与 7 个 Secret 名称保留（凭据留空），`desktop-v*` Tag 门禁继续生效。行为变化：Release 产物未签名，Windows 需过 SmartScreen、macOS 需在「系统设置 → 隐私与安全性」放行，且不再有可验证的发布者身份。无数据迁移。见 ADR-0050
 
 - fix: 修复 OpenAI Responses 会话追问返回 400——历史助手消息中的纯文本块改用 `output_text`；用户消息继续使用 `input_text`，图片和工具结果格式不变。无数据迁移。

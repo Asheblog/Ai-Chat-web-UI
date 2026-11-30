@@ -1,10 +1,10 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # 桌面端复用已部署的 Web 界面，测试包和签名发布分开
 
-> 正式发布已改为不签名、不公证（缺少签名凭据），见 [ADR 0050](0050-desktop-release-ships-unsigned-artifacts.md)。本文中「两端签名校验通过后才发布」一条随之失效，其余结论不变。
+> **已被 [ADR 0053](0053-desktop-standalone-ink-mist-client.md) 替代**：自桌面端 1.0.0 起，`packages/desktop` 已重构为基于本地 React 18 / Vite 渲染器、Ink & Mist 界面与主进程 `safeStorage` + API/SSE 代理的独立原生客户端，不再通过 `WebContentsView` 挂载远程 Web 界面或依赖 Cookie 登录。本文保留作为历史决策参考；其中「PR/main 测试包与 `desktop-v*` 正式发布分离」及 [ADR 0050](0050-desktop-release-ships-unsigned-artifacts.md) 的未签名构建约束继续沿用。
 
 Windows x64 与 Apple Silicon macOS 通过 Electron 加载已部署的 AI Chat 站点。桌面包只实现窗口、连接、恢复与系统集成；聊天、登录和管理继续由 Web 端提供。相比维护一套桌面业务界面，这让站点和客户端独立升级，也无需让客户端保存密码或另取 API Token。
 

@@ -282,7 +282,8 @@ function pendingImageBytes(image: PendingImageAttachment): number {
 
 export function pickedFileToImageAsset(file: PickedFile): PickedImageAsset {
   const base64 = file.base64 ?? "";
-  const mime = normalizeImageMime(file.mimeType) ?? detectImageMimeFromBase64(base64) ?? "image/png";
+  const mime =
+    detectImageMimeFromBase64(base64) ?? normalizeImageMime(file.mimeType) ?? "image/png";
   const uri = base64 ? `data:${mime};base64,${base64}` : file.filePath ?? file.name;
   return {
     uri,
@@ -292,6 +293,72 @@ export function pickedFileToImageAsset(file: PickedFile): PickedImageAsset {
     width: file.width,
     height: file.height,
   };
+}
+
+export function fileBytesToBase64(input: Uint8Array | ArrayBuffer): string {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.length === 0) return "";
+  const CHUNK_SIZE = 0x4000;
+  const parts: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += CHUNK_SIZE) {
+    const slice = bytes.subarray(offset, offset + CHUNK_SIZE);
+    parts.push(String.fromCharCode(...slice));
+  }
+  const binary = parts.join("");
+  if (typeof btoa === "function") {
+    return btoa(binary);
+  }
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(bytes).toString("base64");
+  }
+  throw new Error("Base64 encoding is not supported in this environment.");
+}
+
+export function dataUrlToPickedImageAsset(
+  dataUrl: string | null | undefined,
+  options?: {
+    fileName?: string | null;
+    width?: number | null;
+    height?: number | null;
+  },
+): PickedImageAsset | null {
+  const parsed = parseImageDataUri(dataUrl);
+  if (!parsed || !parsed.isBase64) return null;
+  const cleanBase64 = parsed.data.replace(/\s+/g, "");
+  if (!cleanBase64) return null;
+  const mimeType = detectImageMimeFromBase64(cleanBase64) ?? parsed.mimeType;
+  if (!mimeType) return null;
+  return {
+    uri: `data:${mimeType};base64,${cleanBase64}`,
+    base64: cleanBase64,
+    mimeType,
+    fileName: options?.fileName ?? undefined,
+    width: options?.width ?? null,
+    height: options?.height ?? null,
+  };
+}
+
+export const MAX_PENDING_IMAGES = DEFAULT_CHAT_IMAGE_LIMITS.maxCount;
+
+/**
+ * 合并待发送图片：按 id 去重，current 优先。
+ */
+export function mergePendingImages(
+  current: readonly PendingImageAttachment[],
+  incoming: readonly PendingImageAttachment[],
+  limit: number = MAX_PENDING_IMAGES,
+): PendingImageAttachment[] {
+  const merged: PendingImageAttachment[] = [];
+  const seen = new Set<string>();
+
+  for (const image of [...current, ...incoming]) {
+    if (seen.has(image.id)) continue;
+    if (merged.length >= limit) break;
+    seen.add(image.id);
+    merged.push(image);
+  }
+
+  return merged;
 }
 
 export function countExistingImages(existing: ExistingImageState): number {

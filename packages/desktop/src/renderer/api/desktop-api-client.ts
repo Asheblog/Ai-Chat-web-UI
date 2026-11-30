@@ -162,9 +162,10 @@ export class DesktopApiClient {
     if (apiBridge) {
       return apiBridge.resolveMediaUrl(this.profileId, rawUrl, this.endpoint);
     }
-    if (!rawUrl) return "";
-    if (/^(?:https?:|data:|blob:)/i.test(rawUrl)) return rawUrl;
-    return rawUrl.startsWith("/") ? `${this.endpoint}${rawUrl}` : `${this.endpoint}/${rawUrl}`;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return "";
+    if (/^(?:https?:|data:|blob:|aichat-media:)/i.test(trimmed)) return trimmed;
+    return trimmed.startsWith("/") ? `${this.endpoint}${trimmed}` : `${this.endpoint}/${trimmed}`;
   }
 
   async getBranding(): Promise<BrandingInfo> {
@@ -189,7 +190,7 @@ export class DesktopApiClient {
       const raw = await this.request<Record<string, unknown> | null>("/api/settings/system", {
         authenticated: true,
       });
-      if (!raw || typeof raw !== "object") return null;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
       return normalizeSystemSettings(raw);
     } catch (error) {
       if (error instanceof DesktopApiError && (error.status === 404 || error.status === 403)) {
@@ -360,6 +361,8 @@ export class DesktopApiClient {
     const queue: ProxyStreamEvent[] = [];
     let notify: (() => void) | null = null;
     let finished = false;
+    let startSettled = false;
+    let abortSent = false;
     let aborted = Boolean(options.signal?.aborted);
 
     const wake = () => {
@@ -368,6 +371,12 @@ export class DesktopApiClient {
         notify = null;
         fn();
       }
+    };
+
+    const sendStreamAbort = () => {
+      if (abortSent || finished || !startSettled) return;
+      abortSent = true;
+      void apiBridge.streamAbort(streamId);
     };
 
     const unsubscribe = apiBridge.onStreamEvent((event) => {
@@ -381,7 +390,7 @@ export class DesktopApiClient {
 
     const onAbort = () => {
       aborted = true;
-      void apiBridge.streamAbort(streamId);
+      sendStreamAbort();
       wake();
     };
     options.signal?.addEventListener("abort", onAbort, { once: true });
@@ -391,37 +400,67 @@ export class DesktopApiClient {
         throw createAbortError();
       }
 
-      const startResult = await apiBridge.streamStart({
-        streamId,
-        profileId: this.profileId,
-        endpoint: this.endpoint,
-        path: "/api/chat/stream",
-        body: options.body,
-        allowInsecure: this.allowInsecure,
-      });
+      let startResult: Awaited<ReturnType<DesktopBridge["api"]["streamStart"]>>;
+      try {
+        startResult = await apiBridge.streamStart({
+          streamId,
+          profileId: this.profileId,
+          endpoint: this.endpoint,
+          path: "/api/chat/stream",
+          body: options.body,
+          allowInsecure: this.allowInsecure,
+        });
+      } catch (error) {
+        if (aborted) {
+          throw createAbortError();
+        }
+        throw error;
+      }
 
       if (!startResult.ok) {
+        finished = true;
+        if (aborted) {
+          throw createAbortError();
+        }
         if (startResult.unauthorized || startResult.status === 401) {
           await this.onUnauthorized?.();
-          throw new UnauthorizedApiError(startResult.message);
+          throw new UnauthorizedApiError(startResult.message || undefined);
         }
         throw new DesktopApiError(startResult.message, startResult.status);
+      }
+
+      startSettled = true;
+      if (aborted) {
+        sendStreamAbort();
+        throw createAbortError();
       }
 
       let completed = false;
       let terminated = false;
 
       while (!terminated) {
+        if (aborted) {
+          throw createAbortError();
+        }
+
         while (queue.length > 0) {
+          if (aborted) {
+            throw createAbortError();
+          }
+
           const event = queue.shift()!;
           if (event.type === "line") {
             const parsed = parseStreamLines(`${event.line}\n`);
             completed ||= parsed.completed;
             for (const chunk of parsed.chunks) {
               yield chunk;
+              if (aborted) {
+                throw createAbortError();
+              }
             }
             if (parsed.terminated) {
               terminated = true;
+              finished = true;
               break;
             }
           } else if (event.type === "chunk") {
@@ -429,14 +468,24 @@ export class DesktopApiClient {
               completed = true;
             }
             yield event.chunk;
+            if (aborted) {
+              throw createAbortError();
+            }
+            if (event.chunk.type === "error") {
+              terminated = true;
+              finished = true;
+              break;
+            }
           } else if (event.type === "end") {
             completed ||= Boolean(event.completed);
             terminated = true;
+            finished = true;
             break;
           } else if (event.type === "error") {
+            finished = true;
             if (event.unauthorized || event.status === 401) {
               await this.onUnauthorized?.();
-              throw new UnauthorizedApiError(event.message);
+              throw new UnauthorizedApiError(event.message || undefined);
             }
             throw new DesktopApiError(event.message, event.status);
           }
@@ -463,9 +512,7 @@ export class DesktopApiClient {
     } finally {
       options.signal?.removeEventListener("abort", onAbort);
       unsubscribe();
-      if (!finished) {
-        void apiBridge.streamAbort(streamId);
-      }
+      sendStreamAbort();
     }
   }
 
@@ -642,7 +689,7 @@ export class DesktopApiClient {
     if (!response.ok) {
       if (response.unauthorized || response.status === 401) {
         await this.onUnauthorized?.();
-        throw new UnauthorizedApiError(response.message);
+        throw new UnauthorizedApiError(response.message || undefined);
       }
       throw new DesktopApiError(response.message, response.status);
     }
@@ -663,8 +710,10 @@ export class DesktopApiClient {
 
     if (!response.ok) {
       if (response.unauthorized || response.status === 401) {
-        await this.onUnauthorized?.();
-        throw new UnauthorizedApiError(response.message);
+        if (options.authenticated) {
+          await this.onUnauthorized?.();
+        }
+        throw new UnauthorizedApiError(response.message || undefined);
       }
       throw new DesktopApiError(response.message, response.status);
     }

@@ -1,7 +1,738 @@
+import { KeyRound, Loader2, RefreshCw, Server } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  AuthSession,
+  DesktopPreferences,
+  ResolvedColorScheme,
+  ServerProfile,
+} from "../shared/types";
+import { DesktopApiClient } from "./api/desktop-api-client";
+import { AuthScreen } from "./components/AuthScreen";
+import { EndpointScreen, type EndpointSaveState } from "./components/EndpointScreen";
+import { ServerManagerModal } from "./components/ServerManagerModal";
+import { TitleBar } from "./components/TitleBar";
+import { WorkspaceView } from "./components/WorkspaceView";
+import { Button } from "./components/common/Primitives";
+import {
+  isRestorePending,
+  isSessionBoundToProfile,
+  shouldClearLiveSession,
+  shouldDiscardStoredToken,
+  type AuthedSession,
+} from "./domain/auth-session-state";
+import {
+  DEFAULT_DESKTOP_PREFERENCES,
+  loadDesktopPreferences,
+  saveDesktopPreferences,
+} from "./domain/preferences";
+import {
+  checkServerHealth,
+  DEFAULT_ENDPOINT_PROTOCOL,
+  extractProtocolFromInput,
+  parseEndpointInput,
+  resolveEndpointDraft,
+  type EndpointProtocol,
+} from "./domain/server-endpoint";
+import {
+  loadServerProfilesState,
+  removeServerProfile,
+  saveServerProfilesState,
+  updateServerProfileBranding,
+  upsertServerProfile,
+} from "./domain/server-profiles";
+import { applyThemeToDocument, createTheme, resolveColorScheme } from "./domain/theme";
+
+type ProfileSelection = Awaited<ReturnType<typeof loadServerProfilesState>>;
+
+function readSystemScheme(): ResolvedColorScheme {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return "light";
+  }
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
 export function App() {
+  const [preferences, setPreferences] = useState<DesktopPreferences>(DEFAULT_DESKTOP_PREFERENCES);
+  const preferencesRef = useRef<DesktopPreferences>(DEFAULT_DESKTOP_PREFERENCES);
+  const [systemScheme, setSystemScheme] = useState<ResolvedColorScheme>(() => readSystemScheme());
+  const [platform, setPlatform] = useState<string>("win32");
+  const [desktopVersion, setDesktopVersion] = useState<string>("1.0.0");
+
+  const [profiles, setProfiles] = useState<ServerProfile[]>([]);
+  const profilesRef = useRef<ServerProfile[]>([]);
+  const [activeProfileId, setActiveProfileIdState] = useState<string | null>(null);
+  const activeProfileIdRef = useRef<string | null>(null);
+  const profileWrites = useRef(Promise.resolve());
+  const latestBrandingRequest = useRef(0);
+
+  const [isEditingEndpoint, setIsEditingEndpoint] = useState(true);
+  const [isLoadingStored, setIsLoadingStored] = useState(true);
+
+  const [endpointProtocol, setEndpointProtocol] = useState<EndpointProtocol>(
+    DEFAULT_ENDPOINT_PROTOCOL,
+  );
+  const [endpointInput, setEndpointInput] = useState("");
+  const [saveState, setSaveState] = useState<EndpointSaveState>("idle");
+  const pendingEndpointSave = useRef<{ committing: boolean } | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  const [session, setSession] = useState<AuthedSession | null>(null);
+  const sessionRef = useRef<AuthedSession | null>(null);
+  const [restoredProfileId, setRestoredProfileId] = useState<string | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [restoreNonce, setRestoreNonce] = useState(0);
+
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [serverManagerOpen, setServerManagerOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 768 : true,
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const activeProfile = useMemo(
+    () => profiles.find((p) => p.id === activeProfileId) ?? null,
+    [activeProfileId, profiles],
+  );
+  const activeEndpoint = activeProfile?.endpoint ?? null;
+  const activeAllowInsecure = activeProfile?.allowInsecure;
+
+  const resolvedScheme = useMemo(
+    () => resolveColorScheme(preferences.themeMode, systemScheme),
+    [preferences.themeMode, systemScheme],
+  );
+  const theme = useMemo(
+    () =>
+      createTheme(
+        resolvedScheme,
+        preferences.syncServerBrand ? activeProfile?.brandTheme : null,
+      ),
+    [activeProfile?.brandTheme, preferences.syncServerBrand, resolvedScheme],
+  );
+
+  useEffect(() => {
+    applyThemeToDocument(theme);
+    void window.aichatDesktop?.window?.setTheme?.({
+      mode: preferences.themeMode,
+      scheme: resolvedScheme,
+    });
+  }, [preferences.themeMode, resolvedScheme, theme]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const listener = (event: MediaQueryListEvent) => {
+      setSystemScheme(event.matches ? "dark" : "light");
+    };
+    media.addEventListener?.("change", listener);
+    return () => media.removeEventListener?.("change", listener);
+  }, []);
+
+  const replaceEndpointDraft = useCallback(() => {
+    if (pendingEndpointSave.current?.committing) return false;
+    pendingEndpointSave.current = null;
+    setSaveState("idle");
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    return true;
+  }, []);
+
+  const applyEndpointDraft = useCallback(
+    (rawEndpoint: string, fallbackProtocol: EndpointProtocol = DEFAULT_ENDPOINT_PROTOCOL) => {
+      const parsed = parseEndpointInput(rawEndpoint, fallbackProtocol);
+      setEndpointProtocol(parsed.protocol);
+      setEndpointInput(parsed.hostInput);
+    },
+    [],
+  );
+
+  const setActiveProfileId = useCallback((profileId: string | null) => {
+    activeProfileIdRef.current = profileId;
+    setActiveProfileIdState(profileId);
+  }, []);
+
+  const applySession = useCallback((next: AuthedSession | null) => {
+    sessionRef.current = next;
+    setSession(next);
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = window.aichatDesktop?.auth?.onUnauthorized?.(({ profileId, cleared }) => {
+      if (cleared === false) return;
+      if (shouldClearLiveSession(activeProfileIdRef.current, profileId)) {
+        applySession(null);
+      }
+    });
+    return () => {
+      unsubscribe?.();
+    };
+  }, [applySession]);
+
+  const apiClient = useMemo(() => {
+    if (!activeEndpoint || !activeProfileId) return null;
+    return new DesktopApiClient({
+      profileId: activeProfileId,
+      endpoint: activeEndpoint,
+      allowInsecure: activeAllowInsecure,
+    });
+  }, [activeAllowInsecure, activeEndpoint, activeProfileId]);
+
+  const saveProfiles = useCallback(
+    (update: (current: ProfileSelection) => ProfileSelection | null) => {
+      const write = profileWrites.current.then(async () => {
+        const next = update({
+          profiles: profilesRef.current,
+          activeProfileId: activeProfileIdRef.current,
+        });
+        if (!next) return null;
+        await saveServerProfilesState(next.profiles, next.activeProfileId);
+        profilesRef.current = next.profiles;
+        setProfiles(next.profiles);
+        if (next.activeProfileId !== activeProfileIdRef.current) {
+          applySession(null);
+          setRestoreError(null);
+          setSettingsOpen(false);
+          setActiveProfileId(next.activeProfileId);
+        }
+        return next;
+      });
+      profileWrites.current = write.then(
+        () => undefined,
+        () => undefined,
+      );
+      return write;
+    },
+    [applySession, setActiveProfileId],
+  );
+
+  const refreshProfileBranding = useCallback(
+    async (
+      client: DesktopApiClient,
+      profileId: string,
+      isCancelled: () => boolean,
+      markConnected = false,
+    ) => {
+      const request = ++latestBrandingRequest.current;
+      try {
+        const branding = await client.getBranding();
+        await saveProfiles((current) => {
+          if (
+            isCancelled() ||
+            current.activeProfileId !== profileId ||
+            request !== latestBrandingRequest.current
+          ) {
+            return null;
+          }
+          const updated = updateServerProfileBranding(
+            current.profiles,
+            profileId,
+            branding,
+            markConnected,
+          );
+          return updated === current.profiles ? null : { ...current, profiles: updated };
+        });
+      } catch {
+        // Keep cached branding if refresh fails
+      }
+    },
+    [saveProfiles],
+  );
+
+  useEffect(() => {
+    let mounted = true;
+    async function bootstrap() {
+      try {
+        const [prefs, profileState, appInfo] = await Promise.all([
+          loadDesktopPreferences(),
+          loadServerProfilesState(),
+          window.aichatDesktop?.app?.getInfo?.().catch(() => null) ?? Promise.resolve(null),
+        ]);
+        if (!mounted) return;
+
+        preferencesRef.current = prefs;
+        setPreferences(prefs);
+
+        if (appInfo?.platform) setPlatform(appInfo.platform);
+        if (appInfo?.version) setDesktopVersion(appInfo.version);
+
+        profilesRef.current = profileState.profiles;
+        setProfiles(profileState.profiles);
+        setActiveProfileId(profileState.activeProfileId);
+
+        const active = profileState.profiles.find((p) => p.id === profileState.activeProfileId);
+        if (active) {
+          applyEndpointDraft(active.endpoint);
+          setIsEditingEndpoint(false);
+        }
+      } catch {
+        if (mounted) {
+          setErrorMessage("读取本地配置失败，请重新输入服务端地址。");
+        }
+      } finally {
+        if (mounted) {
+          setIsLoadingStored(false);
+        }
+      }
+    }
+    void bootstrap();
+    return () => {
+      mounted = false;
+    };
+  }, [applyEndpointDraft, setActiveProfileId]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    if (!apiClient || !activeProfileId || !activeEndpoint || isEditingEndpoint) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const profileId = activeProfileId;
+    const client = apiClient;
+
+    if (!isSessionBoundToProfile(sessionRef.current, profileId)) {
+      applySession(null);
+    }
+    setRestoreError(null);
+
+    async function restoreSession() {
+      try {
+        const hasTokenPromise =
+          window.aichatDesktop?.auth?.hasToken?.(profileId) ?? Promise.resolve(false);
+        const [tokenResult] = await Promise.allSettled([
+          hasTokenPromise,
+          refreshProfileBranding(client, profileId, () => cancelled, true),
+        ]);
+        if (cancelled || activeProfileIdRef.current !== profileId) return;
+
+        const hasToken = tokenResult.status === "fulfilled" && tokenResult.value === true;
+        if (!hasToken) return;
+
+        const user = await client.getCurrentUser();
+        if (cancelled || activeProfileIdRef.current !== profileId) return;
+        applySession({ profileId, token: "__keychain__", user });
+      } catch (error) {
+        if (cancelled) return;
+        if (shouldDiscardStoredToken(error)) {
+          return;
+        }
+        setRestoreError("暂时无法连接服务器验证登录状态，请检查网络后重试。");
+      } finally {
+        if (!cancelled) {
+          setRestoredProfileId(profileId);
+        }
+      }
+    }
+
+    void restoreSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeEndpoint,
+    activeProfileId,
+    apiClient,
+    applySession,
+    isEditingEndpoint,
+    refreshProfileBranding,
+    restoreNonce,
+  ]);
+
+  useEffect(() => {
+    if (isEditingEndpoint || !apiClient || !activeProfileId) return;
+    let cancelled = false;
+    const profileId = activeProfileId;
+    const unsubscribe = window.aichatDesktop?.window?.onFocus?.(() => {
+      void refreshProfileBranding(apiClient, profileId, () => cancelled);
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, [activeProfileId, apiClient, isEditingEndpoint, refreshProfileBranding]);
+
+  const handleUpdatePreferences = useCallback((patch: Partial<DesktopPreferences>) => {
+    const next = { ...preferencesRef.current, ...patch };
+    preferencesRef.current = next;
+    setPreferences(next);
+    void saveDesktopPreferences(next).catch(() => undefined);
+  }, []);
+
+  const normalizedPreview = useMemo(
+    () => resolveEndpointDraft(endpointProtocol, endpointInput),
+    [endpointInput, endpointProtocol],
+  );
+  const canSubmit = saveState !== "checking" && saveState !== "saving" && normalizedPreview.ok;
+
+  const handleSaveEndpoint = useCallback(async () => {
+    if (pendingEndpointSave.current) return;
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    const validation = resolveEndpointDraft(endpointProtocol, endpointInput);
+    if (!validation.ok) {
+      setErrorMessage(validation.message);
+      return;
+    }
+
+    const request = { committing: false };
+    pendingEndpointSave.current = request;
+    setSaveState("checking");
+    const health = await checkServerHealth(validation.endpoint);
+    if (pendingEndpointSave.current !== request) return;
+    if (!health.ok) {
+      pendingEndpointSave.current = null;
+      setSaveState("idle");
+      setErrorMessage(health.message);
+      return;
+    }
+
+    try {
+      const tempClient = new DesktopApiClient({
+        profileId: "__probe__",
+        endpoint: health.endpoint,
+        allowInsecure: health.allowInsecure,
+      });
+      const branding =
+        health.branding !== undefined
+          ? health.branding
+          : await tempClient.getBranding().catch(() => null);
+      if (pendingEndpointSave.current !== request) return;
+      const saved = await saveProfiles((current) => {
+        if (pendingEndpointSave.current !== request) return null;
+        request.committing = true;
+        setSaveState("saving");
+        const { profiles: nextProfiles, profile } = upsertServerProfile(current.profiles, {
+          endpoint: health.endpoint,
+          branding,
+          allowInsecure: health.allowInsecure,
+        });
+        return { profiles: nextProfiles, activeProfileId: profile.id };
+      });
+      if (!saved) return;
+
+      applyEndpointDraft(health.endpoint);
+      setIsEditingEndpoint(false);
+      setSaveState("saved");
+      setSuccessMessage("连接检测通过，服务端配置已保存。");
+    } catch {
+      if (pendingEndpointSave.current === request) {
+        setSaveState("idle");
+        setErrorMessage("服务端可达，但保存到本地失败，请重试。");
+      }
+    } finally {
+      if (pendingEndpointSave.current === request) {
+        pendingEndpointSave.current = null;
+      }
+    }
+  }, [applyEndpointDraft, endpointInput, endpointProtocol, saveProfiles]);
+
+  const handleSelectProfile = useCallback(
+    async (profile: ServerProfile) => {
+      if (!replaceEndpointDraft()) return;
+      try {
+        const next = await saveProfiles((current) =>
+          current.profiles.some((p) => p.id === profile.id)
+            ? { ...current, activeProfileId: profile.id }
+            : null,
+        );
+        if (!next) return;
+      } catch {
+        setErrorMessage("切换服务器失败：无法写入本地配置，请重试。");
+        return;
+      }
+
+      applyEndpointDraft(profile.endpoint);
+      setIsEditingEndpoint(false);
+      setSettingsOpen(false);
+      setErrorMessage(null);
+      setSuccessMessage(null);
+    },
+    [applyEndpointDraft, replaceEndpointDraft, saveProfiles],
+  );
+
+  const handleRemoveProfile = useCallback(
+    async (profileId: string) => {
+      if (!replaceEndpointDraft()) return;
+      try {
+        const next = await saveProfiles((current) =>
+          removeServerProfile(current.profiles, profileId, current.activeProfileId),
+        );
+        const nextActive = next?.profiles.find((p) => p.id === next.activeProfileId);
+        if (!nextActive) {
+          setIsEditingEndpoint(true);
+          setEndpointProtocol(DEFAULT_ENDPOINT_PROTOCOL);
+          setEndpointInput("");
+        }
+        setErrorMessage(null);
+        setSuccessMessage(null);
+        await window.aichatDesktop?.auth?.clearToken?.(profileId).catch(() => undefined);
+      } catch {
+        setErrorMessage("无法移除服务器：写入本地配置失败，请重试。");
+      }
+    },
+    [replaceEndpointDraft, saveProfiles],
+  );
+
+  const handleAuthenticated = useCallback(
+    async (authSession: AuthSession) => {
+      if (!activeProfileId) return;
+      const profileId = activeProfileId;
+
+      await window.aichatDesktop?.auth
+        ?.setToken?.(profileId, authSession.token)
+        .catch(() => undefined);
+      if (activeProfileIdRef.current !== profileId) return;
+
+      applySession({ profileId, token: authSession.token, user: authSession.user });
+      setRestoredProfileId(profileId);
+      setRestoreError(null);
+      setSettingsOpen(false);
+      setErrorMessage(null);
+      setSuccessMessage(null);
+    },
+    [activeProfileId, applySession],
+  );
+
+  const handleLogout = useCallback(async () => {
+    const profileId = activeProfileIdRef.current;
+    setIsLoggingOut(true);
+    try {
+      if (apiClient) {
+        await apiClient.logout();
+      }
+    } catch {
+      // clear local token first
+    } finally {
+      if (profileId) {
+        await window.aichatDesktop?.auth?.clearToken?.(profileId).catch(() => undefined);
+      }
+      applySession(null);
+      setRestoreError(null);
+      setSettingsOpen(false);
+      setIsLoggingOut(false);
+    }
+  }, [apiClient, applySession]);
+
+  const sessionBound = isSessionBoundToProfile(session, activeProfileId);
+  const restorePending =
+    !isEditingEndpoint &&
+    Boolean(activeProfile && apiClient) &&
+    !sessionBound &&
+    !restoreError &&
+    isRestorePending(restoredProfileId, activeProfileId);
+
+  const inWorkspace = Boolean(
+    !isLoadingStored &&
+      !restorePending &&
+      !isEditingEndpoint &&
+      activeProfile &&
+      apiClient &&
+      sessionBound &&
+      session,
+  );
+
+  const content = (() => {
+    if (isLoadingStored) {
+      return <LoadingView message="正在初始化 AIChat Desktop…" />;
+    }
+
+    if (restorePending) {
+      return <LoadingView message="正在验证服务端与登录状态…" />;
+    }
+
+    if (inWorkspace && activeProfile && apiClient && session) {
+      return (
+        <WorkspaceView
+          activeServer={activeProfile}
+          apiClient={apiClient}
+          desktopVersion={desktopVersion}
+          isLoggingOut={isLoggingOut}
+          onLogout={() => void handleLogout()}
+          onOpenServers={() => setServerManagerOpen(true)}
+          onSetSettingsOpen={setSettingsOpen}
+          onSetSidebarOpen={setSidebarOpen}
+          onUpdatePreferences={handleUpdatePreferences}
+          preferences={preferences}
+          settingsOpen={settingsOpen}
+          sidebarOpen={sidebarOpen}
+          user={session.user}
+        />
+      );
+    }
+
+    if (!isEditingEndpoint && activeProfile && apiClient) {
+      if (restoreError) {
+        return (
+          <RestoreFailureView
+            message={restoreError}
+            onEditServer={() => {
+              applyEndpointDraft(activeProfile.endpoint);
+              setIsEditingEndpoint(true);
+              setRestoreError(null);
+            }}
+            onRelogin={() => {
+              const profileId = activeProfileIdRef.current;
+              if (profileId) {
+                void window.aichatDesktop?.auth?.clearToken?.(profileId).catch(() => undefined);
+              }
+              applySession(null);
+              setRestoreError(null);
+              setRestoredProfileId(profileId);
+            }}
+            onRetry={() => {
+              setRestoreError(null);
+              setRestoredProfileId(null);
+              setRestoreNonce((value) => value + 1);
+            }}
+          />
+        );
+      }
+
+      return (
+        <AuthScreen
+          apiClient={apiClient}
+          brandName={activeProfile.brandText ?? null}
+          endpoint={activeProfile.endpoint}
+          onAuthenticated={handleAuthenticated}
+          onEditEndpoint={() => {
+            applyEndpointDraft(activeProfile.endpoint);
+            setIsEditingEndpoint(true);
+            setErrorMessage(null);
+            setSuccessMessage(null);
+          }}
+          serverName={activeProfile.name}
+        />
+      );
+    }
+
+    return (
+      <EndpointScreen
+        activeProfileId={activeProfileId}
+        brandName={
+          normalizedPreview.ok && normalizedPreview.endpoint === activeEndpoint
+            ? activeProfile?.brandText ?? null
+            : null
+        }
+        canSubmit={canSubmit}
+        endpointInput={endpointInput}
+        endpointProtocol={endpointProtocol}
+        errorMessage={errorMessage}
+        isLoadingStored={isLoadingStored}
+        normalizedPreview={normalizedPreview}
+        onCancelEdit={
+          activeProfile
+            ? () => {
+                if (replaceEndpointDraft()) setIsEditingEndpoint(false);
+              }
+            : undefined
+        }
+        onEndpointChange={(val) => {
+          if (!replaceEndpointDraft()) return;
+          const extracted = extractProtocolFromInput(val);
+          if (extracted) {
+            setEndpointProtocol(extracted.protocol);
+            setEndpointInput(extracted.hostInput);
+          } else {
+            setEndpointInput(val);
+          }
+        }}
+        onProtocolChange={(nextProtocol) => {
+          if (nextProtocol === endpointProtocol || !replaceEndpointDraft()) return;
+          setEndpointProtocol(nextProtocol);
+        }}
+        onRemoveProfile={(id) => void handleRemoveProfile(id)}
+        onSaveEndpoint={() => void handleSaveEndpoint()}
+        onSelectProfile={(p) => void handleSelectProfile(p)}
+        saveState={saveState}
+        savedProfiles={profiles}
+        successMessage={successMessage}
+      />
+    );
+  })();
+
   return (
-    <main>
-      <h1>AI Chat Desktop</h1>
-    </main>
+    <div className="app-shell">
+      <TitleBar
+        activeProfile={activeProfile}
+        onChangeThemeMode={(mode) => handleUpdatePreferences({ themeMode: mode })}
+        onOpenServers={() => setServerManagerOpen(true)}
+        onOpenSettings={() => setSettingsOpen((prev) => !prev)}
+        onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
+        platform={platform}
+        settingsActive={settingsOpen}
+        showSettingsButton={inWorkspace}
+        showSidebarToggle={inWorkspace && !settingsOpen}
+        sidebarOpen={sidebarOpen}
+        syncServerBrand={preferences.syncServerBrand}
+        themeMode={preferences.themeMode}
+      />
+      <main className="app-body">{content}</main>
+      <ServerManagerModal
+        activeProfileId={activeProfileId}
+        onAddNewServer={() => {
+          if (!replaceEndpointDraft()) return;
+          setEndpointProtocol(DEFAULT_ENDPOINT_PROTOCOL);
+          setEndpointInput("");
+          setIsEditingEndpoint(true);
+        }}
+        onClose={() => setServerManagerOpen(false)}
+        onRemoveProfile={(id) => void handleRemoveProfile(id)}
+        onSelectProfile={(p) => void handleSelectProfile(p)}
+        profiles={profiles}
+        visible={serverManagerOpen}
+      />
+    </div>
+  );
+}
+
+function LoadingView({ message }: { message: string }) {
+  return (
+    <div className="centered-page">
+      <div className="centered-state">
+        <Loader2 className="spin" color="var(--primary)" size={28} />
+        <p className="centered-state-desc">{message}</p>
+      </div>
+    </div>
+  );
+}
+
+function RestoreFailureView({
+  message,
+  onRetry,
+  onEditServer,
+  onRelogin,
+}: {
+  message: string;
+  onRetry: () => void;
+  onEditServer: () => void;
+  onRelogin: () => void;
+}) {
+  return (
+    <div className="centered-page">
+      <div className="centered-state">
+        <h2 className="centered-state-title">无法验证登录状态</h2>
+        <p className="centered-state-desc">{message}</p>
+        <div className="centered-state-actions">
+          <Button fullWidth icon={<RefreshCw size={15} />} label="重试" onClick={onRetry} />
+          <Button
+            fullWidth
+            icon={<Server size={15} />}
+            label="更换服务器"
+            onClick={onEditServer}
+            variant="secondary"
+          />
+          <Button
+            fullWidth
+            icon={<KeyRound size={15} />}
+            label="重新登录"
+            onClick={onRelogin}
+            variant="ghost"
+          />
+        </div>
+      </div>
+    </div>
   );
 }

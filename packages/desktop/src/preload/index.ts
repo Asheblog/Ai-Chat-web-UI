@@ -46,11 +46,23 @@ const bridge: DesktopBridge = {
     streamStart: (req) => ipcRenderer.invoke(IPC_CHANNELS.API_STREAM_START, req),
     streamAbort: (streamId) => ipcRenderer.invoke(IPC_CHANNELS.API_STREAM_ABORT, streamId),
     onStreamEvent: (cb) => subscribe(IPC_CHANNELS.API_STREAM_EVENT, cb),
-    resolveMediaUrl: (_profileId, rawUrl, endpoint) => {
-      if (!rawUrl) return "";
-      if (/^(?:https?:|data:|blob:)/i.test(rawUrl)) return rawUrl;
-      const base = endpoint.replace(/\/+$/, "");
-      return rawUrl.startsWith("/") ? `${base}${rawUrl}` : `${base}/${rawUrl}`;
+    resolveMediaUrl: (profileId, rawUrl, endpoint) => {
+      if (typeof rawUrl !== "string") return "";
+      const trimmed = rawUrl.trim();
+      if (!trimmed) return "";
+      if (/^(?:data:|blob:|aichat-media:)/i.test(trimmed)) return trimmed;
+
+      let resolvedUrl = trimmed;
+      if (!/^https?:\/\//i.test(trimmed)) {
+        if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith("//")) {
+          return "";
+        }
+        const base = typeof endpoint === "string" ? endpoint.trim().replace(/\/+$/, "") : "";
+        if (!base) return "";
+        resolvedUrl = trimmed.startsWith("/") ? `${base}${trimmed}` : `${base}/${trimmed}`;
+      }
+
+      return `aichat-media://asset?profileId=${encodeURIComponent(profileId)}&url=${encodeURIComponent(resolvedUrl)}`;
     },
   },
   native: {

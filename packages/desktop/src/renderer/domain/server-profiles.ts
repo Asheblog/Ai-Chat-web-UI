@@ -44,7 +44,13 @@ export async function loadServerProfilesState(
   const profiles = Array.isArray(state?.profiles)
     ? state.profiles.filter(
         (item): item is ServerProfile =>
-          Boolean(item && typeof item.id === "string" && typeof item.endpoint === "string"),
+          Boolean(
+            item &&
+              typeof item.id === "string" &&
+              item.id.trim().length > 0 &&
+              typeof item.endpoint === "string" &&
+              item.endpoint.trim().length > 0,
+          ),
       )
     : [];
   const activeProfileId =

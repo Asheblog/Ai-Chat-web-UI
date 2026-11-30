@@ -1,4 +1,5 @@
 import type { ProbeHealthResult } from "../../shared/ipc-contract";
+import type { BrandingInfo } from "../../shared/types";
 
 const HEALTH_PATH = "/api/settings/health";
 const HEALTH_CHECK_TIMEOUT_MS = 8000;
@@ -14,7 +15,12 @@ export type EndpointValidationResult =
   | { ok: false; message: string };
 
 export type HealthCheckResult =
-  | { ok: true; endpoint: string; allowInsecure?: boolean }
+  | {
+      ok: true;
+      endpoint: string;
+      allowInsecure?: boolean;
+      branding?: BrandingInfo | null;
+    }
   | { ok: false; message: string; kind?: string };
 
 type HealthResponse = {
@@ -82,7 +88,11 @@ export function composeServerEndpointInput(
 export function normalizeServerEndpoint(input: string): EndpointValidationResult {
   const trimmed = input.trim();
   if (!trimmed) return { ok: false, message: "请输入 AIChat 服务端地址。" };
-  return normalizeEndpointUrl(trimmed, "地址格式不正确，请输入完整的 http:// 或 https:// 地址。", false);
+  const invalidMessage = "地址格式不正确，请输入完整的 http:// 或 https:// 地址。";
+  if (/[\t\r\n\\]/.test(trimmed) || /^https?:\/(?!\/)/i.test(trimmed)) {
+    return { ok: false, message: invalidMessage };
+  }
+  return normalizeEndpointUrl(trimmed, invalidMessage, true);
 }
 
 export function resolveEndpointDraft(protocol: EndpointProtocol, hostInput: string): EndpointValidationResult {
@@ -135,23 +145,44 @@ export function buildHealthCheckUrl(endpoint: string): string {
 
 export async function checkServerHealth(
   endpoint: string,
-  probeFn?: (target: string) => Promise<ProbeHealthResult>,
+  probeFn?: (target: string, options?: { allowInsecure?: boolean }) => Promise<ProbeHealthResult>,
+  options?: { allowInsecure?: boolean },
 ): Promise<HealthCheckResult> {
   const validation = normalizeServerEndpoint(endpoint);
   if (!validation.ok) {
     return validation;
   }
 
-  const desktopProbe =
-    probeFn ??
-    (typeof window !== "undefined" ? window.aichatDesktop?.servers?.probeHealth : undefined);
+  const serversBridge =
+    !probeFn && typeof window !== "undefined" ? window.aichatDesktop?.servers : undefined;
 
-  if (desktopProbe) {
-    const result = await desktopProbe(validation.endpoint);
-    if (!result.ok) {
-      return { ok: false, message: result.message, kind: result.kind };
+  if (probeFn || serversBridge?.probeHealth) {
+    try {
+      const result = probeFn
+        ? options
+          ? await probeFn(validation.endpoint, options)
+          : await probeFn(validation.endpoint)
+        : options
+          ? await serversBridge!.probeHealth(validation.endpoint, options)
+          : await serversBridge!.probeHealth(validation.endpoint);
+      if (!result.ok) {
+        return { ok: false, message: result.message, kind: result.kind };
+      }
+      return {
+        ok: true,
+        endpoint: result.endpoint,
+        allowInsecure: result.allowInsecure,
+        ...(result.branding !== undefined ? { branding: result.branding } : {}),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        message:
+          error instanceof Error && error.message
+            ? error.message
+            : "无法连接服务端，请确认地址、端口和网络可达。",
+      };
     }
-    return { ok: true, endpoint: result.endpoint, allowInsecure: result.allowInsecure };
   }
 
   const controller = new AbortController();
@@ -179,7 +210,10 @@ export async function checkServerHealth(
       };
     }
 
-    if (body?.success !== true) {
+    if (
+      body?.success !== true ||
+      (body.data?.status !== undefined && body.data.status !== "healthy")
+    ) {
       return {
         ok: false,
         message: body?.error ?? "服务端响应无法确认健康状态。",

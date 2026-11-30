@@ -1,0 +1,179 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  buildServerProfileId,
+  clampWindowState,
+  createDesktopStore,
+  DEFAULT_DESKTOP_PREFERENCES,
+  DEFAULT_WINDOW_HEIGHT,
+  DEFAULT_WINDOW_WIDTH,
+  normalizeDesktopPreferences,
+} from "./server-store";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "aichat-desktop-store-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe("server-store", () => {
+  it("migrates legacy server.json once and never resurrects deleted profiles", async () => {
+    const dir = await makeTempDir();
+    await writeFile(
+      join(dir, "server.json"),
+      JSON.stringify({ origin: "http://192.168.1.25:3000", allowInsecure: true }),
+      "utf8",
+    );
+
+    const store = createDesktopStore({ userDataDir: dir });
+    const migrated = await store.loadServerProfiles();
+
+    expect(migrated.profiles).toHaveLength(1);
+    expect(migrated.profiles[0]).toMatchObject({
+      id: buildServerProfileId("http://192.168.1.25:3000"),
+      endpoint: "http://192.168.1.25:3000",
+      allowInsecure: true,
+      name: "192.168.1.25:3000",
+    });
+    expect(migrated.activeProfileId).toBe(migrated.profiles[0]!.id);
+
+    // Confirm server-profiles.json was created on disk
+    const persistedRaw = JSON.parse(
+      await readFile(join(dir, "server-profiles.json"), "utf8"),
+    ) as { profiles: unknown[] };
+    expect(persistedRaw.profiles).toHaveLength(1);
+
+    // Delete all profiles; legacy server.json still remains on disk
+    await store.saveServerProfiles([], null);
+    const afterDelete = await store.loadServerProfiles();
+    expect(afterDelete).toEqual({ profiles: [], activeProfileId: null });
+  });
+
+  it("ignores legacy server.json when non-loopback HTTP lacks allowInsecure", async () => {
+    const dir = await makeTempDir();
+    await writeFile(
+      join(dir, "server.json"),
+      JSON.stringify({ origin: "http://192.168.1.25:3000", allowInsecure: false }),
+      "utf8",
+    );
+
+    const store = createDesktopStore({ userDataDir: dir });
+    const state = await store.loadServerProfiles();
+    expect(state).toEqual({ profiles: [], activeProfileId: null });
+  });
+
+  it("persists multiple profiles and falls back activeProfileId when deleted", async () => {
+    const dir = await makeTempDir();
+    const store = createDesktopStore({ userDataDir: dir });
+
+    await store.saveServerProfiles(
+      [
+        {
+          id: "p1",
+          name: "Primary",
+          endpoint: "https://one.example.com/",
+          lastConnectedAt: "2026-01-01T00:00:00.000Z",
+        },
+        {
+          id: "p2",
+          name: "Secondary",
+          endpoint: "https://two.example.com/chat",
+          lastConnectedAt: "2026-01-02T00:00:00.000Z",
+        },
+      ],
+      "missing-id",
+    );
+
+    const loaded = await store.loadServerProfiles();
+    expect(loaded.activeProfileId).toBe("p1");
+    expect(loaded.profiles[0]?.endpoint).toBe("https://one.example.com");
+    expect(loaded.profiles[1]?.endpoint).toBe("https://two.example.com/chat");
+  });
+
+  it("merges preferences safely with defaults", async () => {
+    const dir = await makeTempDir();
+    await writeFile(
+      join(dir, "preferences.json"),
+      JSON.stringify({
+        themeMode: "dark",
+        sendKeyMode: "ctrl_enter",
+        desktopNotifications: false,
+        defaultCotExpanded: true,
+        unknownField: "ignored",
+      }),
+      "utf8",
+    );
+
+    const store = createDesktopStore({ userDataDir: dir });
+    const prefs = await store.loadPreferences();
+
+    expect(prefs).toEqual({
+      ...DEFAULT_DESKTOP_PREFERENCES,
+      themeMode: "dark",
+      sendKeyMode: "ctrl_enter",
+      desktopNotifications: false,
+      defaultCotExpanded: true,
+    });
+
+    expect(normalizeDesktopPreferences({ themeMode: "invalid" as never }).themeMode).toBe(
+      "system",
+    );
+  });
+
+  it("clamps window state safely onto available display workAreas", async () => {
+    const displays = [
+      { workArea: { x: 0, y: 0, width: 1440, height: 900 } },
+      { workArea: { x: 1440, y: 0, width: 1920, height: 1080 } },
+    ];
+
+    expect(clampWindowState(null, displays)).toEqual({
+      width: DEFAULT_WINDOW_WIDTH,
+      height: DEFAULT_WINDOW_HEIGHT,
+    });
+
+    // Disconnected monitor off-screen coordinate -> clamped onto primary display
+    expect(
+      clampWindowState({ x: 9000, y: -500, width: 2000, height: 1200 }, displays),
+    ).toEqual({
+      width: 1440,
+      height: 900,
+      x: 0,
+      y: 0,
+    });
+
+    // Valid position on secondary display -> clamped inside secondary display
+    expect(
+      clampWindowState({ x: 2500, y: 500, width: 1200, height: 800, isMaximized: true }, displays),
+    ).toEqual({
+      width: 1200,
+      height: 800,
+      x: 2160,
+      y: 280,
+      isMaximized: true,
+    });
+
+    const dir = await makeTempDir();
+    const store = createDesktopStore({
+      userDataDir: dir,
+      getDisplays: () => [displays[0]!],
+    });
+    await store.saveWindowState({ x: -200, y: -50, width: 900, height: 650 });
+    expect(await store.loadWindowState()).toEqual({
+      x: 0,
+      y: 0,
+      width: 900,
+      height: 650,
+    });
+  });
+});

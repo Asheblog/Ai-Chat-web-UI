@@ -169,9 +169,11 @@ _Avoid_：用最小 Key 行 ID 冒充连接组身份；用 channelName / prefixI
 
 ## 桌面客户端
 
-- **Desktop Client（桌面客户端）**：Windows 与 macOS 的 Electron 应用；连接已部署的 AI Chat 前端，在窗口内复用站点界面与 Cookie 登录。
-- **Desktop Site Origin（桌面站点地址）**：AI Chat 首页的协议、主机及端口。连接成功后保存，重启时重连；不同站点使用独立的本地会话。
-- **Desktop Release（桌面正式发布）**：与桌面包版本一致、由 `desktop-v<version>` 标识的签名 Windows 安装包与包含已签名、公证应用的 Apple Silicon DMG。
+- **Desktop Client（桌面客户端）**：Windows x64 与 macOS Apple Silicon 的独立 Electron 原生应用（Ink & Mist 视觉规范）；本地打包 React 渲染器与 `@aichat/shared` 契约，通过主进程无 CORS 代理连接多台自部署 AI Chat 服务端，支持完整聊天、CoT 时间轴、多模态与工作区/RAG 文件能力。
+- **Desktop Server Profile（桌面服务端档案）**：桌面端保存的 AI Chat 服务端配置（含 `http://` / `https://`、主机、可选端口和部署子路径，以及每站缓存的品牌名称/主题与 `allowInsecure` 选择）；持久化于 `server-profiles.json`，并支持从旧版 `server.json` 一次性迁移。
+- **Desktop Auth Token（桌面端认证令牌）**：桌面端主进程通过 Electron `safeStorage` 按服务器档案隔离保存的 Bearer JWT；渲染器与 `localStorage` 不持有明文令牌，跨站与 401 失效相互隔离。
+- **Desktop Media Protocol（桌面端媒体代理协议）**：主进程注册的受权 `aichat-media://` 协议；仅对与目标服务器档案同源的请求与重定向附带 Bearer 令牌，防止跨源泄露。
+- **Desktop Release（桌面正式发布）**：与桌面包版本一致、由 `desktop-v<version>` 标识的未签名 Windows x64 安装包与 Apple Silicon DMG（附 `.sha256` 校验文件，见 ADR 0050 / ADR 0053）。
 
 ## Skill
 

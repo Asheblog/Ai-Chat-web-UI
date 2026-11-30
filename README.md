@@ -4,7 +4,7 @@
 
 **把多模型对话、联网研究、文件分析和工具执行，放进一个可自部署的工作台。**
 
-AI Chat 面向个人自用和团队共享：接入自己的模型服务，在对话中搜索资料、阅读网页、分析文件、运行 Python，交付带来源的回答和可下载的成果。Web 端提供完整工作台与管理设置，Windows 和 macOS 客户端复用同一套界面，连接你部署的站点。
+AI Chat 面向个人自用和团队共享：接入自己的模型服务，在对话中搜索资料、阅读网页、分析文件、运行 Python，交付带来源的回答和可下载的成果。Web 端提供完整工作台与管理设置，Windows / macOS 桌面端与 Android / iOS 移动端提供基于 Ink & Mist 规范的独立原生客户端，连接你部署的站点。
 
 [在线体验](https://aichat.asheblog.org) · [快速部署](#快速部署) · [首次配置](#首次配置) · [完整部署指南](docs/DEPLOYMENT.md) · [桌面客户端](#桌面客户端)
 
@@ -155,8 +155,8 @@ pnpm architecture:check
 packages/
   frontend/    Next.js 15 · React 18 · Tailwind CSS · shadcn/ui
   backend/     Hono · Prisma · SQLite · 工具编排与文档 worker
-  shared/      Web / 后端 / 移动端共享契约与纯函数
-  desktop/     Electron · Windows / macOS 桌面客户端
+  shared/      Web / 后端 / 桌面 / 移动端共享契约与纯函数
+  desktop/     Electron · React 18 · Windows / macOS 独立桌面客户端
   mobile/      Expo · React Native Android / iOS 双端客户端
 scripts/       本地启动、数据库初始化与检查脚本
 docs/          部署、架构、设计与决策记录
@@ -164,9 +164,9 @@ docs/          部署、架构、设计与决策记录
 
 ## 桌面客户端
 
-打开客户端，输入你部署的 **AI Chat 站点首页地址**（例如 `https://chat.example.com`，不带 `/api`），然后沿用站点账号登录。更换部署时，使用「服务器 → 更换服务器…」。
+基于 Electron + React 18 + Vite 重构的独立原生桌面客户端（Ink & Mist 亮/暗双色与服务端品牌同步），支持多服务器档案与 `safeStorage` 隔离凭据、主进程 CORS-free API / SSE / `aichat-media://` 代理、模型与 6 档推理深度、思维链 CoT 时间轴、深度研究计划确认、Markdown / 本地 KaTeX / 代码高亮、工作区文件与 RAG 文档上传（含拖拽与剪贴板贴图）及桌面快捷键。打开客户端后选择 `https://` 或 `http://` 并输入你部署的 **AI Chat 服务端地址**（支持端口与部署子路径），使用已有账号登录或注册即可。
 
-Windows x64 安装包为 `.exe`，Apple Silicon Mac 安装包为 `.dmg`。测试包从 [Desktop CI](https://github.com/Asheblog/Ai-Chat-web-UI/actions/workflows/desktop-ci.yml) 的构建产物下载，正式版发布到 [GitHub Releases](https://github.com/Asheblog/Ai-Chat-web-UI/releases)；两者当前都不做代码签名，安装时按系统提示放行即可（见 [ADR 0050](docs/adr/0050-desktop-release-ships-unsigned-artifacts.md)）。本地构建和发布配置见 [桌面客户端指南](packages/desktop/README.md)。
+Windows x64 安装包为 `.exe`，Apple Silicon Mac 安装包为 `.dmg`。测试包从 [Desktop CI](https://github.com/Asheblog/Ai-Chat-web-UI/actions/workflows/desktop-ci.yml) 的构建产物下载，正式版发布到 [GitHub Releases](https://github.com/Asheblog/Ai-Chat-web-UI/releases)；两者当前都不做代码签名，安装时按系统提示放行即可（见 [ADR 0050](docs/adr/0050-desktop-release-ships-unsigned-artifacts.md) 与 [ADR 0053](docs/adr/0053-desktop-standalone-ink-mist-client.md)）。本地开发、测试与打包步骤见 [桌面客户端指南](packages/desktop/README.md)。
 
 ### 移动端客户端（Android + iOS）
 

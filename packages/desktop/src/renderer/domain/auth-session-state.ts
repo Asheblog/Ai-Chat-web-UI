@@ -2,8 +2,8 @@ import type { DesktopUser } from "../../shared/types";
 
 export type AuthedSession = {
   profileId: string;
-  token: string;
   user: DesktopUser;
+  token?: string;
 };
 
 export type ScopedToken = {
