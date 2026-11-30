@@ -163,7 +163,7 @@ export function SettingsView({
             />
             <SwitchRow
               onValueChange={(next) => onUpdatePreferences({ syncServerBrand: next })}
-              subtitle="自动读取 /api/settings/branding 并同步主信号色"
+              subtitle="浅色同步主色与纸面配色，深色仅同步主信号色"
               title="同步服务端品牌色"
               value={preferences.syncServerBrand}
             />

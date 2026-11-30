@@ -14,4 +14,4 @@ status: accepted
 
 恢复签名的做法：配好上表 7 个 Secret，再还原两段预检、`Verify Authenticode signatures`、`Verify signature and notarization`，以及构建步骤里的 secret 注入和 `-c.mac.notarize=true`。改动都落在同一个工作流文件里，是对本次变更的直接回退。
 
-本 ADR 只废止 [ADR 0049](0049-desktop-reuses-hosted-web-and-separates-release.md) 中「两端签名校验通过后才发布」这一条；桌面端复用 Web 界面、测试包与正式发布分开的结论不变。
+本 ADR 在 [ADR 0049](0049-desktop-reuses-hosted-web-and-separates-release.md) 的基础上取消了正式发布的双端签名门禁。测试包和正式发布仍然分开；客户端架构自 v1.0.0 起以 [ADR 0053](0053-desktop-standalone-ink-mist-client.md) 为准。

@@ -16,6 +16,10 @@ AI Chat 桌面客户端基于 Electron、React 18、Vite 与 TypeScript 构建�
   - `Cmd/Ctrl + Shift + R`：刷新当前会话与工作区数据
   - 支持 `Enter` / `Ctrl+Enter` 发送模式切换与生成完成失焦桌面通知；设置页支持受保护的服务端个人偏好同步与主题切换（跟随系统 / 浅色 / 深色 / 同步品牌色）。
 
+若系统暂时无法加密凭据，客户端会拒绝登录，不会将令牌以明文保存。升级时旧明文记录会被忽略并尝试清除；请在系统加密可用后重新登录。
+
+断线或离开聊天视图只结束本地接收，服务端仍继续生成。桌面端暂不自动续接流；返回会话后可刷新查看已保存的内容。「停止生成」会请求中止本次运行，「停止工具」仅阻止后续工具调用。
+
 ## 下载与本地构建
 
 从 [Desktop CI](https://github.com/Asheblog/Ai-Chat-web-UI/actions/workflows/desktop-ci.yml) 的运行详情或 [GitHub Releases](https://github.com/Asheblog/Ai-Chat-web-UI/releases) 下载对应平台的安装包。当前产物未做代码签名：Windows 双击 `.exe` 并选择目录，SmartScreen 提示时点「更多信息 → 仍要运行」；macOS 打开 `.dmg` 后将应用拖到「应用程序」，首次启动若被拦下，去「系统设置 → 隐私与安全性」点「仍要打开」。

@@ -213,4 +213,33 @@ describe("桌面端图片附件校验、格式识别与合并 (image-attachment)
       ),
     ).toEqual(["a", "b", "c", "d"]);
   });
+
+  it("保留无文件签名图片（SVG）的声明 MIME，不再伪装成 JPEG", () => {
+    const svgBase64 = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>',
+      "utf8",
+    ).toString("base64");
+
+    const result = toPendingImageAttachments(
+      [makeAsset({ base64: svgBase64, mimeType: "image/svg+xml", fileName: "icon.svg" })],
+      [],
+      LIMITS,
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.images[0]?.mime).toBe("image/svg+xml");
+  });
+
+  it("声明 MIME 缺失且无文件签名时仍回退 JPEG", () => {
+    const result = toPendingImageAttachments(
+      [makeAsset({ base64: "QUJD", mimeType: null })],
+      [],
+      LIMITS,
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.images[0]?.mime).toBe("image/jpeg");
+  });
 });

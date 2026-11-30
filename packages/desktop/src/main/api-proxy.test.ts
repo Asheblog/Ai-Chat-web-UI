@@ -5,7 +5,25 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProxyStreamEvent } from "../shared/ipc-contract";
 import type { ServerProfile } from "../shared/types";
 import { createApiProxy } from "./api-proxy";
-import { createTokenStore } from "./token-store";
+import { createTokenStore, type TokenCryptoAdapter } from "./token-store";
+
+function createTestTokenCrypto(): TokenCryptoAdapter {
+  return {
+    isEncryptionAvailable: () => true,
+    encryptString: (plain) => Buffer.from(`enc:${plain}`, "utf8"),
+    decryptString: (buffer) => {
+      const text = buffer.toString("utf8");
+      if (!text.startsWith("enc:")) {
+        throw new Error("corrupt ciphertext");
+      }
+      return text.slice(4);
+    },
+  };
+}
+
+function createTestTokenStore(filePath: string) {
+  return createTokenStore({ filePath, crypto: createTestTokenCrypto() });
+}
 
 const tempDirs: string[] = [];
 
@@ -55,7 +73,7 @@ function createSseResponse(chunks: string[], status = 200): Response {
 describe("api-proxy", () => {
   it("attaches profile-isolated Bearer tokens, unwraps envelopes, and supports plain JSON", async () => {
     const dir = await makeTempDir();
-    const tokenStore = createTokenStore({ filePath: join(dir, "tokens.json") });
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
     await tokenStore.setToken("profile-a", "token-aaa");
     await tokenStore.setToken("profile-b", "token-bbb");
 
@@ -97,7 +115,7 @@ describe("api-proxy", () => {
 
   it("blocks endpoint mismatches, cross-origin path escapes, and unconfirmed HTTP", async () => {
     const dir = await makeTempDir();
-    const tokenStore = createTokenStore({ filePath: join(dir, "tokens.json") });
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
     await tokenStore.setToken("profile-a", "token-aaa");
     const fetchSpy = vi.fn<typeof fetch>();
 
@@ -134,7 +152,7 @@ describe("api-proxy", () => {
 
   it("clears token atomically on 401 only when still current and notifies renderer", async () => {
     const dir = await makeTempDir();
-    const tokenStore = createTokenStore({ filePath: join(dir, "tokens.json") });
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
     await tokenStore.setToken("profile-a", "stale-token");
 
     const unauthorizedEvents: Array<{ profileId: string; cleared: boolean }> = [];
@@ -179,7 +197,7 @@ describe("api-proxy", () => {
 
   it("does not clear token on unauthenticated 401 login failures", async () => {
     const dir = await makeTempDir();
-    const tokenStore = createTokenStore({ filePath: join(dir, "tokens.json") });
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
     await tokenStore.setToken("profile-a", "existing-token");
     const onUnauthorized = vi.fn();
 
@@ -207,7 +225,7 @@ describe("api-proxy", () => {
 
   it("uploads multipart payloads from base64, bytes, and approved paths only", async () => {
     const dir = await makeTempDir();
-    const tokenStore = createTokenStore({ filePath: join(dir, "tokens.json") });
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
     await tokenStore.setToken("profile-a", "upload-token");
 
     const approvedFile = join(dir, "notes.txt");
@@ -267,7 +285,7 @@ describe("api-proxy", () => {
 
   it("streams UTF-8 SSE lines across chunk splits and flushes trailing EOF line", async () => {
     const dir = await makeTempDir();
-    const tokenStore = createTokenStore({ filePath: join(dir, "tokens.json") });
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
     await tokenStore.setToken("profile-a", "stream-token");
 
     const events: ProxyStreamEvent[] = [];
@@ -307,7 +325,7 @@ describe("api-proxy", () => {
 
   it("guards aichat-media:// Bearer header to same-origin and strips across redirects", async () => {
     const dir = await makeTempDir();
-    const tokenStore = createTokenStore({ filePath: join(dir, "tokens.json") });
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
     await tokenStore.setToken("profile-a", "media-token");
 
     const requests: Array<{ url: string; auth: string | null }> = [];
@@ -377,7 +395,7 @@ describe("api-proxy", () => {
 
   it("handles 401/non-OK before streaming and aborts active streams via streamAbort/abortAllStreams", async () => {
     const dir = await makeTempDir();
-    const tokenStore = createTokenStore({ filePath: join(dir, "tokens.json") });
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
     await tokenStore.setToken("profile-a", "stream-token");
     const unauthorizedEvents: Array<{ profileId: string; cleared: boolean }> = [];
     const streamEvents: ProxyStreamEvent[] = [];
@@ -447,5 +465,401 @@ describe("api-proxy", () => {
     await vi.waitFor(() => {
       expect(streamEvents.filter((e) => e.type === "end")).toHaveLength(2);
     });
+  });
+
+  it("captures login credentials in the main process and returns only user + signedIn", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    const credentialEvents: string[] = [];
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: (id) => (id === "profile-a" ? PROFILE_A : null),
+      onCredentialStored: (event) => credentialEvents.push(event.profileId),
+      fetch: async () =>
+        Response.json({ success: true, data: { user: { id: 9 }, token: "login-secret" } }),
+    });
+
+    // Alternate spelling still resolves to the same credential route.
+    const res = await proxy.request<{ user: { id: number }; signedIn: boolean; token?: string }>({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/API/Auth/Login/?next=%2Fsessions",
+      method: "POST",
+      body: { username: "u", password: "p" },
+      authenticated: false,
+    });
+
+    expect(res).toEqual({
+      ok: true,
+      status: 200,
+      data: { user: { id: 9 }, signedIn: true },
+    });
+    expect((res as { data: { token?: string } }).data.token).toBeUndefined();
+    expect(await tokenStore.getToken("profile-a")).toBe("login-secret");
+    expect(credentialEvents).toEqual(["profile-a"]);
+  });
+
+  it("reports pending registration without storing any credential", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    const credentialEvents: string[] = [];
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: (id) => (id === "profile-a" ? PROFILE_A : null),
+      onCredentialStored: (event) => credentialEvents.push(event.profileId),
+      fetch: async () =>
+        Response.json({ success: true, data: { user: { id: 10 }, message: "等待审批" } }),
+    });
+
+    const res = await proxy.request<{ user: { id: number }; signedIn: boolean }>({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/auth/register",
+      method: "POST",
+      body: { username: "u", password: "p" },
+      authenticated: false,
+    });
+
+    expect(res).toEqual({
+      ok: true,
+      status: 200,
+      data: { user: { id: 10 }, message: "等待审批", signedIn: false },
+    });
+    expect(await tokenStore.hasToken("profile-a")).toBe(false);
+    expect(credentialEvents).toEqual([]);
+  });
+
+  it("fails closed for authenticated calls whose profile no longer exists", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setToken("removed-profile", "orphan-token");
+    const fetchSpy = vi.fn<typeof fetch>();
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => null,
+      fetch: fetchSpy,
+    });
+
+    const requestRes = await proxy.request({
+      profileId: "removed-profile",
+      endpoint: "https://anywhere.example.test",
+      path: "/api/auth/me",
+      authenticated: true,
+    });
+    expect(requestRes).toMatchObject({ ok: false, status: null });
+
+    const streamRes = await proxy.streamStart({
+      streamId: "s-orphan",
+      profileId: "removed-profile",
+      endpoint: "https://anywhere.example.test",
+      path: "/api/chat/stream",
+      body: {},
+    });
+    expect(streamRes).toMatchObject({ ok: false, status: null });
+
+    const uploadRes = await proxy.uploadMultipart({
+      profileId: "removed-profile",
+      endpoint: "https://anywhere.example.test",
+      path: "/api/documents/upload",
+      file: { name: "a.txt", base64: Buffer.from("a").toString("base64") },
+    });
+    expect(uploadRes).toMatchObject({ ok: false, status: null });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(proxy.activeStreamCount()).toBe(0);
+    // The orphan token is not sent anywhere and stays in the store for an explicit re-login.
+    expect(await tokenStore.getToken("removed-profile")).toBe("orphan-token");
+  });
+
+  it("keeps unauthenticated pre-save branding requests working without credentials", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    const seenHeaders: Array<string | null> = [];
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => null,
+      fetch: async (_input, init) => {
+        seenHeaders.push(new Headers(init?.headers).get("Authorization"));
+        return Response.json({ success: true, data: { brand_text: "New Server" } });
+      },
+    });
+
+    const res = await proxy.request<{ brand_text: string }>({
+      profileId: "__probe__",
+      endpoint: "https://brand-new.example.test",
+      path: "/api/settings/branding",
+    });
+
+    expect(res).toEqual({ ok: true, status: 200, data: { brand_text: "New Server" } });
+    expect(seenHeaders).toEqual([null]);
+  });
+
+  it("refuses to store credentials when the profile disappears while login is in flight", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    let profileLookups = 0;
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: (id) => {
+        profileLookups += 1;
+        return profileLookups === 1 && id === "profile-a" ? PROFILE_A : null;
+      },
+      fetch: async () =>
+        Response.json({ success: true, data: { user: { id: 12 }, token: "late-token" } }),
+    });
+
+    const res = await proxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/auth/login",
+      method: "POST",
+      body: { username: "u", password: "p" },
+    });
+
+    expect(res).toEqual({
+      ok: false,
+      status: null,
+      message: "服务器配置已变更，请重新登录。",
+    });
+    expect(await tokenStore.hasToken("profile-a")).toBe(false);
+  });
+
+  it("refuses to store credentials when the profile endpoint moved while login is in flight", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    let profileLookups = 0;
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: (id) => {
+        profileLookups += 1;
+        if (id !== "profile-a") return null;
+        return profileLookups === 1
+          ? PROFILE_A
+          : { ...PROFILE_A, endpoint: "https://replacement.example.test" };
+      },
+      fetch: async () =>
+        Response.json({ success: true, data: { user: { id: 13 }, token: "moved-token" } }),
+    });
+
+    const res = await proxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/auth/login",
+      method: "POST",
+      body: { username: "u", password: "p" },
+    });
+
+    expect(res).toEqual({
+      ok: false,
+      status: null,
+      message: "服务器配置已变更，请重新登录。",
+    });
+    expect(await tokenStore.hasToken("profile-a")).toBe(false);
+  });
+
+  it("fails login with a clear message when OS credential encryption is unavailable", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTokenStore({
+      filePath: join(dir, "tokens.json"),
+      crypto: {
+        isEncryptionAvailable: () => false,
+        encryptString: () => {
+          throw new Error("encryption should not be attempted");
+        },
+        decryptString: () => {
+          throw new Error("decryption should not be attempted");
+        },
+      },
+    });
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: (id) => (id === "profile-a" ? PROFILE_A : null),
+      fetch: async () =>
+        Response.json({ success: true, data: { user: { id: 14 }, token: "secret" } }),
+    });
+
+    const res = await proxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/auth/login",
+      method: "POST",
+      body: { username: "u", password: "p" },
+    });
+
+    expect(res).toEqual({
+      ok: false,
+      status: null,
+      message:
+        "当前系统的安全凭据存储不可用，无法保存登录状态。请检查系统钥匙串或凭据管理器后重试。",
+    });
+    expect(await tokenStore.hasToken("profile-a")).toBe(false);
+  });
+
+  it("reports a local credential write failure instead of leaking or silently signing in", async () => {
+    const failingStore = {
+      getToken: async () => null,
+      clearTokenIfCurrent: async () => false,
+      setToken: async () => {
+        throw new Error("disk full");
+      },
+    };
+    const proxy = createApiProxy({
+      tokenStore: failingStore,
+      getProfile: (id) => (id === "profile-a" ? PROFILE_A : null),
+      fetch: async () =>
+        Response.json({ success: true, data: { user: { id: 11 }, token: "login-secret" } }),
+    });
+
+    const res = await proxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/auth/login",
+      method: "POST",
+      body: { username: "u", password: "p" },
+    });
+
+    expect(res).toEqual({
+      ok: false,
+      status: null,
+      message: "无法在本机保存登录凭据，请检查磁盘后重试。",
+    });
+  });
+
+  it("rejects credential routes that are not bound to a saved profile", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    const fetchSpy = vi.fn<typeof fetch>();
+    const credentialEvents: string[] = [];
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => null,
+      onCredentialStored: (event) => credentialEvents.push(event.profileId),
+      fetch: fetchSpy,
+    });
+
+    const loginRes = await proxy.request({
+      profileId: "unknown-profile",
+      endpoint: "https://login-target.example.test",
+      path: "/api/auth/login",
+      method: "POST",
+      body: { username: "u", password: "p" },
+      authenticated: false,
+    });
+    expect(loginRes).toMatchObject({ ok: false, status: null });
+
+    const registerRes = await proxy.request({
+      profileId: "",
+      endpoint: "https://login-target.example.test",
+      path: "/api/auth/register",
+      method: "POST",
+      body: { username: "u", password: "p" },
+    });
+    expect(registerRes).toMatchObject({ ok: false, status: null });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(credentialEvents).toEqual([]);
+  });
+
+  it("only trusts the saved profile record for non-loopback HTTP risk approval", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setToken("http-profile", "http-token");
+    const insecureProfile: ServerProfile = {
+      id: "http-profile",
+      name: "LAN Server",
+      endpoint: "http://192.168.1.9:3000",
+      lastConnectedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const requests: string[] = [];
+    const fetchImpl = async (input: Parameters<typeof fetch>[0]) => {
+      requests.push(String(input));
+      return Response.json({ success: true, data: { ok: true } });
+    };
+
+    const unconfirmedProxy = createApiProxy({
+      tokenStore,
+      getProfile: (id) => (id === "http-profile" ? insecureProfile : null),
+      fetch: fetchImpl as typeof fetch,
+    });
+    const rejectedByRendererFlag = await unconfirmedProxy.request({
+      profileId: "http-profile",
+      endpoint: insecureProfile.endpoint,
+      path: "/api/auth/me",
+      authenticated: true,
+      allowInsecure: true,
+    });
+    expect(rejectedByRendererFlag).toMatchObject({ ok: false, status: null });
+
+    const confirmedProxy = createApiProxy({
+      tokenStore,
+      getProfile: (id) =>
+        id === "http-profile" ? { ...insecureProfile, allowInsecure: true } : null,
+      fetch: fetchImpl as typeof fetch,
+    });
+    const allowedByStoredRecord = await confirmedProxy.request({
+      profileId: "http-profile",
+      endpoint: insecureProfile.endpoint,
+      path: "/api/auth/me",
+      authenticated: true,
+    });
+    expect(allowedByStoredRecord).toMatchObject({ ok: true, status: 200 });
+
+    // Pre-save public probing keeps the renderer-confirmed insecure contract.
+    const probeProxy = createApiProxy({
+      tokenStore,
+      getProfile: () => null,
+      fetch: fetchImpl as typeof fetch,
+    });
+    const publicProbe = await probeProxy.request({
+      profileId: "__probe__",
+      endpoint: "http://192.168.1.9:3000",
+      path: "/api/settings/branding",
+      allowInsecure: true,
+    });
+    expect(publicProbe).toMatchObject({ ok: true, status: 200 });
+
+    expect(requests).toEqual([
+      "http://192.168.1.9:3000/api/auth/me",
+      "http://192.168.1.9:3000/api/settings/branding",
+    ]);
+  });
+
+  it("never derives media credentials from a renderer-supplied endpoint", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setToken("removed-profile", "orphan-token");
+    const requests: Array<{ url: string; auth: string | null }> = [];
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => null,
+      fetch: async (input, init) => {
+        requests.push({ url: String(input), auth: new Headers(init?.headers).get("Authorization") });
+        return new Response("img", { status: 200, headers: { "Content-Type": "image/png" } });
+      },
+    });
+
+    const absolute = await proxy.fetchMedia({
+      profileId: "removed-profile",
+      endpoint: "https://anywhere.example.test",
+      rawUrl: "https://anywhere.example.test/avatar.png",
+    });
+    expect(absolute.ok).toBe(true);
+
+    const relative = await proxy.fetchMedia({
+      profileId: "removed-profile",
+      endpoint: "https://anywhere.example.test",
+      rawUrl: "/api/artifacts/1/download",
+    });
+    expect(relative).toMatchObject({ ok: false, status: 404 });
+
+    expect(requests).toEqual([{ url: "https://anywhere.example.test/avatar.png", auth: null }]);
   });
 });

@@ -15,6 +15,11 @@ export type DesktopMenuCommand =
   | "focus-search"
   | "refresh";
 
+/**
+ * 通用 API 代理契约。登录/注册（/api/auth/login、/api/auth/register）成功响应的 `data`
+ * 由主进程改写：明文 token 收进 safeStorage 凭据库，只回传其余字段加 `signedIn`；
+ * 凭据路由与已认证请求都必须绑定已保存的服务器档案（ADR 0053）。
+ */
 export type ProxyRequest = {
   profileId: string;
   endpoint: string;
@@ -118,7 +123,6 @@ export const IPC_CHANNELS = {
   PREFERENCES_LOAD: "desktop:preferences:load",
   PREFERENCES_SAVE: "desktop:preferences:save",
   AUTH_HAS_TOKEN: "desktop:auth:has-token",
-  AUTH_SET_TOKEN: "desktop:auth:set-token",
   AUTH_CLEAR_TOKEN: "desktop:auth:clear-token",
   AUTH_UNAUTHORIZED: "desktop:auth:unauthorized",
   API_REQUEST: "desktop:api:request",
@@ -129,6 +133,7 @@ export const IPC_CHANNELS = {
   NATIVE_OPEN_EXTERNAL: "desktop:native:open-external",
   NATIVE_COPY_TEXT: "desktop:native:copy-text",
   NATIVE_COPY_IMAGE_DATA_URL: "desktop:native:copy-image-data-url",
+  NATIVE_COPY_REMOTE_IMAGE: "desktop:native:copy-remote-image",
   NATIVE_PICK_IMAGES: "desktop:native:pick-images",
   NATIVE_PICK_DOCUMENTS: "desktop:native:pick-documents",
   NATIVE_SAVE_REMOTE_FILE: "desktop:native:save-remote-file",
@@ -161,7 +166,6 @@ export interface DesktopBridge {
   };
   auth: {
     hasToken(profileId: string): Promise<boolean>;
-    setToken(profileId: string, token: string): Promise<void>;
     clearToken(profileId: string): Promise<void>;
     onUnauthorized(cb: (event: { profileId: string; cleared: boolean }) => void): () => void;
   };
@@ -179,6 +183,7 @@ export interface DesktopBridge {
     openExternal(url: string): Promise<boolean>;
     copyText(text: string): Promise<void>;
     copyImageDataUrl(dataUrl: string): Promise<boolean>;
+    copyRemoteImage(req: { profileId: string; endpoint: string; url: string }): Promise<boolean>;
     pickImages(): Promise<PickedFile[]>;
     pickDocuments(): Promise<PickedFile[]>;
     saveRemoteFile(req: {

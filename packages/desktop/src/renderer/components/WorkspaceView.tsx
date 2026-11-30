@@ -69,6 +69,8 @@ export function WorkspaceView({
   const sessionsRequestRef = useRef(0);
   const refreshSessionsInFlightRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const sidebarShellRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -76,6 +78,13 @@ export function WorkspaceView({
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
   }, []);
+
+  // 设置以覆盖层呈现：对话视图保持挂载，生成中打开设置不会触发 ChatView 卸载取消。
+  // 被覆盖的侧栏与对话区设为 inert，键盘与辅助技术不会落入不可见内容。
+  useEffect(() => {
+    if (stageRef.current) stageRef.current.inert = settingsOpen;
+    if (sidebarShellRef.current) sidebarShellRef.current.inert = settingsOpen;
+  }, [isWide, settingsOpen, sidebarOpen]);
 
   const showError = useCallback((message: string, kind: "load" | "action" = "action") => {
     setErrorMessage(message);
@@ -468,121 +477,132 @@ export function WorkspaceView({
 
   return (
     <div className="workspace-root">
-      {settingsOpen ? (
-        <SettingsView
-          activeServer={activeServer}
-          apiClient={apiClient}
-          desktopVersion={desktopVersion}
-          isLoggingOut={isLoggingOut}
-          onBack={() => onSetSettingsOpen(false)}
-          onLogout={onLogout}
-          onOpenServers={onOpenServers}
-          onUpdatePreferences={onUpdatePreferences}
-          preferences={preferences}
-          user={user}
-        />
-      ) : (
-        <>
-          {isWide && sidebarOpen ? (
-            <div className="sidebar-shell">{sidebarContent}</div>
-          ) : null}
+      {isWide && sidebarOpen ? (
+        <div className="sidebar-shell" ref={sidebarShellRef}>
+          {sidebarContent}
+        </div>
+      ) : null}
 
-          <div className="workspace-stage">
-            {errorMessage && (!isWide || !sidebarOpen) ? (
-              <div className="workspace-error-bar" role="alert">
-                <AlertCircle size={15} style={{ flexShrink: 0 }} />
-                <span className="workspace-error-text">{errorMessage}</span>
-                {errorKind === "load" && !activeSession ? (
-                  <button
-                    aria-label="重新加载工作区"
-                    className="icon-btn icon-btn--ghost"
-                    onClick={() => void loadWorkspace()}
-                    style={{ width: 24, height: 24, color: "var(--danger)" }}
-                    type="button"
-                  >
-                    <RefreshCw size={13} />
-                  </button>
-                ) : null}
-                <button
-                  aria-label="关闭错误提示"
-                  className="icon-btn icon-btn--ghost"
-                  onClick={() => setErrorMessage(null)}
-                  style={{ width: 24, height: 24, color: "var(--danger)" }}
-                  type="button"
-                >
-                  <X size={13} />
-                </button>
-              </div>
+      <div className="workspace-stage" ref={stageRef}>
+        {errorMessage && (!isWide || !sidebarOpen) ? (
+          <div className="workspace-error-bar" role="alert">
+            <AlertCircle size={15} style={{ flexShrink: 0 }} />
+            <span className="workspace-error-text">{errorMessage}</span>
+            {errorKind === "load" && !activeSession ? (
+              <button
+                aria-label="重新加载工作区"
+                className="icon-btn icon-btn--ghost"
+                onClick={() => void loadWorkspace()}
+                style={{ width: 24, height: 24, color: "var(--danger)" }}
+                type="button"
+              >
+                <RefreshCw size={13} />
+              </button>
             ) : null}
-
-            {isLoading ? (
-              <div className="centered-state">
-                <Loader2 className="spin" color="var(--primary)" size={24} />
-                <p className="centered-state-desc">正在同步会话与模型列表…</p>
-              </div>
-            ) : activeSession ? (
-              <ChatView
-                key={activeSession.id}
-                apiClient={apiClient}
-                brandName={brandName}
-                clearSignal={clearSignals[activeSession.id] ?? 0}
-                isAdmin={user.role === "ADMIN"}
-                models={models}
-                onNewChat={() => void handleCreateSession()}
-                onSelectModel={handleSelectModel}
-                onSessionUpdated={(updated) =>
-                  setSessions((prev) =>
-                    prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
-                  )
-                }
-                onStreamingChange={handleStreamingChange}
-                onUpdatePreferences={onUpdatePreferences}
-                preferences={preferences}
-                refreshSignal={refreshSignal}
-                session={activeSession}
-                systemSettings={systemSettings}
-              />
-            ) : (
-              <div className="welcome-stage">
-                <div className="welcome-card">
-                  <h2 className="welcome-title">{formatWelcomeTitle(activeServer?.brandText)}</h2>
-                  <p className="welcome-sub">
-                    当前还没有历史会话，点击下方按钮立即开启第一轮对话。
-                  </p>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                    <Button
-                      disabled={isCreating}
-                      icon={<Plus size={15} />}
-                      label="新建对话"
-                      loading={isCreating}
-                      onClick={() => void handleCreateSession()}
-                    />
-                    <Button
-                      icon={<Settings size={15} />}
-                      label="打开设置"
-                      onClick={() => onSetSettingsOpen(true)}
-                      variant="secondary"
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {!isWide && sidebarOpen ? (
-            <div
-              className="sidebar-drawer-backdrop"
-              onMouseDown={(event) => {
-                if (event.target === event.currentTarget) {
-                  onSetSidebarOpen(false);
-                }
-              }}
+            <button
+              aria-label="关闭错误提示"
+              className="icon-btn icon-btn--ghost"
+              onClick={() => setErrorMessage(null)}
+              style={{ width: 24, height: 24, color: "var(--danger)" }}
+              type="button"
             >
-              <div className="sidebar-drawer-panel">{sidebarContent}</div>
+              <X size={13} />
+            </button>
+          </div>
+        ) : null}
+
+        {isLoading ? (
+          <div className="centered-state">
+            <Loader2 className="spin" color="var(--primary)" size={24} />
+            <p className="centered-state-desc">正在同步会话与模型列表…</p>
+          </div>
+        ) : activeSession ? (
+          <ChatView
+            key={activeSession.id}
+            apiClient={apiClient}
+            brandName={brandName}
+            clearSignal={clearSignals[activeSession.id] ?? 0}
+            isAdmin={user.role === "ADMIN"}
+            models={models}
+            onNewChat={() => void handleCreateSession()}
+            onSelectModel={handleSelectModel}
+            onSessionUpdated={(updated) =>
+              setSessions((prev) =>
+                prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
+              )
+            }
+            onStreamingChange={handleStreamingChange}
+            onUpdatePreferences={onUpdatePreferences}
+            preferences={preferences}
+            refreshSignal={refreshSignal}
+            session={activeSession}
+            systemSettings={systemSettings}
+          />
+        ) : (
+          <div className="welcome-stage">
+            <div className="welcome-card">
+              <h2 className="welcome-title">{formatWelcomeTitle(activeServer?.brandText)}</h2>
+              <p className="welcome-sub">
+                当前还没有历史会话，点击下方按钮立即开启第一轮对话。
+              </p>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                <Button
+                  disabled={isCreating}
+                  icon={<Plus size={15} />}
+                  label="新建对话"
+                  loading={isCreating}
+                  onClick={() => void handleCreateSession()}
+                />
+                <Button
+                  icon={<Settings size={15} />}
+                  label="打开设置"
+                  onClick={() => onSetSettingsOpen(true)}
+                  variant="secondary"
+                />
+              </div>
             </div>
-          ) : null}
-        </>
-      )}
+          </div>
+        )}
+      </div>
+
+      {!isWide && sidebarOpen && !settingsOpen ? (
+        <div
+          className="sidebar-drawer-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              onSetSidebarOpen(false);
+            }
+          }}
+        >
+          <div className="sidebar-drawer-panel">{sidebarContent}</div>
+        </div>
+      ) : null}
+
+      {settingsOpen ? (
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 45,
+            display: "flex",
+            minHeight: 0,
+            background: "var(--bg)",
+          }}
+        >
+          <SettingsView
+            activeServer={activeServer}
+            apiClient={apiClient}
+            desktopVersion={desktopVersion}
+            isLoggingOut={isLoggingOut}
+            onBack={() => onSetSettingsOpen(false)}
+            onLogout={onLogout}
+            onOpenServers={onOpenServers}
+            onUpdatePreferences={onUpdatePreferences}
+            preferences={preferences}
+            user={user}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -35,8 +35,6 @@ const bridge: DesktopBridge = {
   },
   auth: {
     hasToken: (profileId) => ipcRenderer.invoke(IPC_CHANNELS.AUTH_HAS_TOKEN, profileId),
-    setToken: (profileId, token) =>
-      ipcRenderer.invoke(IPC_CHANNELS.AUTH_SET_TOKEN, { profileId, token }),
     clearToken: (profileId) => ipcRenderer.invoke(IPC_CHANNELS.AUTH_CLEAR_TOKEN, profileId),
     onUnauthorized: (cb) => subscribe(IPC_CHANNELS.AUTH_UNAUTHORIZED, cb),
   },
@@ -70,6 +68,7 @@ const bridge: DesktopBridge = {
     copyText: (text) => ipcRenderer.invoke(IPC_CHANNELS.NATIVE_COPY_TEXT, text),
     copyImageDataUrl: (dataUrl) =>
       ipcRenderer.invoke(IPC_CHANNELS.NATIVE_COPY_IMAGE_DATA_URL, dataUrl),
+    copyRemoteImage: (req) => ipcRenderer.invoke(IPC_CHANNELS.NATIVE_COPY_REMOTE_IMAGE, req),
     pickImages: () => ipcRenderer.invoke(IPC_CHANNELS.NATIVE_PICK_IMAGES),
     pickDocuments: () => ipcRenderer.invoke(IPC_CHANNELS.NATIVE_PICK_DOCUMENTS),
     saveRemoteFile: (req) => ipcRenderer.invoke(IPC_CHANNELS.NATIVE_SAVE_REMOTE_FILE, req),

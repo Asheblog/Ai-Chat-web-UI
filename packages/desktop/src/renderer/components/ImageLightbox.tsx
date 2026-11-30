@@ -1,8 +1,9 @@
 import { Copy, Download, RefreshCw, X, ZoomIn, ZoomOut } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { unwrapMediaUrl } from "./common/attachment-helpers";
 import {
   copyImageDataUrlToClipboard,
+  copyRemoteImageToClipboard,
   saveDataUrlAsset,
   saveRemoteAsset,
 } from "./common/native-helpers";
@@ -36,7 +37,10 @@ export function ImageLightbox({
   endpoint?: string | null;
   onClose: () => void;
 }) {
-  const imgRef = useRef<HTMLImageElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
   const [zoom, setZoom] = useState(1);
   const [status, setStatus] = useState<"loading" | "loaded" | "error">("loading");
   const [busy, setBusy] = useState<"save" | "copy" | null>(null);
@@ -44,19 +48,38 @@ export function ImageLightbox({
   const [nonce, setNonce] = useState(0);
 
   useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  // Reset only when the dialog opens or the image changes: parent re-renders (for example
+  // streaming tokens) must not wipe zoom or the loaded state that drives the copy button.
+  useEffect(() => {
     if (!visible) return;
     setZoom(1);
     setStatus("loading");
     setToast(null);
-    const handleKeyDown = (event: KeyboardEvent) => {
+  }, [imageUri, visible]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const previous = document.activeElement;
+    restoreFocusRef.current = previous instanceof HTMLElement ? previous : null;
+    closeButtonRef.current?.focus();
+
+    const handleWindowKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [imageUri, onClose, visible]);
+    window.addEventListener("keydown", handleWindowKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleWindowKeyDown);
+      const target = restoreFocusRef.current;
+      restoreFocusRef.current = null;
+      if (target?.isConnected) target.focus();
+    };
+  }, [visible]);
 
   useEffect(() => {
     if (!toast) return;
@@ -65,6 +88,29 @@ export function ImageLightbox({
   }, [toast]);
 
   if (!visible || !imageUri) return null;
+
+  const handleOverlayKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Tab") return;
+    const root = overlayRef.current;
+    if (!root) return;
+    const focusables = Array.from(root.querySelectorAll<HTMLElement>("button:not([disabled])"));
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    const isInside = active instanceof HTMLElement && root.contains(active);
+    if (event.shiftKey) {
+      if (!isInside || active === first) {
+        event.preventDefault();
+        last.focus();
+      }
+      return;
+    }
+    if (!isInside || active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
 
   const handleSave = async () => {
     setBusy("save");
@@ -96,35 +142,35 @@ export function ImageLightbox({
     try {
       if (imageUri.startsWith("data:")) {
         const ok = await copyImageDataUrlToClipboard(imageUri);
-        setToast(ok ? "已复制图片到剪贴板。" : "复制图片失败。");
+        setToast(ok ? "已复制图片到剪贴板。" : "复制图片失败，请改用「另存为」。");
         return;
       }
-      const img = imgRef.current;
-      if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
-        const canvas = document.createElement("canvas");
-        canvas.width = img.naturalWidth;
-        canvas.height = img.naturalHeight;
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          ctx.drawImage(img, 0, 0);
-          const dataUrl = canvas.toDataURL("image/png");
-          const ok = await copyImageDataUrlToClipboard(dataUrl);
-          setToast(ok ? "已复制图片到剪贴板。" : "复制图片失败。");
-          return;
-        }
+      if (!profileId || !endpoint) {
+        setToast("缺少服务器信息，无法复制图片，请改用「另存为」。");
+        return;
       }
-      setToast("图片尚未加载完成，无法复制。");
-    } catch {
-      setToast("受跨域限制，无法直接复制该图片，请使用保存。");
+      const ok = await copyRemoteImageToClipboard({
+        profileId,
+        endpoint,
+        url: unwrapMediaUrl(imageUri),
+      });
+      setToast(ok ? "已复制图片到剪贴板。" : "复制图片失败，请改用「另存为」。");
     } finally {
       setBusy(null);
     }
   };
 
   return (
-    <div aria-label="图片预览" aria-modal="true" className="lightbox-overlay" role="dialog">
+    <div
+      aria-label="图片预览"
+      aria-modal="true"
+      className="lightbox-overlay"
+      onKeyDown={handleOverlayKeyDown}
+      ref={overlayRef}
+      role="dialog"
+    >
       <div className="lightbox-topbar">
-        <button className="lightbox-btn" onClick={onClose} type="button">
+        <button className="lightbox-btn" onClick={onClose} ref={closeButtonRef} type="button">
           <X size={16} />
           <span>关闭</span>
         </button>
@@ -156,7 +202,7 @@ export function ImageLightbox({
           </button>
           <button
             className="lightbox-btn"
-            disabled={busy !== null || status !== "loaded"}
+            disabled={busy !== null}
             onClick={() => void handleCopyImage()}
             type="button"
           >
@@ -198,7 +244,6 @@ export function ImageLightbox({
           </div>
         ) : (
           <img
-            ref={imgRef}
             key={`${imageUri}:${nonce}`}
             alt="预览大图"
             className="lightbox-img"

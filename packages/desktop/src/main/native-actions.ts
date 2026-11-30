@@ -18,6 +18,9 @@ const MAX_PICKED_IMAGE_COUNT = 16;
 const MAX_PICKED_DOCUMENT_BYTES = 100 * 1024 * 1024;
 const MAX_APPROVED_PATHS = 500;
 const MAX_DATA_URL_BYTES = 50 * 1024 * 1024;
+const REMOTE_IMAGE_TIMEOUT_MS = 30_000;
+
+type RemoteAsset = { profileId: string; endpoint: string; url: string };
 
 const MIME_BY_EXT: Record<string, string> = {
   ".png": "image/png",
@@ -80,6 +83,41 @@ function detectDocumentMime(filePath: string): string {
   return MIME_BY_EXT[ext] ?? "application/octet-stream";
 }
 
+async function copyNativeImage(image: Electron.NativeImage): Promise<boolean> {
+  if (image.isEmpty()) return false;
+  await clipboard.write([
+    new ClipboardItem({
+      "image/png": new Blob([new Uint8Array(image.toPNG())], { type: "image/png" }),
+    }),
+  ]);
+  return true;
+}
+
+async function readImageBytes(response: Response): Promise<Buffer | null> {
+  if (!response.body) return null;
+  if (Number(response.headers.get("Content-Length")) > MAX_PICKED_IMAGE_READ_BYTES) {
+    await response.body.cancel().catch(() => {});
+    return null;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, size);
+      size += value.byteLength;
+      if (size > MAX_PICKED_IMAGE_READ_BYTES) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 function sanitizeSuggestedName(name: string, fallback = "download"): string {
   const base = path.basename((name || "").trim()).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_");
   return base || fallback;
@@ -130,6 +168,7 @@ export interface NativeActions {
   openExternal(url: string): Promise<boolean>;
   copyText(text: string): Promise<void>;
   copyImageDataUrl(dataUrl: string): Promise<boolean>;
+  copyRemoteImage(req: RemoteAsset): Promise<boolean>;
   pickImages(): Promise<PickedFile[]>;
   pickDocuments(): Promise<PickedFile[]>;
   saveRemoteFile(req: {
@@ -183,15 +222,28 @@ export function createNativeActions(deps: NativeActionsDeps): NativeActions {
         return false;
       }
       try {
-        const image = nativeImage.createFromDataURL(dataUrl);
-        if (image.isEmpty()) return false;
-        const pngBuffer = image.toPNG();
-        await clipboard.write([
-          new ClipboardItem({
-            "image/png": new Blob([new Uint8Array(pngBuffer)], { type: "image/png" }),
-          }),
-        ]);
-        return true;
+        return await copyNativeImage(nativeImage.createFromDataURL(dataUrl));
+      } catch {
+        return false;
+      }
+    },
+
+    async copyRemoteImage(req): Promise<boolean> {
+      try {
+        const result = await deps.apiProxy.fetchMedia({
+          profileId: req.profileId,
+          endpoint: req.endpoint,
+          rawUrl: req.url,
+          signal: AbortSignal.timeout(REMOTE_IMAGE_TIMEOUT_MS),
+        });
+        if (!result.ok) return false;
+        const { response } = result;
+        if (!response.ok || !/^image\//i.test(response.headers.get("Content-Type") ?? "")) {
+          await response.body?.cancel().catch(() => {});
+          return false;
+        }
+        const buffer = await readImageBytes(response);
+        return buffer ? await copyNativeImage(nativeImage.createFromBuffer(buffer)) : false;
       } catch {
         return false;
       }

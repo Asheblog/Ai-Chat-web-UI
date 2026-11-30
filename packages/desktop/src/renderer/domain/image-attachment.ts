@@ -244,14 +244,6 @@ export type PickedImageAsset = {
   height?: number | null;
 };
 
-const TRUSTED_BASE64_MIMES = new Set([
-  "image/bmp",
-  "image/gif",
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-]);
-
 function createPendingImageId(): string {
   return `img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -263,8 +255,10 @@ function resolvePickedImageMime(
   const detected = detectImageMimeFromBase64(base64);
   if (detected) return detected;
 
+  // SVG (and other containers without a byte signature) can only be identified by the
+  // declared type. Trust it instead of relabeling the bytes as JPEG, which the API rejects.
   const declared = normalizeImageMime(asset.mimeType);
-  if (declared && TRUSTED_BASE64_MIMES.has(declared)) return declared;
+  if (declared) return declared;
 
   return "image/jpeg";
 }

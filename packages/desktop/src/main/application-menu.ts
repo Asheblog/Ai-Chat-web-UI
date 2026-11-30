@@ -12,7 +12,7 @@ export const APP_MENU_ACCELERATORS = Object.freeze({
   zoomIn: "CommandOrControl+=",
   zoomOut: "CommandOrControl+-",
   resetZoom: "CommandOrControl+0",
-  togglefullscreen: "F11",
+  toggleFullscreen: "F11",
   macosFullscreen: "Control+Command+F",
 });
 
@@ -77,7 +77,7 @@ const fullscreenItem = (
       }
     : {
         label: "切换全屏",
-        accelerator: APP_MENU_ACCELERATORS.togglefullscreen,
+        accelerator: APP_MENU_ACCELERATORS.toggleFullscreen,
         click: () => handlers.toggleFullscreen(),
       };
 

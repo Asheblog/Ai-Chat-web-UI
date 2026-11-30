@@ -120,4 +120,53 @@ describe("ChatComposer", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /上传会话文档/ }));
     expect(props.onPickRagDocument).toHaveBeenCalledTimes(1);
   });
+
+  it("accepts files dropped on the composer and clears the drop hint", () => {
+    const onDropFiles = vi.fn();
+    const { container } = renderComposer({ onDropFiles });
+    const shell = container.querySelector(".composer-shell") as HTMLElement;
+
+    fireEvent.dragOver(shell, { dataTransfer: { types: ["Files"] } });
+    expect(screen.getByText("松开即可添加到当前对话")).toBeInTheDocument();
+
+    const dropped = new File(["png"], "shot.png", { type: "image/png" });
+    fireEvent.drop(shell, { dataTransfer: { files: [dropped] } });
+
+    expect(onDropFiles).toHaveBeenCalledTimes(1);
+    expect(onDropFiles.mock.calls[0]?.[0]).toHaveLength(1);
+    expect(screen.queryByText("松开即可添加到当前对话")).not.toBeInTheDocument();
+  });
+
+  it("pastes clipboard images without swallowing plain text paste", () => {
+    const onPasteImages = vi.fn();
+    renderComposer({ onPasteImages });
+    const textarea = screen.getByLabelText("消息输入框");
+    const pasted = new File(["png"], "pasted.png", { type: "image/png" });
+
+    const imageResult = fireEvent.paste(textarea, {
+      clipboardData: {
+        items: [{ kind: "file", type: "image/png", getAsFile: () => pasted }],
+        files: [],
+      },
+    });
+    expect(onPasteImages).toHaveBeenCalledWith([pasted]);
+    expect(imageResult).toBe(false);
+
+    const textResult = fireEvent.paste(textarea, {
+      clipboardData: { items: [], files: [] },
+    });
+    expect(textResult).toBe(true);
+  });
+
+  it("keeps Shift/Ctrl+Enter as a newline in enter mode and ignores Escape when idle", () => {
+    const { props } = renderComposer({ value: "hello", canSend: true, sendKeyMode: "enter" });
+    const textarea = screen.getByLabelText("消息输入框");
+
+    expect(fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true })).toBe(true);
+    expect(props.onSend).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(props.onStop).not.toHaveBeenCalled();
+  });
 });

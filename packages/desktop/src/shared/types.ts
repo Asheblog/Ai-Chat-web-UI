@@ -13,9 +13,18 @@ import type { WebSearchEngine } from "@aichat/shared/web-search-contract";
 
 export type DesktopUser = AuthUser;
 
+/**
+ * 登录态只表达“已认证的用户”。明文 token 由主进程凭据库持有，
+ * 永不跨 IPC 回传渲染进程（ADR 0053）。
+ */
 export type AuthSession = {
-  token: string;
   user: DesktopUser;
+};
+
+/** 主进程对登录/注册响应的凭据边界投影：不包含 token。 */
+export type AuthCredentialPayload = {
+  user?: DesktopUser;
+  signedIn?: boolean;
 };
 
 export type RegisterResult =

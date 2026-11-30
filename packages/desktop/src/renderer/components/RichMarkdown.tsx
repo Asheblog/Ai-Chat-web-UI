@@ -3,6 +3,7 @@ import {
   encodeLatexPlaceholders,
   remarkKatexTokenizer,
 } from "@aichat/shared/latex-normalizer";
+import "katex/contrib/mhchem";
 import { Check, Copy } from "lucide-react";
 import { Children, isValidElement, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
@@ -133,18 +134,28 @@ export function RichMarkdown({
       img: ({ src, alt }) => {
         if (!src) return null;
         const resolved = resolveMediaUrl ? resolveMediaUrl(src) : src;
-        return (
+        if (!resolved) return null;
+        const image = (
           <img
             alt={alt ?? "Markdown image"}
             className="md-inline-img"
             loading="lazy"
-            onClick={() => {
-              if (resolved && onPreviewImage) {
-                onPreviewImage(resolved);
-              }
-            }}
             src={resolved}
           />
+        );
+        if (!onPreviewImage) return image;
+        return (
+          <button
+            aria-label={alt ? `预览图片：${alt}` : "预览图片"}
+            className="md-image-btn"
+            onClick={(event) => {
+              event.stopPropagation();
+              onPreviewImage(resolved);
+            }}
+            type="button"
+          >
+            {image}
+          </button>
         );
       },
     }),

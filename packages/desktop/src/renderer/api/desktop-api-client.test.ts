@@ -64,7 +64,7 @@ describe("DesktopApiClient", () => {
         status: 200,
         data: {
           user: { id: 1, username: "alice", role: "USER", status: "ACTIVE" },
-          token: "tok-1",
+          signedIn: true,
         },
       })
       .mockResolvedValueOnce({
@@ -83,7 +83,6 @@ describe("DesktopApiClient", () => {
 
     await expect(client.login("alice", "pw")).resolves.toEqual({
       user: { id: 1, username: "alice", role: "USER", status: "ACTIVE" },
-      token: "tok-1",
     });
     expect(request).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -99,6 +98,31 @@ describe("DesktopApiClient", () => {
     expect(onUnauthorized).not.toHaveBeenCalled();
   });
 
+  it("login 要求 user 与主进程盖章的 signedIn：缺任一项都按失败处理，且不回传令牌字段", async () => {
+    const dave = { id: 4, username: "dave", role: "USER", status: "ACTIVE" };
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, data: { signedIn: true } })
+      .mockResolvedValueOnce({ ok: true, status: 200, data: { user: dave } })
+      .mockResolvedValueOnce({ ok: true, status: 200, data: { user: dave, signedIn: false } })
+      .mockResolvedValueOnce({ ok: true, status: 200, data: { user: dave, signedIn: true } });
+
+    const client = new DesktopApiClient({
+      profileId: "p1",
+      endpoint: "https://chat.example.com",
+      bridge: createMockApiBridge({ request: request as never }),
+    });
+
+    await expect(client.login("alice", "pw")).rejects.toThrow("登录响应缺少认证信息");
+    // 主进程未盖章（未保存令牌）时不得把响应挂成已登录会话。
+    await expect(client.login("dave", "pw")).rejects.toThrow("登录响应缺少认证信息");
+    await expect(client.login("dave", "pw")).rejects.toThrow("登录响应缺少认证信息");
+
+    const session = await client.login("dave", "pw");
+    expect(session).toEqual({ user: dave });
+    expect(Object.keys(session)).toEqual(["user"]);
+  });
+
   it("register 区分立即登录与等待审批", async () => {
     const request = vi
       .fn()
@@ -107,7 +131,7 @@ describe("DesktopApiClient", () => {
         status: 200,
         data: {
           user: { id: 2, username: "bob", role: "USER", status: "ACTIVE" },
-          token: "tok-2",
+          signedIn: true,
         },
       })
       .mockResolvedValueOnce({
@@ -115,6 +139,14 @@ describe("DesktopApiClient", () => {
         status: 200,
         data: {
           user: { id: 3, username: "carol", role: "USER", status: "PENDING" },
+          signedIn: false,
+        },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        data: {
+          user: { id: 5, username: "erin", role: "USER", status: "ACTIVE" },
         },
       });
 
@@ -128,13 +160,19 @@ describe("DesktopApiClient", () => {
       kind: "signed-in",
       session: {
         user: { id: 2, username: "bob", role: "USER", status: "ACTIVE" },
-        token: "tok-2",
       },
     });
 
     await expect(client.register("carol", "pw")).resolves.toEqual({
       kind: "pending",
       user: { id: 3, username: "carol", role: "USER", status: "PENDING" },
+      message: "注册已提交，请等待管理员审批后再登录。",
+    });
+
+    // 缺少 signedIn 标记时按等待审批处理，不回退到任何令牌存在性判定。
+    await expect(client.register("erin", "pw")).resolves.toEqual({
+      kind: "pending",
+      user: { id: 5, username: "erin", role: "USER", status: "ACTIVE" },
       message: "注册已提交，请等待管理员审批后再登录。",
     });
   });
@@ -648,4 +686,5 @@ describe("DesktopApiClient", () => {
       }),
     );
   });
+
 });

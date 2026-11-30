@@ -42,7 +42,6 @@ describe("AuthScreen", () => {
 
   it("logs in successfully and invokes onAuthenticated", async () => {
     const session = {
-      token: "tok-123",
       user: { id: 1, username: "alice", role: "USER" as const, status: "ACTIVE" as const },
     };
     const login = vi.fn().mockResolvedValue(session);

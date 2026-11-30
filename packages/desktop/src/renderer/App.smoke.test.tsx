@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopBridge } from "../shared/ipc-contract";
+import type { ServerProfile } from "../shared/types";
 import { App } from "./App";
 import { DEFAULT_DESKTOP_PREFERENCES } from "./domain/preferences";
 import { applyThemeToDocument, createTheme } from "./domain/theme";
@@ -35,7 +36,6 @@ function createMockDesktopBridge(overrides: Partial<DesktopBridge> = {}): Deskto
     },
     auth: {
       hasToken: vi.fn().mockResolvedValue(false),
-      setToken: vi.fn().mockResolvedValue(undefined),
       clearToken: vi.fn().mockResolvedValue(undefined),
       onUnauthorized: vi.fn(() => () => {}),
     },
@@ -52,6 +52,7 @@ function createMockDesktopBridge(overrides: Partial<DesktopBridge> = {}): Deskto
       openExternal: vi.fn().mockResolvedValue(true),
       copyText: vi.fn().mockResolvedValue(undefined),
       copyImageDataUrl: vi.fn().mockResolvedValue(true),
+      copyRemoteImage: vi.fn().mockResolvedValue(true),
       pickImages: vi.fn().mockResolvedValue([]),
       pickDocuments: vi.fn().mockResolvedValue([]),
       saveRemoteFile: vi.fn().mockResolvedValue({ ok: false, cancelled: true }),
@@ -59,6 +60,66 @@ function createMockDesktopBridge(overrides: Partial<DesktopBridge> = {}): Deskto
       notify: vi.fn().mockResolvedValue(undefined),
     },
     ...overrides,
+  };
+}
+
+const alice = { id: 1, username: "alice", role: "ADMIN" as const, status: "ACTIVE" as const };
+
+function makeProfile(id: string, endpoint: string, brandText?: string): ServerProfile {
+  return {
+    id,
+    name: brandText ?? endpoint,
+    endpoint,
+    lastConnectedAt: "2026-11-30T10:00:00.000Z",
+    ...(brandText ? { brandText } : {}),
+  };
+}
+
+function ok<T>(data: T) {
+  return { ok: true as const, status: 200, data };
+}
+
+const NOT_FOUND = { ok: false as const, status: 404, message: "not found" };
+
+function serversBridge(
+  profiles: ServerProfile[],
+  activeProfileId: string | null,
+  saveState = vi.fn().mockResolvedValue(undefined),
+): DesktopBridge["servers"] {
+  return {
+    loadState: vi.fn().mockResolvedValue({
+      profiles: profiles.map((profile) => ({ ...profile })),
+      activeProfileId,
+    }),
+    saveState,
+    probeHealth: vi.fn().mockResolvedValue({ ok: true, endpoint: profiles[0]?.endpoint ?? "" }),
+  } as unknown as DesktopBridge["servers"];
+}
+
+function authBridge(hasToken: boolean): DesktopBridge["auth"] {
+  return {
+    hasToken: vi.fn().mockResolvedValue(hasToken),
+    clearToken: vi.fn().mockResolvedValue(undefined),
+    onUnauthorized: vi.fn(() => () => {}),
+  } as unknown as DesktopBridge["auth"];
+}
+
+function apiBridge(request: (...args: never[]) => unknown): DesktopBridge["api"] {
+  return {
+    request,
+    uploadMultipart: vi.fn().mockResolvedValue(NOT_FOUND),
+    streamStart: vi.fn().mockResolvedValue({ ok: true }),
+    streamAbort: vi.fn().mockResolvedValue(undefined),
+    onStreamEvent: vi.fn(() => () => {}),
+    resolveMediaUrl: (_profileId: string, rawUrl: string, endpoint: string) =>
+      rawUrl.startsWith("/") ? `${endpoint}${rawUrl}` : rawUrl,
+  } as unknown as DesktopBridge["api"];
+}
+
+function emptySessions() {
+  return {
+    sessions: [],
+    pagination: { page: 1, limit: 100, total: 0, totalPages: 1 },
   };
 }
 
@@ -160,7 +221,6 @@ describe("desktop renderer smoke", () => {
       },
       auth: {
         hasToken: vi.fn().mockResolvedValue(true),
-        setToken: vi.fn().mockResolvedValue(undefined),
         clearToken: vi.fn().mockResolvedValue(undefined),
         onUnauthorized: vi.fn(() => () => {}),
       },
@@ -181,5 +241,247 @@ describe("desktop renderer smoke", () => {
       expect(screen.getByRole("heading", { name: "桌面端调试" })).toBeInTheDocument();
     });
     expect(screen.getByPlaceholderText("给 Demo Studio 发消息…")).toBeInTheDocument();
+  });
+
+  it("登录响应不含 token：凭据留在主进程，工作台直接进入且不写 localStorage", async () => {
+    const profile = makeProfile("srv-login", "https://login.example.com");
+    const request = vi.fn(async (req: { path: string }) => {
+      if (req.path === "/api/auth/login") {
+        return ok({ user: alice, signedIn: true });
+      }
+      if (req.path.startsWith("/api/sessions?")) return ok(emptySessions());
+      if (req.path === "/api/catalog/models") return ok([]);
+      if (req.path === "/api/settings/system") return ok({});
+      return NOT_FOUND;
+    });
+    window.aichatDesktop = createMockDesktopBridge({
+      servers: serversBridge([profile], profile.id),
+      auth: authBridge(false),
+      api: apiBridge(request),
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "登录到工作区" })).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText("用户名"), { target: { value: "alice" } });
+    fireEvent.change(screen.getByLabelText("密码"), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "安全登录" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "欢迎使用 AIChat Desktop" })).toBeInTheDocument();
+    });
+    // 渲染进程不落地任何凭据（ADR 0053）。
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  it("切换服务器后不继承上一站的登录输入与错误", async () => {
+    const first = makeProfile("srv-a", "https://a.example.com", "甲站");
+    const second = makeProfile("srv-b", "https://b.example.com", "乙站");
+    const request = vi.fn(async (req: { path: string; endpoint: string }) => {
+      if (req.path === "/api/auth/login") {
+        return { ok: false as const, status: 400, message: "用户名或密码错误。" };
+      }
+      if (req.path === "/api/settings/branding") {
+        return ok({ brand_text: req.endpoint.includes("a.example.com") ? "甲站" : "乙站" });
+      }
+      return NOT_FOUND;
+    });
+    window.aichatDesktop = createMockDesktopBridge({
+      servers: serversBridge([first, second], first.id),
+      auth: authBridge(false),
+      api: apiBridge(request),
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "登录到 甲站" })).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText("用户名"), { target: { value: "alice" } });
+    fireEvent.change(screen.getByLabelText("密码"), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "安全登录" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("用户名或密码错误。");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /当前服务器：甲站，点击管理/ }));
+    fireEvent.click(screen.getByRole("button", { name: /切换到服务器 乙站/ }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "登录到 乙站" })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("用户名")).toHaveValue("");
+    expect(screen.getByLabelText("密码")).toHaveValue("");
+  });
+
+  it("旧服务器的品牌刷新晚到不得覆盖当前服务器（F7 顺序与档案隔离）", async () => {
+    const first = makeProfile("srv-a", "https://a.example.com", "甲站");
+    const second = makeProfile("srv-b", "https://b.example.com", "乙站");
+    let resolveLateBranding: (value: unknown) => void = () => {};
+    const lateBranding = new Promise((resolve) => {
+      resolveLateBranding = resolve;
+    });
+    const request = vi.fn(async (req: { path: string; endpoint: string }) => {
+      if (req.path === "/api/settings/branding") {
+        if (req.endpoint.includes("a.example.com")) return lateBranding;
+        return ok({ brand_text: "乙站新", brand_primary: "#123456" });
+      }
+      if (req.path === "/api/auth/me") return ok(alice);
+      if (req.path.startsWith("/api/sessions?")) return ok(emptySessions());
+      if (req.path === "/api/catalog/models") return ok([]);
+      if (req.path === "/api/settings/system") return ok({});
+      return NOT_FOUND;
+    });
+    const saveState = vi.fn().mockResolvedValue(undefined);
+    window.aichatDesktop = createMockDesktopBridge({
+      servers: serversBridge([first, second], first.id, saveState),
+      auth: authBridge(true),
+      api: apiBridge(request),
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText("正在验证服务端与登录状态…")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /当前服务器：甲站，点击管理/ }));
+    fireEvent.click(screen.getByRole("button", { name: /切换到服务器 乙站/ }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: /欢迎使用/ })).toBeInTheDocument();
+    });
+
+    const lastSavedProfiles = () =>
+      (saveState.mock.calls.at(-1)?.[0] ?? []) as ServerProfile[];
+    await waitFor(() => {
+      expect(lastSavedProfiles().find((profile) => profile.id === second.id)?.brandText).toBe(
+        "乙站新",
+      );
+    });
+
+    const callsBeforeLateBranding = saveState.mock.calls.length;
+    resolveLateBranding(ok({ brand_text: "迟到的甲站" }));
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    expect(saveState.mock.calls.length).toBe(callsBeforeLateBranding);
+    expect(lastSavedProfiles().some((profile) => profile.brandText === "迟到的甲站")).toBe(false);
+  });
+
+  it("切换服务器后工作台重新加载新档案会话，不残留旧服务器列表", async () => {
+    const first = makeProfile("srv-a", "https://a.example.com", "甲站");
+    const second = makeProfile("srv-b", "https://b.example.com", "乙站");
+    const request = vi.fn(async (req: { path: string; endpoint: string }) => {
+      const isFirstServer = req.endpoint.includes("a.example.com");
+      if (req.path === "/api/settings/branding") {
+        return ok({ brand_text: isFirstServer ? "甲站" : "乙站" });
+      }
+      if (req.path === "/api/auth/me") return ok(alice);
+      if (req.path.startsWith("/api/sessions?")) {
+        return ok({
+          sessions: [
+            {
+              id: isFirstServer ? 11 : 21,
+              title: isFirstServer ? "甲站会话" : "乙站会话",
+              modelRawId: "gpt-4o",
+              modelLabel: "GPT-4o",
+              createdAt: "2026-11-30T10:00:00.000Z",
+            },
+          ],
+          pagination: { page: 1, limit: 100, total: 1, totalPages: 1 },
+        });
+      }
+      if (req.path === "/api/catalog/models") {
+        return ok([{ id: "gpt-4o", rawId: "gpt-4o", name: "GPT-4o", provider: "openai" }]);
+      }
+      if (req.path === "/api/settings/system") return ok({});
+      if (req.path.includes("/messages?")) {
+        return ok({ messages: [], pagination: { page: 1, limit: 100, total: 0, totalPages: 1 } });
+      }
+      if (req.path.startsWith("/api/documents/session/")) return ok([]);
+      if (req.path === "/api/knowledge-bases") return ok([]);
+      if (req.path.startsWith("/api/skills/session-options")) return ok({ items: [] });
+      if (req.path.startsWith("/api/mcp/sessions/")) return ok([]);
+      return NOT_FOUND;
+    });
+    window.aichatDesktop = createMockDesktopBridge({
+      servers: serversBridge([first, second], first.id),
+      auth: authBridge(true),
+      api: apiBridge(request),
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "甲站会话" })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /当前服务器：甲站，点击管理/ }));
+    fireEvent.click(screen.getByRole("button", { name: /切换到服务器 乙站/ }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "乙站会话" })).toBeInTheDocument();
+    });
+    expect(screen.queryByText("甲站会话")).not.toBeInTheDocument();
+  });
+
+  it("打开设置以覆盖层呈现：对话视图保持挂载，草稿与生成状态不被卸载", async () => {
+    const profile = makeProfile("srv-ws", "https://chat.example.com", "Demo Studio");
+    const request = vi.fn(async (req: { path: string }) => {
+      if (req.path === "/api/auth/me") return ok(alice);
+      if (req.path === "/api/settings/branding") return ok({ brand_text: "Demo Studio" });
+      if (req.path.startsWith("/api/sessions?")) {
+        return ok({
+          sessions: [
+            {
+              id: 10,
+              title: "桌面端流式回归",
+              modelRawId: "gpt-4o",
+              modelLabel: "GPT-4o",
+              createdAt: "2026-11-30T10:00:00.000Z",
+            },
+          ],
+          pagination: { page: 1, limit: 100, total: 1, totalPages: 1 },
+        });
+      }
+      if (req.path === "/api/catalog/models") {
+        return ok([{ id: "gpt-4o", rawId: "gpt-4o", name: "GPT-4o", provider: "openai" }]);
+      }
+      if (req.path === "/api/settings/system") return ok({});
+      if (req.path.includes("/messages?")) {
+        return ok({ messages: [], pagination: { page: 1, limit: 100, total: 0, totalPages: 1 } });
+      }
+      if (req.path.startsWith("/api/documents/session/")) return ok([]);
+      if (req.path === "/api/knowledge-bases") return ok([]);
+      if (req.path.startsWith("/api/skills/session-options")) return ok({ items: [] });
+      if (req.path.startsWith("/api/mcp/sessions/")) return ok([]);
+      return NOT_FOUND;
+    });
+    window.aichatDesktop = createMockDesktopBridge({
+      servers: serversBridge([profile], profile.id),
+      auth: authBridge(true),
+      api: apiBridge(request),
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "桌面端流式回归" })).toBeInTheDocument();
+    });
+    const composer = screen.getByPlaceholderText("给 Demo Studio 发消息…");
+    fireEvent.change(composer, { target: { value: "未发送的草稿" } });
+
+    fireEvent.click(screen.getByTitle("设置与偏好"));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "设置与偏好" })).toBeInTheDocument();
+    });
+    // 对话视图仍挂载在设置覆盖层之下（未被卸载，生成不会被取消）。
+    expect(screen.getByPlaceholderText("给 Demo Studio 发消息…")).toHaveValue("未发送的草稿");
+
+    fireEvent.click(screen.getByRole("button", { name: "返回对话" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("heading", { name: "设置与偏好" })).not.toBeInTheDocument();
+    });
+    expect(screen.getByPlaceholderText("给 Demo Studio 发消息…")).toHaveValue("未发送的草稿");
   });
 });

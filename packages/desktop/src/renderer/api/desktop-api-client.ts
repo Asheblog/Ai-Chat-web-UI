@@ -4,6 +4,7 @@ import type { DesktopBridge, ProxyStreamEvent, ProxyUploadRequest } from "../../
 import type {
   AppInfo,
   AuthSession,
+  AuthCredentialPayload,
   BrandingInfo,
   ChatMessage,
   ChatSession,
@@ -38,11 +39,6 @@ export type {
   ResearchPlanRespondResult,
   StopToolsResult,
   WorkspaceFileUploadResult,
-};
-
-type AuthPayload = {
-  user?: DesktopUser;
-  token?: string;
 };
 
 export type DesktopApiClientOptions = {
@@ -201,20 +197,23 @@ export class DesktopApiClient {
   }
 
   async login(username: string, password: string): Promise<AuthSession> {
-    const payload = await this.request<AuthPayload>("/api/auth/login", {
+    const payload = await this.request<AuthCredentialPayload>("/api/auth/login", {
       method: "POST",
       body: { username, password },
     });
 
-    if (!payload.user || !payload.token) {
+    // 凭据边界（ADR 0053）：登录令牌由主进程写入 safeStorage，渲染进程只拿用户信息。
+    // signedIn 由主进程在被剥离 token 的成功响应上盖章：缺省或 false 说明凭据没有落到本机，
+    // 视作登录失败，避免把未持有令牌的响应误挂成已登录会话。
+    if (!payload.user || payload.signedIn !== true) {
       throw new DesktopApiError("登录响应缺少认证信息，请稍后重试。");
     }
 
-    return { user: payload.user, token: payload.token };
+    return { user: payload.user };
   }
 
   async register(username: string, password: string): Promise<RegisterResult> {
-    const payload = await this.request<AuthPayload>("/api/auth/register", {
+    const payload = await this.request<AuthCredentialPayload>("/api/auth/register", {
       method: "POST",
       body: { username, password },
     });
@@ -223,10 +222,10 @@ export class DesktopApiClient {
       throw new DesktopApiError("注册响应缺少用户信息，请稍后重试。");
     }
 
-    if (payload.token) {
+    if (payload.signedIn === true) {
       return {
         kind: "signed-in",
-        session: { user: payload.user, token: payload.token },
+        session: { user: payload.user },
       };
     }
 
@@ -532,6 +531,7 @@ export class DesktopApiClient {
       body,
     });
   }
+
 
   async stopTools(
     sessionId: number,

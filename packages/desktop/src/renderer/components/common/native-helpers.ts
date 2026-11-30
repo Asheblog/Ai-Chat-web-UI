@@ -1,5 +1,5 @@
 import { isSafeExternalUrl } from "../../domain/cot-timeline-model";
-import type { SaveFileResult } from "../../../shared/ipc-contract";
+import type { DesktopBridge, SaveFileResult } from "../../../shared/ipc-contract";
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {
   if (!text) return false;
@@ -43,6 +43,16 @@ export async function copyImageDataUrlToClipboard(dataUrl: string): Promise<bool
     return false;
   }
   return false;
+}
+
+export async function copyRemoteImageToClipboard(
+  req: Parameters<DesktopBridge["native"]["copyRemoteImage"]>[0],
+): Promise<boolean> {
+  try {
+    return (await window.aichatDesktop?.native?.copyRemoteImage?.(req)) ?? false;
+  } catch {
+    return false;
+  }
 }
 
 export async function saveRemoteAsset(req: {

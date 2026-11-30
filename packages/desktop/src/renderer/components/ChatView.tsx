@@ -346,20 +346,19 @@ export function ChatView({
     setNoticeMessage("已清空当前会话历史消息。");
   }, [clearSignal]);
 
+  // 卸载（切换会话、打开设置、退出登录、切换服务端）只取消本地 AbortSignal：
+  // 按 ADR 0052 / F8，服务端 Agent 运行只能由显式「停止生成」中止（handleStop → cancelStream），
+  // 视图中断等价于断线——运行继续并持久化，重新进入会话时由 loadMessages 同步。
+  // 已知限制：桌面端没有 SSE 再订阅，重新进入仍在生成的会话时只能看到已持久化片段，
+  // 需要手动刷新或等运行结束后重新加载。
   useEffect(() => {
     return () => {
-      const active = coordinatorRef.current.cancelActive();
-      const stream = streamRef.current;
+      coordinatorRef.current.cancelActive();
       abortRef.current?.abort();
-      if (active && stream) {
-        void apiClient
-          .cancelStream(active.sessionId, stream.clientMessageId, stream.messageId)
-          .catch(() => {});
-      }
       abortRef.current = null;
       streamRef.current = null;
     };
-  }, [apiClient]);
+  }, []);
 
   const showError = useCallback((message: string, kind: ErrorKind = "action") => {
     setErrorMessage(message);

@@ -19,7 +19,6 @@ const THEME_MODE_LABELS: Record<ThemeMode, string> = {
 export function TitleBar({
   platform,
   activeProfile,
-  syncServerBrand,
   themeMode,
   onChangeThemeMode,
   showSidebarToggle = false,
@@ -32,7 +31,6 @@ export function TitleBar({
 }: {
   platform: string;
   activeProfile: ServerProfile | null;
-  syncServerBrand: boolean;
   themeMode: ThemeMode;
   onChangeThemeMode: (next: ThemeMode) => void;
   showSidebarToggle?: boolean;
@@ -55,7 +53,7 @@ export function TitleBar({
     };
   }, []);
 
-  const brandLabel = formatEndpointBadge(syncServerBrand ? activeProfile?.brandText : null);
+  const brandLabel = formatEndpointBadge(activeProfile?.brandText ?? null);
   const ThemeIcon = themeMode === "dark" ? Moon : themeMode === "light" ? Sun : Monitor;
   const nextMode = NEXT_THEME_MODE[themeMode];
 

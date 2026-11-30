@@ -9,8 +9,13 @@ import type {
   ProxyUploadRequest,
 } from "../shared/ipc-contract";
 import type { ServerProfile } from "../shared/types";
+import {
+  captureAuthCredential,
+  isAuthCredentialRequest,
+  type CapturedAuthCredential,
+} from "./auth-credential";
 import { isCertificateError, isLoopbackHost, parseServerEndpoint } from "./connection";
-import type { TokenStore } from "./token-store";
+import { TokenEncryptionUnavailableError, type TokenStore } from "./token-store";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
 const MAX_MEDIA_REDIRECTS = 5;
@@ -18,9 +23,10 @@ const MAX_MULTIPART_FILE_BYTES = 100 * 1024 * 1024;
 
 export interface ApiProxyDeps {
   fetch?: typeof globalThis.fetch;
-  tokenStore: Pick<TokenStore, "getToken" | "clearTokenIfCurrent">;
+  tokenStore: Pick<TokenStore, "getToken" | "clearTokenIfCurrent" | "setToken">;
   getProfile?: (profileId: string) => Promise<ServerProfile | null> | ServerProfile | null;
   onUnauthorized?: (event: { profileId: string; cleared: boolean }) => void;
+  onCredentialStored?: (event: { profileId: string }) => void;
   onStreamEvent?: (event: ProxyStreamEvent) => void;
   isApprovedFilePath?: (filePath: string) => boolean;
 }
@@ -63,6 +69,8 @@ type ValidatedTarget =
       endpoint: string;
       origin: string;
       targetUrl: string;
+      /** 登录/注册路由必须绑定已保存档案；凭据只允许写入该档案。 */
+      credentialRoute: boolean;
     }
   | {
       ok: false;
@@ -75,6 +83,7 @@ async function validateProxyTarget(
     endpoint: string;
     path: string;
     allowInsecure?: boolean;
+    authenticated?: boolean;
   },
   getProfile?: ApiProxyDeps["getProfile"],
 ): Promise<ValidatedTarget> {
@@ -84,16 +93,14 @@ async function validateProxyTarget(
   }
 
   const profile = params.profileId ? await getProfile?.(params.profileId) : null;
+  if (params.authenticated === true && !profile) {
+    return { ok: false, message: "找不到已保存的服务器配置，无法发送需要登录的请求。" };
+  }
   if (profile) {
     const parsedProfile = parseServerEndpoint(profile.endpoint);
     if (!parsedProfile.ok || parsedProfile.endpoint !== parsedEndpoint.endpoint) {
       return { ok: false, message: "请求地址与已保存的服务器配置不匹配。" };
     }
-  }
-
-  const allowInsecure = params.allowInsecure === true || profile?.allowInsecure === true;
-  if (parsedEndpoint.insecure && !allowInsecure) {
-    return { ok: false, message: "已阻止向未确认的非本机 HTTP 服务端发送请求。" };
   }
 
   if (
@@ -115,11 +122,26 @@ async function validateProxyTarget(
     return { ok: false, message: "无法构造有效的 API 请求地址。" };
   }
 
+  const credentialRoute = isAuthCredentialRequest({
+    endpoint: parsedEndpoint.endpoint,
+    targetUrl,
+  });
+  if (credentialRoute && !profile) {
+    return { ok: false, message: "找不到已保存的服务器配置，无法提交登录凭据。" };
+  }
+
+  // 已保存档案的风险确认只认档案自身记录：渲染进程不能把未确认的 HTTP 升级为可访问。
+  const allowInsecure = profile ? profile.allowInsecure === true : params.allowInsecure === true;
+  if (parsedEndpoint.insecure && !allowInsecure) {
+    return { ok: false, message: "已阻止向未确认的非本机 HTTP 服务端发送请求。" };
+  }
+
   return {
     ok: true,
     endpoint: parsedEndpoint.endpoint,
     origin: parsedEndpoint.origin,
     targetUrl,
+    credentialRoute,
   };
 }
 
@@ -281,6 +303,15 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
   const fetchFn = deps.fetch ?? globalThis.fetch;
   const activeStreams = new Map<string, AbortController>();
 
+  const isUnexpectedRedirect = (response: Response): boolean =>
+    response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400);
+
+  const releaseStream = (streamId: string, controller: AbortController): void => {
+    if (activeStreams.get(streamId) === controller) {
+      activeStreams.delete(streamId);
+    }
+  };
+
   const handleUnauthorized = async (profileId: string, usedToken: string): Promise<boolean> => {
     const cleared = await deps.tokenStore.clearTokenIfCurrent(profileId, usedToken);
     deps.onUnauthorized?.({ profileId, cleared });
@@ -288,7 +319,11 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
   };
 
   async function request<T = unknown>(req: ProxyRequest): Promise<ProxyResponse<T>> {
-    const target = await validateProxyTarget(req, deps.getProfile);
+    const isAuthenticated = Boolean(req.authenticated);
+    const target = await validateProxyTarget(
+      { ...req, authenticated: isAuthenticated },
+      deps.getProfile,
+    );
     if (!target.ok) {
       return { ok: false, status: null, message: target.message };
     }
@@ -298,7 +333,6 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
       headers.set("Accept", "application/json");
     }
 
-    const isAuthenticated = Boolean(req.authenticated);
     let usedToken: string | null = null;
     if (isAuthenticated) {
       usedToken = await deps.tokenStore.getToken(req.profileId);
@@ -336,7 +370,7 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
       return { ok: false, status: null, message: formatFetchError(error) };
     }
 
-    if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+    if (isUnexpectedRedirect(response)) {
       return {
         ok: false,
         status: response.status || null,
@@ -371,16 +405,55 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
       return { ok: false, status: response.status, message };
     }
 
-    return unwrapResponseEnvelope<T>(response.status, parsedOutcome);
+    const unwrapped = unwrapResponseEnvelope<T>(response.status, parsedOutcome);
+    if (!unwrapped.ok) {
+      return unwrapped;
+    }
+    if (!target.credentialRoute) {
+      return unwrapped;
+    }
+
+    // 写入前再核对一次：请求在途期间档案可能被删除，或 endpoint 被改写（id 沿用旧档案）。
+    const currentProfile = req.profileId ? await deps.getProfile?.(req.profileId) : null;
+    const currentEndpoint = currentProfile ? parseServerEndpoint(currentProfile.endpoint) : null;
+    if (!currentEndpoint?.ok || currentEndpoint.endpoint !== target.endpoint) {
+      return { ok: false, status: null, message: "服务器配置已变更，请重新登录。" };
+    }
+
+    let captured: CapturedAuthCredential;
+    try {
+      captured = await captureAuthCredential({
+        profileId: req.profileId,
+        data: unwrapped.data,
+        tokenStore: deps.tokenStore,
+      });
+    } catch (error) {
+      if (error instanceof TokenEncryptionUnavailableError) {
+        return {
+          ok: false,
+          status: null,
+          message:
+            "当前系统的安全凭据存储不可用，无法保存登录状态。请检查系统钥匙串或凭据管理器后重试。",
+        };
+      }
+      return { ok: false, status: null, message: "无法在本机保存登录凭据，请检查磁盘后重试。" };
+    }
+    if (captured.signedIn) {
+      deps.onCredentialStored?.({ profileId: req.profileId });
+    }
+    return { ok: true, status: unwrapped.status, data: captured.data as T };
   }
 
   async function uploadMultipart<T = unknown>(req: ProxyUploadRequest): Promise<ProxyResponse<T>> {
-    const target = await validateProxyTarget(req, deps.getProfile);
+    const isAuthenticated = req.authenticated !== false;
+    const target = await validateProxyTarget(
+      { ...req, authenticated: isAuthenticated },
+      deps.getProfile,
+    );
     if (!target.ok) {
       return { ok: false, status: null, message: target.message };
     }
 
-    const isAuthenticated = req.authenticated !== false;
     let usedToken: string | null = null;
     const headers = new Headers({ Accept: "application/json" });
     if (isAuthenticated) {
@@ -429,7 +502,7 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
       return { ok: false, status: null, message: formatFetchError(error) };
     }
 
-    if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+    if (isUnexpectedRedirect(response)) {
       return {
         ok: false,
         status: response.status || null,
@@ -537,7 +610,7 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
   async function streamStart(
     req: ProxyStreamStartRequest,
   ): Promise<{ ok: true } | { ok: false; status: number | null; message: string; unauthorized?: boolean }> {
-    const target = await validateProxyTarget(req, deps.getProfile);
+    const target = await validateProxyTarget({ ...req, authenticated: true }, deps.getProfile);
     if (!target.ok) {
       return { ok: false, status: null, message: target.message };
     }
@@ -576,9 +649,7 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
         signal: controller.signal,
       });
     } catch (error) {
-      if (activeStreams.get(req.streamId) === controller) {
-        activeStreams.delete(req.streamId);
-      }
+      releaseStream(req.streamId, controller);
       if (controller.signal.aborted) {
         return { ok: false, status: null, message: "请求已取消。" };
       }
@@ -586,9 +657,7 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
     }
 
     if (response.status === 401) {
-      if (activeStreams.get(req.streamId) === controller) {
-        activeStreams.delete(req.streamId);
-      }
+      releaseStream(req.streamId, controller);
       await handleUnauthorized(req.profileId, usedToken);
       const rawText = await response.text().catch(() => "");
       const parsed = tryParseJsonText(rawText);
@@ -599,10 +668,8 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
       return { ok: false, status: 401, message, unauthorized: true };
     }
 
-    if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
-      if (activeStreams.get(req.streamId) === controller) {
-        activeStreams.delete(req.streamId);
-      }
+    if (isUnexpectedRedirect(response)) {
+      releaseStream(req.streamId, controller);
       return {
         ok: false,
         status: response.status || null,
@@ -611,9 +678,7 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
     }
 
     if (!response.ok) {
-      if (activeStreams.get(req.streamId) === controller) {
-        activeStreams.delete(req.streamId);
-      }
+      releaseStream(req.streamId, controller);
       const rawText = await response.text().catch(() => "");
       const parsed = tryParseJsonText(rawText);
       const message = extractErrorMessage(
@@ -624,9 +689,7 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
     }
 
     if (!response.body || typeof response.body.getReader !== "function") {
-      if (activeStreams.get(req.streamId) === controller) {
-        activeStreams.delete(req.streamId);
-      }
+      releaseStream(req.streamId, controller);
       return {
         ok: false,
         status: response.status,
@@ -666,10 +729,14 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
     }
 
     const profile = params.profileId ? await deps.getProfile?.(params.profileId) : null;
-    const rawEndpoint = profile?.endpoint ?? params.endpoint;
-    const parsedProfileEndpoint = rawEndpoint ? parseServerEndpoint(rawEndpoint) : null;
+    const parsedProfileEndpoint = profile ? parseServerEndpoint(profile.endpoint) : null;
     const profileEndpoint = parsedProfileEndpoint?.ok ? parsedProfileEndpoint.endpoint : null;
+    // 凭据只跟随「已保存档案」的同源判定；渲染进程传入的 endpoint 不能成为鉴权依据。
     const profileOrigin = parsedProfileEndpoint?.ok ? parsedProfileEndpoint.origin : null;
+    const fallbackEndpoint =
+      !params.profileId && params.endpoint ? parseServerEndpoint(params.endpoint) : null;
+    const relativeBase =
+      profileEndpoint ?? (fallbackEndpoint?.ok ? fallbackEndpoint.endpoint : null);
     const allowProfileInsecure = profile?.allowInsecure === true;
 
     let resolvedTarget: string;
@@ -678,10 +745,12 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
     } else if (/^[a-z][a-z0-9+.-]*:/i.test(rawUrl)) {
       return { ok: false, status: 400, message: "不支持的媒体资源协议。" };
     } else {
-      if (!profileEndpoint) {
+      if (!relativeBase) {
         return { ok: false, status: 404, message: "找不到对应的服务器配置，无法解析相对地址。" };
       }
-      resolvedTarget = rawUrl.startsWith("/") ? `${profileEndpoint}${rawUrl}` : `${profileEndpoint}/${rawUrl}`;
+      resolvedTarget = rawUrl.startsWith("/")
+        ? `${relativeBase}${rawUrl}`
+        : `${relativeBase}/${rawUrl}`;
     }
 
     let currentUrl: URL;

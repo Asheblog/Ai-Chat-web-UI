@@ -33,6 +33,8 @@ import {
   type MenuCommandHandlers,
 } from "./application-menu";
 import { parseServerEndpoint, probeServerHealth } from "./connection";
+import { pruneOrphanCredentials } from "./credential-retention";
+import { resolveDevServerUrl } from "./dev-server";
 import { createNativeActions, type NativeActions } from "./native-actions";
 import {
   createDesktopStore,
@@ -60,7 +62,10 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-const devServerUrl = process.env.VITE_DEV_SERVER_URL?.trim() || null;
+const devServerUrl = resolveDevServerUrl({
+  isPackaged: app.isPackaged,
+  envUrl: process.env.VITE_DEV_SERVER_URL,
+});
 const rendererHtmlPath = fileURLToPath(new URL("../dist-renderer/index.html", import.meta.url));
 const rendererFileUrl = pathToFileURL(rendererHtmlPath).href;
 
@@ -400,6 +405,8 @@ function registerIpcHandlers(): void {
         Array.isArray(payload?.profiles) ? payload.profiles : [],
         typeof payload?.activeProfileId === "string" ? payload.activeProfileId : null,
       );
+      const savedState = await desktopStore!.loadServerProfiles();
+      await pruneOrphanCredentials({ tokenStore: tokenStore!, profiles: savedState.profiles });
       await refreshMenuContext();
     },
   );
@@ -458,14 +465,6 @@ function registerIpcHandlers(): void {
 
   handleIpc(IPC_CHANNELS.AUTH_HAS_TOKEN, (profileId: string) => tokenStore!.hasToken(profileId));
 
-  handleIpc(
-    IPC_CHANNELS.AUTH_SET_TOKEN,
-    async (payload: { profileId: string; token: string }) => {
-      await tokenStore!.setToken(payload?.profileId, payload?.token);
-      await refreshMenuContext();
-    },
-  );
-
   handleIpc(IPC_CHANNELS.AUTH_CLEAR_TOKEN, async (profileId: string) => {
     await tokenStore!.clearToken(profileId);
     await refreshMenuContext();
@@ -493,6 +492,10 @@ function registerIpcHandlers(): void {
 
   handleIpc(IPC_CHANNELS.NATIVE_COPY_IMAGE_DATA_URL, (dataUrl: string) =>
     nativeActions!.copyImageDataUrl(dataUrl),
+  );
+
+  handleIpc(IPC_CHANNELS.NATIVE_COPY_REMOTE_IMAGE, (req: Parameters<NativeActions["copyRemoteImage"]>[0]) =>
+    nativeActions!.copyRemoteImage(req),
   );
 
   handleIpc(IPC_CHANNELS.NATIVE_PICK_IMAGES, () => nativeActions!.pickImages());
@@ -566,6 +569,9 @@ if (!app.requestSingleInstanceLock()) {
         getProfile: (profileId) => desktopStore!.getServerProfile(profileId),
         onUnauthorized: (event) => {
           sendToRenderer(IPC_CHANNELS.AUTH_UNAUTHORIZED, event);
+          void refreshMenuContext();
+        },
+        onCredentialStored: () => {
           void refreshMenuContext();
         },
         onStreamEvent: (event) => {

@@ -312,7 +312,7 @@ export function App() {
 
         const user = await client.getCurrentUser();
         if (cancelled || activeProfileIdRef.current !== profileId) return;
-        applySession({ profileId, token: "__keychain__", user });
+        applySession({ profileId, user });
       } catch (error) {
         if (cancelled) return;
         if (shouldDiscardStoredToken(error)) {
@@ -480,13 +480,10 @@ export function App() {
     async (authSession: AuthSession) => {
       if (!activeProfileId) return;
       const profileId = activeProfileId;
-
-      await window.aichatDesktop?.auth
-        ?.setToken?.(profileId, authSession.token)
-        .catch(() => undefined);
       if (activeProfileIdRef.current !== profileId) return;
 
-      applySession({ profileId, token: authSession.token, user: authSession.user });
+      // 凭据只保存在主进程 safeStorage；渲染进程仅持有用户信息。
+      applySession({ profileId, user: authSession.user });
       setRestoredProfileId(profileId);
       setRestoreError(null);
       setSettingsOpen(false);
@@ -666,7 +663,6 @@ export function App() {
         showSettingsButton={inWorkspace}
         showSidebarToggle={inWorkspace && !settingsOpen}
         sidebarOpen={sidebarOpen}
-        syncServerBrand={preferences.syncServerBrand}
         themeMode={preferences.themeMode}
       />
       <main className="app-body">{content}</main>

@@ -7,7 +7,6 @@ import {
   isSessionBoundToProfile,
   shouldClearLiveSession,
   shouldDiscardStoredToken,
-  tokenForProfile,
   type AuthedSession,
 } from "./auth-session-state";
 
@@ -17,13 +16,11 @@ const user: DesktopUser = {
   role: "USER",
   status: "ACTIVE",
 };
-const sessionA: AuthedSession = { profileId: "server-a", token: "token-a", user };
-const restoredSessionA: AuthedSession = { profileId: "server-a", user };
+const sessionA: AuthedSession = { profileId: "server-a", user };
 
 describe("登录会话与服务器的绑定关系 (auth-session-state)", () => {
-  it("只有会话归属的服务器才能进入工作区（兼容无明文 token 的恢复态会话）", () => {
+  it("只有会话归属的服务器才能进入工作区", () => {
     expect(isSessionBoundToProfile(sessionA, "server-a")).toBe(true);
-    expect(isSessionBoundToProfile(restoredSessionA, "server-a")).toBe(true);
     expect(isSessionBoundToProfile(sessionA, "server-b")).toBe(false);
     expect(isSessionBoundToProfile(sessionA, null)).toBe(false);
     expect(isSessionBoundToProfile(null, "server-a")).toBe(false);
@@ -55,14 +52,5 @@ describe("登录会话与服务器的绑定关系 (auth-session-state)", () => {
     expect(shouldDiscardStoredToken(new DesktopApiError("无权限", 403))).toBe(false);
     expect(shouldDiscardStoredToken(new Error("timeout"))).toBe(false);
     expect(shouldDiscardStoredToken(null)).toBe(false);
-  });
-
-  it("token 只交给它所属的服务器，切站后的旧客户端拿不到新 token", () => {
-    const scoped = { profileId: "server-a", token: "token-a" };
-
-    expect(tokenForProfile(scoped, "server-a")).toBe("token-a");
-    expect(tokenForProfile(scoped, "server-b")).toBeNull();
-    expect(tokenForProfile(scoped, null)).toBeNull();
-    expect(tokenForProfile(null, "server-a")).toBeNull();
   });
 });
