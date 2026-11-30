@@ -143,6 +143,20 @@ export function ChatView({
   onStreamingChange?: (sessionId: number, streaming: boolean) => void;
 }) {
   const viewportRef = useRef<HTMLDivElement>(null);
+  const chatRootRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    const root = chatRootRef.current;
+    if (!viewport || !root || typeof ResizeObserver === "undefined") return;
+    // Match the native scrollbar gutter without clipping menus anchored to the composer.
+    const syncScrollbarWidth = () => {
+      root.style.setProperty("--chat-scrollbar-width", `${viewport.offsetWidth - viewport.clientWidth}px`);
+    };
+    syncScrollbarWidth();
+    const observer = new ResizeObserver(syncScrollbarWidth);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, []);
   const coordinatorRef = useRef(new ChatStreamCoordinator());
   const abortRef = useRef<AbortController | null>(null);
   const streamRef = useRef<StreamState | null>(null);
@@ -1641,7 +1655,7 @@ export function ChatView({
   );
 
   return (
-    <div className="chat-root">
+    <div className="chat-root" ref={chatRootRef}>
       <div className="chat-header">
         <div className="chat-header-left">
           <h2 className="chat-session-title">{session.title?.trim() || "新的对话"}</h2>

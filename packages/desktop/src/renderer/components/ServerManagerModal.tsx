@@ -39,6 +39,7 @@ export function ServerManagerModal({
         }
         onClose={onClose}
         subtitle="每个服务器独立保存登录凭证，切换时自动隔离会话"
+        suspended={Boolean(confirmRemove)}
         title="多服务器连接管理"
         visible={visible}
       >
