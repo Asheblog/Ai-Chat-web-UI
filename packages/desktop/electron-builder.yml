@@ -5,8 +5,8 @@ directories:
   output: dist
   buildResources: build
 files:
-  - src/**/*
-  - ui/**/*
+  - dist-electron/**/*
+  - dist-renderer/**/*
   - build/icon.svg
   - package.json
 extraResources:

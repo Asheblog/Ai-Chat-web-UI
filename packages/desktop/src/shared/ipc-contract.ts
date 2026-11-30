@@ -1,0 +1,199 @@
+import type {
+  BrandingInfo,
+  ChatStreamChunk,
+  DesktopPreferences,
+  ResolvedColorScheme,
+  ServerProfile,
+  ThemeMode,
+} from "./types";
+
+export type DesktopMenuCommand =
+  | "new-chat"
+  | "open-settings"
+  | "manage-servers"
+  | "toggle-sidebar"
+  | "focus-search"
+  | "refresh";
+
+export type ProxyRequest = {
+  profileId: string;
+  endpoint: string;
+  path: string;
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  body?: unknown;
+  authenticated?: boolean;
+  headers?: Record<string, string>;
+  allowInsecure?: boolean;
+  timeoutMs?: number;
+};
+
+export type ProxyResponse<T = unknown> =
+  | { ok: true; status: number; data: T }
+  | { ok: false; status: number | null; message: string; unauthorized?: boolean };
+
+export type ProxyUploadRequest = {
+  profileId: string;
+  endpoint: string;
+  path: string;
+  fieldName?: string;
+  file: {
+    name: string;
+    mimeType?: string;
+    filePath?: string;
+    base64?: string;
+    bytes?: Uint8Array;
+  };
+  fields?: Record<string, string>;
+  authenticated?: boolean;
+  allowInsecure?: boolean;
+};
+
+export type ProxyStreamStartRequest = {
+  streamId: string;
+  profileId: string;
+  endpoint: string;
+  path: string;
+  body: unknown;
+  allowInsecure?: boolean;
+};
+
+export type ProxyStreamEvent =
+  | { streamId: string; type: "line"; line: string }
+  | { streamId: string; type: "chunk"; chunk: ChatStreamChunk }
+  | { streamId: string; type: "end"; completed?: boolean }
+  | {
+      streamId: string;
+      type: "error";
+      status: number | null;
+      message: string;
+      unauthorized?: boolean;
+    };
+
+export type ProbeHealthErrorKind =
+  | "invalid"
+  | "insecure"
+  | "certificate"
+  | "not-aichat"
+  | "unreachable";
+
+export type ProbeHealthResult =
+  | {
+      ok: true;
+      endpoint: string;
+      allowInsecure?: boolean;
+      branding?: BrandingInfo | null;
+    }
+  | {
+      ok: false;
+      kind: ProbeHealthErrorKind;
+      message: string;
+      endpoint?: string;
+    };
+
+export type PickedFile = {
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  filePath?: string;
+  base64?: string;
+  width?: number | null;
+  height?: number | null;
+};
+
+export type SaveFileResult =
+  | { ok: true; cancelled?: false; filePath: string }
+  | { ok: false; cancelled: true }
+  | { ok: false; cancelled?: false; message: string };
+
+export const IPC_CHANNELS = {
+  APP_GET_INFO: "desktop:app:get-info",
+  WINDOW_SET_THEME: "desktop:window:set-theme",
+  WINDOW_OPEN_MORE_MENU: "desktop:window:open-more-menu",
+  WINDOW_MENU_STATE: "desktop:window:menu-state",
+  WINDOW_COMMAND: "desktop:window:command",
+  WINDOW_FOCUS: "desktop:window:focus",
+  SERVERS_LOAD_STATE: "desktop:servers:load-state",
+  SERVERS_SAVE_STATE: "desktop:servers:save-state",
+  SERVERS_PROBE_HEALTH: "desktop:servers:probe-health",
+  PREFERENCES_LOAD: "desktop:preferences:load",
+  PREFERENCES_SAVE: "desktop:preferences:save",
+  AUTH_HAS_TOKEN: "desktop:auth:has-token",
+  AUTH_SET_TOKEN: "desktop:auth:set-token",
+  AUTH_CLEAR_TOKEN: "desktop:auth:clear-token",
+  AUTH_UNAUTHORIZED: "desktop:auth:unauthorized",
+  API_REQUEST: "desktop:api:request",
+  API_UPLOAD_MULTIPART: "desktop:api:upload-multipart",
+  API_STREAM_START: "desktop:api:stream-start",
+  API_STREAM_ABORT: "desktop:api:stream-abort",
+  API_STREAM_EVENT: "desktop:api:stream-event",
+  NATIVE_OPEN_EXTERNAL: "desktop:native:open-external",
+  NATIVE_COPY_TEXT: "desktop:native:copy-text",
+  NATIVE_COPY_IMAGE_DATA_URL: "desktop:native:copy-image-data-url",
+  NATIVE_PICK_IMAGES: "desktop:native:pick-images",
+  NATIVE_PICK_DOCUMENTS: "desktop:native:pick-documents",
+  NATIVE_SAVE_REMOTE_FILE: "desktop:native:save-remote-file",
+  NATIVE_SAVE_DATA_URL: "desktop:native:save-data-url",
+  NATIVE_NOTIFY: "desktop:native:notify",
+} as const;
+
+export interface DesktopBridge {
+  app: {
+    getInfo(): Promise<{ version: string; platform: NodeJS.Platform; arch: string }>;
+  };
+  window: {
+    setTheme(params: { mode: ThemeMode; scheme: ResolvedColorScheme }): Promise<void>;
+    openMoreMenu(bounds: { right: number; compact?: boolean }): Promise<void>;
+    onMenuState(cb: (open: boolean) => void): () => void;
+    onCommand(cb: (cmd: DesktopMenuCommand) => void): () => void;
+    onFocus(cb: () => void): () => void;
+  };
+  servers: {
+    loadState(): Promise<{ profiles: ServerProfile[]; activeProfileId: string | null }>;
+    saveState(profiles: ServerProfile[], activeProfileId: string | null): Promise<void>;
+    probeHealth(
+      endpoint: string,
+      options?: { allowInsecure?: boolean },
+    ): Promise<ProbeHealthResult>;
+  };
+  preferences: {
+    load(): Promise<DesktopPreferences>;
+    save(prefs: DesktopPreferences): Promise<void>;
+  };
+  auth: {
+    hasToken(profileId: string): Promise<boolean>;
+    setToken(profileId: string, token: string): Promise<void>;
+    clearToken(profileId: string): Promise<void>;
+    onUnauthorized(cb: (event: { profileId: string; cleared: boolean }) => void): () => void;
+  };
+  api: {
+    request<T>(req: ProxyRequest): Promise<ProxyResponse<T>>;
+    uploadMultipart<T>(req: ProxyUploadRequest): Promise<ProxyResponse<T>>;
+    streamStart(
+      req: ProxyStreamStartRequest,
+    ): Promise<{ ok: true } | { ok: false; status: number | null; message: string; unauthorized?: boolean }>;
+    streamAbort(streamId: string): Promise<void>;
+    onStreamEvent(cb: (event: ProxyStreamEvent) => void): () => void;
+    resolveMediaUrl(profileId: string, rawUrl: string, endpoint: string): string;
+  };
+  native: {
+    openExternal(url: string): Promise<boolean>;
+    copyText(text: string): Promise<void>;
+    copyImageDataUrl(dataUrl: string): Promise<boolean>;
+    pickImages(): Promise<PickedFile[]>;
+    pickDocuments(): Promise<PickedFile[]>;
+    saveRemoteFile(req: {
+      profileId: string;
+      endpoint: string;
+      url: string;
+      suggestedName: string;
+    }): Promise<SaveFileResult>;
+    saveDataUrl(req: { dataUrl: string; suggestedName: string }): Promise<SaveFileResult>;
+    notify(req: { title: string; body: string }): Promise<void>;
+  };
+}
+
+declare global {
+  interface Window {
+    aichatDesktop: DesktopBridge;
+  }
+}

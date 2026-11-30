@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - "packages/desktop/**"
+      - "packages/shared/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "package.json"
@@ -15,6 +16,7 @@ on:
     branches: [main]
     paths:
       - "packages/desktop/**"
+      - "packages/shared/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "package.json"
@@ -65,6 +67,12 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Build shared package
+        run: pnpm --filter @aichat/shared build
+
+      - name: Desktop type-check
+        run: pnpm --filter @aichat/desktop type-check
 
       - name: Desktop tests
         run: pnpm --filter @aichat/desktop test

@@ -34,6 +34,8 @@ packages/desktop/build/*
 !packages/desktop/build/icon.ico
 !packages/desktop/build/icon.icns
 !packages/desktop/build/make-icons.py
+packages/desktop/dist-electron/
+packages/desktop/dist-renderer/
 .cache/
 coverage/
 *.tsbuildinfo

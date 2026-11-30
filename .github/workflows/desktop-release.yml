@@ -123,6 +123,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build shared package
+        run: pnpm --filter @aichat/shared build
+
+      - name: Desktop type-check
+        run: pnpm --filter @aichat/desktop type-check
+
       - name: Desktop tests
         run: pnpm --filter @aichat/desktop test
 
@@ -202,6 +208,12 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Build shared package
+        run: pnpm --filter @aichat/shared build
+
+      - name: Desktop type-check
+        run: pnpm --filter @aichat/desktop type-check
 
       - name: Desktop tests
         run: pnpm --filter @aichat/desktop test

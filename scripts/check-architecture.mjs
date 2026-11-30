@@ -6,6 +6,7 @@ const ROOTS = [
   'packages/backend/src',
   'packages/frontend/src',
   'packages/mobile/src',
+  'packages/desktop/src',
   'packages/shared/src',
 ]
 
