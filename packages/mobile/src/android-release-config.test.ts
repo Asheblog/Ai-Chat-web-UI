@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+const {
+  applyHorizontalScrollPackageRegistration,
+  renderHorizontalPriorityScrollKotlin,
+} = require("../plugins/with-android-horizontal-scroll-lock");
 const { applyReleaseSigning } = require("../plugins/with-android-release-signing");
 const { applyAndroidShareIntent } = require("../plugins/with-android-share-intent");
 const {
@@ -517,6 +521,41 @@ describe("双端构建与发布配置", () => {
     expect(filters).toHaveLength(2);
     expect(filters[1].action[0].$["android:name"]).toBe("android.intent.action.SEND");
     expect(filters[1].data[0].$["android:mimeType"]).toBe("text/plain");
+  });
+
+  it("Android 横向优先滚动插件幂等注册到 MainApplication 并生成 Kotlin 包", () => {
+    const mainApplicationFixture = `package com.aichat.mobile
+
+class MainApplication : Application(), ReactApplication {
+  override val reactHost: ReactHost by lazy {
+    ExpoReactHostFactory.getDefaultReactHost(
+      context = applicationContext,
+      packageList =
+        PackageList(this).packages.apply {
+          // Packages that cannot be autolinked yet can be added manually here, for example:
+          // add(MyReactNativePackage())
+        }
+    )
+  }
+}
+`;
+
+    const once = applyHorizontalScrollPackageRegistration(mainApplicationFixture);
+    const twice = applyHorizontalScrollPackageRegistration(once);
+
+    expect(once).toContain("add(0, HorizontalPriorityScrollPackage())");
+    expect(once.match(/HorizontalPriorityScrollPackage\(\)/g)).toHaveLength(1);
+    expect(twice).toBe(once);
+    expect(() => applyHorizontalScrollPackageRegistration("class MainApplication {}")).toThrow(
+      "PackageList(this).packages.apply",
+    );
+
+    const kotlinSource = renderHorizontalPriorityScrollKotlin("com.aichat.mobile");
+    expect(kotlinSource).toContain("package com.aichat.mobile");
+    expect(kotlinSource).toContain("AxisPriorityHorizontalScrollView");
+    expect(kotlinSource).toContain("ViewManagerOnDemandReactPackage");
+    expect(kotlinSource).toContain("ReactHorizontalScrollViewManager.REACT_CLASS");
+    expect(kotlinSource).toContain("requestDisallowInterceptTouchEvent");
   });
 
   it("校验 mobile-vX.Y.Z Tag 与 app.json / package.json 版本一致", () => {

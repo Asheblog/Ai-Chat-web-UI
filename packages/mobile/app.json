@@ -18,6 +18,7 @@
     },
     "plugins": [
       "./plugins/with-android-cleartext-traffic",
+      "./plugins/with-android-horizontal-scroll-lock",
       "./plugins/with-android-release-signing",
       "./plugins/with-android-share-intent",
       "./plugins/with-ios-ats-http"

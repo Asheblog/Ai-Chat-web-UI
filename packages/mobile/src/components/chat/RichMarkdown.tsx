@@ -4,6 +4,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "
 import {
   Image,
   Linking,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -41,6 +42,16 @@ type ImageRenderContext = {
   authToken?: string | null;
   onPreviewImage?: (uri: string) => void;
 };
+
+const HORIZONTAL_BLOCK_SCROLL_PROPS = {
+  alwaysBounceVertical: false,
+  directionalLockEnabled: true,
+  horizontal: true,
+  nestedScrollEnabled: true,
+  scrollsToTop: false,
+  showsHorizontalScrollIndicator: true,
+  showsVerticalScrollIndicator: false,
+} as const;
 
 function resolveMarkdownAssetUri(src: string, endpoint?: string): string {
   if (/^(https?:|data:|file:)/i.test(src) || !endpoint) {
@@ -315,9 +326,8 @@ function MarkdownTableView({
 
   return (
     <ScrollView
-      horizontal
-      nestedScrollEnabled
-      showsHorizontalScrollIndicator
+      {...HORIZONTAL_BLOCK_SCROLL_PROPS}
+      overScrollMode="never"
       style={[styles.tableScroll, { borderColor: theme.border, backgroundColor: theme.surface }]}
     >
       <View>
@@ -336,7 +346,10 @@ function MarkdownTableView({
                 hIdx > 0 ? { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: theme.border } : null,
               ]}
             >
-              <Text selectable style={[styles.tableHeaderText, { color: theme.foreground }]}>
+              <Text
+                selectable={Platform.OS !== "android"}
+                style={[styles.tableHeaderText, { color: theme.foreground }]}
+              >
                 {renderSpans(parsedHeaders[hIdx] ?? [{ type: "text", text: "" }], theme, endpoint)}
               </Text>
             </View>
@@ -362,7 +375,10 @@ function MarkdownTableView({
                   cIdx > 0 ? { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: theme.border } : null,
                 ]}
               >
-                <Text selectable style={[styles.tableCellText, { color: theme.mutedForeground }]}>
+                <Text
+                  selectable={Platform.OS !== "android"}
+                  style={[styles.tableCellText, { color: theme.mutedForeground }]}
+                >
                   {renderSpans(rowSpans[cIdx] ?? [{ type: "text", text: "" }], theme, endpoint)}
                 </Text>
               </View>
@@ -433,9 +449,7 @@ function CodeBlockCard({
         </Pressable>
       </View>
       <ScrollView
-        horizontal
-        nestedScrollEnabled
-        showsHorizontalScrollIndicator
+        {...HORIZONTAL_BLOCK_SCROLL_PROPS}
         contentContainerStyle={styles.codeScroll}
       >
         <Text selectable style={[styles.codeBody, { color: theme.foreground }]}>
@@ -542,9 +556,7 @@ function MathBlockCard({ latex, theme }: { latex: string; theme: AppTheme }) {
         </View>
       </View>
       <ScrollView
-        horizontal
-        nestedScrollEnabled
-        showsHorizontalScrollIndicator
+        {...HORIZONTAL_BLOCK_SCROLL_PROPS}
         contentContainerStyle={styles.mathScrollContent}
       >
         <Text

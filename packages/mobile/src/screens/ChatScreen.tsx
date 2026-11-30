@@ -1667,6 +1667,7 @@ export function ChatScreen({
                 messages.length === 0 ? styles.emptyList : styles.messageList
               }
               data={messages}
+              directionalLockEnabled
               extraData={preferences.defaultCotExpanded}
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
