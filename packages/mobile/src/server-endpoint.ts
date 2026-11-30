@@ -29,7 +29,7 @@ type HealthResponse = {
 export function extractProtocolFromInput(
   input: string,
 ): { protocol: EndpointProtocol; hostInput: string } | null {
-  const match = HTTP_SCHEME_EXTRACT_PATTERN.exec(input.trimStart());
+  const match = HTTP_SCHEME_EXTRACT_PATTERN.exec(input.trim());
   if (!match) {
     return null;
   }
@@ -86,43 +86,28 @@ export function composeServerEndpointInput(
   return `${protocol}://${stripped}`;
 }
 
-export function normalizeServerEndpoint(
-  input: string,
-  defaultProtocol?: EndpointProtocol,
-): EndpointValidationResult {
+export function normalizeServerEndpoint(input: string): EndpointValidationResult {
   const trimmed = input.trim();
+  if (!trimmed) return { ok: false, message: "请输入 AIChat 服务端地址。" };
+  return normalizeEndpointUrl(trimmed, "地址格式不正确，请输入完整的 http:// 或 https:// 地址。", false);
+}
 
-  if (!trimmed) {
-    return {
-      ok: false,
-      message: defaultProtocol ? "请输入域名或服务器地址。" : "请输入 AIChat 服务端地址。",
-    };
+export function resolveEndpointDraft(protocol: EndpointProtocol, hostInput: string): EndpointValidationResult {
+  const candidate = composeServerEndpointInput(protocol, hostInput);
+  if (!candidate) return { ok: false, message: "请输入域名或服务器地址。" };
+  const invalidMessage = "地址格式不正确，请输入有效的域名、IP 或端口（如 chat.example.com）。";
+  if (/[\t\r\n\\]/.test(candidate) || /^https?:\/(?!\/)/i.test(hostInput.trim())) {
+    return { ok: false, message: invalidMessage };
   }
+  return normalizeEndpointUrl(candidate, invalidMessage, true);
+}
 
-  const candidate = defaultProtocol ? composeServerEndpointInput(defaultProtocol, trimmed) : trimmed;
-  if (!candidate) {
-    return { ok: false, message: "请输入域名或服务器地址。" };
-  }
-
-  if (/\s/.test(candidate)) {
-    return {
-      ok: false,
-      message: defaultProtocol
-        ? "地址不能包含空格，请输入有效的域名或服务器地址。"
-        : "地址格式不正确，请输入完整的 http:// 或 https:// 地址。",
-    };
-  }
-
+function normalizeEndpointUrl(candidate: string, invalidMessage: string, rejectCredentials: boolean): EndpointValidationResult {
   let parsed: URL;
   try {
     parsed = new URL(candidate);
   } catch {
-    return {
-      ok: false,
-      message: defaultProtocol
-        ? "地址格式不正确，请输入有效的域名、IP 或端口（如 chat.example.com）。"
-        : "地址格式不正确，请输入完整的 http:// 或 https:// 地址。",
-    };
+    return { ok: false, message: invalidMessage };
   }
 
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
@@ -131,6 +116,10 @@ export function normalizeServerEndpoint(
 
   if (!parsed.hostname) {
     return { ok: false, message: "服务端地址缺少主机名。" };
+  }
+
+  if (rejectCredentials && (parsed.username || parsed.password)) {
+    return { ok: false, message: "服务端地址不能包含用户名或密码，请在连接后登录。" };
   }
 
   parsed.pathname = parsed.pathname.replace(/\/+$/, "");

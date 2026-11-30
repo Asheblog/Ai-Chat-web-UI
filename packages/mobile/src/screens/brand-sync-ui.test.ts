@@ -327,7 +327,7 @@ describe("移动端自定义品牌名 UI 渲染与长名称截断", () => {
     expect(collectTextNodes(nullLoginTree).map((n) => n.text)).toContain("登录到工作区");
   });
 
-  it("EndpointScreen 渲染协议选择器、前缀切换按钮、纯域名输入框与清空按钮", () => {
+  it("EndpointScreen 只通过分段控件切换协议，前缀显示协议并保留清空操作", () => {
     const onProtocolChange = vi.fn();
     const onEndpointChange = vi.fn();
     const baseProps = {
@@ -367,10 +367,8 @@ describe("移动端自定义品牌名 UI 渲染与长名称截断", () => {
         el.type === Pressable &&
         el.props.accessibilityLabel === "切换连接协议，当前 https://",
     );
-    expect(httpsPrefixBtn).toHaveLength(1);
-    expect(collectTextNodes(httpsPrefixBtn[0]!).map((n) => n.text)).toContain("https://");
-    httpsPrefixBtn[0]!.props.onPress();
-    expect(onProtocolChange).toHaveBeenLastCalledWith("http");
+    expect(httpsPrefixBtn).toHaveLength(0);
+    expect(collectTextNodes(httpsTree).map((n) => n.text)).toContain("https://");
 
     const httpsInput = findElements(httpsTree, (el) => el.type === TextInput);
     expect(httpsInput).toHaveLength(1);
@@ -397,9 +395,7 @@ describe("移动端自定义品牌名 UI 渲染与长名称截断", () => {
         el.type === Pressable &&
         el.props.accessibilityLabel === "切换连接协议，当前 http://",
     );
-    expect(httpPrefixBtn).toHaveLength(1);
-    httpPrefixBtn[0]!.props.onPress();
-    expect(onProtocolChange).toHaveBeenLastCalledWith("https");
+    expect(httpPrefixBtn).toHaveLength(0);
 
     const httpInput = findElements(httpTree, (el) => el.type === TextInput);
     expect(httpInput[0]!.props.placeholder).toBe("例如 192.168.1.20:3001");
@@ -412,5 +408,9 @@ describe("移动端自定义品牌名 UI 渲染与长名称截断", () => {
     expect(clearBtn).toHaveLength(1);
     clearBtn[0]!.props.onPress();
     expect(onEndpointChange).toHaveBeenCalledWith("");
+
+    const savingTree = EndpointScreen({ ...baseProps, saveState: "saving" });
+    expect(findElements(savingTree, (el) => el.type === SegmentedControl)[0]!.props.disabled).toBe(true);
+    expect(findElements(savingTree, (el) => el.type === TextInput)[0]!.props.editable).toBe(false);
   });
 });

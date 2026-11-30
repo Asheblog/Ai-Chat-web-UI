@@ -16,13 +16,13 @@ import { Button } from "./components/ui/UiPrimitives";
 import { MobileApiClient } from "./mobile-api-client";
 import { setHapticsEnabled } from "./native/haptics";
 import { AuthScreen } from "./screens/AuthScreen";
-import { EndpointScreen } from "./screens/EndpointScreen";
+import { EndpointScreen, type EndpointSaveState } from "./screens/EndpointScreen";
 import { WorkspaceScreen } from "./screens/WorkspaceScreen";
 import {
   checkServerHealth,
   DEFAULT_ENDPOINT_PROTOCOL,
   extractProtocolFromInput,
-  normalizeServerEndpoint,
+  resolveEndpointDraft,
   parseEndpointInput,
   type EndpointProtocol,
 } from "./server-endpoint";
@@ -57,8 +57,6 @@ import { ThemeProvider, useAppTheme } from "./theme/ThemeProvider";
 import { spacing } from "./theme/tokens";
 import type { MobilePreferences, ServerProfile } from "./types/mobile";
 
-type SaveState = "idle" | "checking" | "saved";
-
 type ProfileSelection = Awaited<ReturnType<typeof loadServerProfilesState>>;
 
 export default function App() {
@@ -91,9 +89,19 @@ function MobileRoot() {
     DEFAULT_ENDPOINT_PROTOCOL,
   );
   const [endpointInput, setEndpointInput] = useState("");
-  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [saveState, setSaveState] = useState<EndpointSaveState>("idle");
+  const pendingEndpointSave = useRef<{ committing: boolean } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  const replaceEndpointDraft = useCallback(() => {
+    if (pendingEndpointSave.current?.committing) return false;
+    pendingEndpointSave.current = null;
+    setSaveState("idle");
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    return true;
+  }, []);
 
   const applyEndpointDraft = useCallback(
     (rawEndpoint: string, fallbackProtocol: EndpointProtocol = DEFAULT_ENDPOINT_PROTOCOL) => {
@@ -368,24 +376,29 @@ function MobileRoot() {
   );
 
   const normalizedPreview = useMemo(
-    () => normalizeServerEndpoint(endpointInput, endpointProtocol),
+    () => resolveEndpointDraft(endpointProtocol, endpointInput),
     [endpointInput, endpointProtocol],
   );
-  const canSubmit = saveState !== "checking" && endpointInput.trim().length > 0;
+  const canSubmit = saveState !== "checking" && saveState !== "saving" && normalizedPreview.ok;
 
   const handleSaveEndpoint = useCallback(async () => {
+    if (pendingEndpointSave.current) return;
     setErrorMessage(null);
     setSuccessMessage(null);
 
-    const validation = normalizeServerEndpoint(endpointInput, endpointProtocol);
+    const validation = resolveEndpointDraft(endpointProtocol, endpointInput);
     if (!validation.ok) {
       setErrorMessage(validation.message);
       return;
     }
 
+    const request = { committing: false };
+    pendingEndpointSave.current = request;
     setSaveState("checking");
     const health = await checkServerHealth(validation.endpoint);
+    if (pendingEndpointSave.current !== request) return;
     if (!health.ok) {
+      pendingEndpointSave.current = null;
       setSaveState("idle");
       setErrorMessage(health.message);
       return;
@@ -394,26 +407,36 @@ function MobileRoot() {
     try {
       const tempClient = new MobileApiClient({ endpoint: health.endpoint });
       const branding = await tempClient.getBranding().catch(() => null);
-      await saveProfiles((current) => {
+      if (pendingEndpointSave.current !== request) return;
+      const saved = await saveProfiles((current) => {
+        if (pendingEndpointSave.current !== request) return null;
+        request.committing = true;
+        setSaveState("saving");
         const { profiles, profile } = upsertServerProfile(current.profiles, {
           endpoint: health.endpoint,
           branding,
         });
         return { profiles, activeProfileId: profile.id };
       });
+      if (!saved) return;
 
       applyEndpointDraft(health.endpoint);
       setIsEditingEndpoint(false);
       setSaveState("saved");
       setSuccessMessage("连接检测通过，服务端配置已保存。");
     } catch {
-      setSaveState("idle");
-      setErrorMessage("服务端可达，但保存到本地失败，请重试。");
+      if (pendingEndpointSave.current === request) {
+        setSaveState("idle");
+        setErrorMessage("服务端可达，但保存到本地失败，请重试。");
+      }
+    } finally {
+      if (pendingEndpointSave.current === request) pendingEndpointSave.current = null;
     }
   }, [applyEndpointDraft, endpointInput, endpointProtocol, saveProfiles]);
 
   const handleSelectProfile = useCallback(
     async (profile: ServerProfile) => {
+      if (!replaceEndpointDraft()) return;
       try {
         const next = await saveProfiles((current) =>
           current.profiles.some((p) => p.id === profile.id)
@@ -431,11 +454,12 @@ function MobileRoot() {
       setErrorMessage(null);
       setSuccessMessage(null);
     },
-    [applyEndpointDraft, saveProfiles],
+    [applyEndpointDraft, replaceEndpointDraft, saveProfiles],
   );
 
   const handleRemoveProfile = useCallback(
     async (profileId: string) => {
+      if (!replaceEndpointDraft()) return;
       try {
         const next = await saveProfiles((current) =>
           removeServerProfile(current.profiles, profileId, current.activeProfileId),
@@ -453,7 +477,7 @@ function MobileRoot() {
         setErrorMessage("无法移除服务器：写入本地配置失败，请重试。");
       }
     },
-    [saveProfiles],
+    [replaceEndpointDraft, saveProfiles],
   );
 
   const handleAuthenticated = useCallback(
@@ -586,9 +610,12 @@ function MobileRoot() {
         isLoadingStored={isLoadingStored}
         normalizedPreview={normalizedPreview}
         onCancelEdit={
-          activeProfile ? () => setIsEditingEndpoint(false) : undefined
+          activeProfile ? () => {
+            if (replaceEndpointDraft()) setIsEditingEndpoint(false);
+          } : undefined
         }
         onEndpointChange={(val) => {
+          if (!replaceEndpointDraft()) return;
           const extracted = extractProtocolFromInput(val);
           if (extracted) {
             setEndpointProtocol(extracted.protocol);
@@ -596,15 +623,10 @@ function MobileRoot() {
           } else {
             setEndpointInput(val);
           }
-          setErrorMessage(null);
-          setSuccessMessage(null);
-          setSaveState("idle");
         }}
         onProtocolChange={(nextProtocol) => {
+          if (nextProtocol === endpointProtocol || !replaceEndpointDraft()) return;
           setEndpointProtocol(nextProtocol);
-          setErrorMessage(null);
-          setSuccessMessage(null);
-          setSaveState("idle");
         }}
         onRemoveProfile={(id) => void handleRemoveProfile(id)}
         onSaveEndpoint={() => void handleSaveEndpoint()}
@@ -627,11 +649,9 @@ function MobileRoot() {
       <ServerManagerSheet
         activeProfileId={activeProfileId}
         onAddNewServer={() => {
+          if (!replaceEndpointDraft()) return;
           setEndpointProtocol(DEFAULT_ENDPOINT_PROTOCOL);
           setEndpointInput("");
-          setSaveState("idle");
-          setErrorMessage(null);
-          setSuccessMessage(null);
           setIsEditingEndpoint(true);
         }}
         onClose={() => setServerManagerOpen(false)}

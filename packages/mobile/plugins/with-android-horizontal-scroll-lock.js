@@ -10,7 +10,7 @@ const PACKAGE_LIST_ANCHOR_PATTERN = /^([ \t]*)PackageList\(this\)\.packages\.app
 /**
  * 生成 Android 原生横向优先滚动包（HorizontalPriorityScrollPackage.kt）：
  *
- * 在表格/代码块/公式块等横向 ScrollView 上按双轴位移比例仲裁手势归属：
+ * 仅对 Markdown 表格的横向 ScrollView 按双轴位移仲裁手势归属：
  * - ACTION_DOWN 若可横向滚动则先请求父级（FlatList / SwipeRefreshLayout）暂勿拦截；
  * - ACTION_MOVE 按 |dx| vs |dy| 与触控阈值早期锁定横向或释放给纵向滚动，避免拇指轻微上下抖动被竖向列表抢走。
  */
@@ -21,8 +21,8 @@ import android.content.Context
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import com.facebook.react.BaseReactPackage
+import com.facebook.react.R
 import com.facebook.react.ViewManagerOnDemandReactPackage
-import com.facebook.react.bridge.ModuleSpec
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.module.model.ReactModuleInfoProvider
@@ -51,6 +51,9 @@ class AxisPriorityHorizontalScrollView(
     when (ev.actionMasked) {
       MotionEvent.ACTION_DOWN -> {
         resetTouchTracking()
+        if (getTag(R.id.view_tag_native_id) != TABLE_SCROLL_NATIVE_ID) {
+          return super.dispatchTouchEvent(ev)
+        }
         activePointerId = ev.getPointerId(0)
         downX = ev.x
         downY = ev.y
@@ -58,8 +61,6 @@ class AxisPriorityHorizontalScrollView(
         if (canScrollH) {
           parent?.requestDisallowInterceptTouchEvent(true)
           disallowActive = true
-        } else {
-          parent?.requestDisallowInterceptTouchEvent(false)
         }
       }
 
@@ -130,6 +131,8 @@ class AxisPriorityHorizontalScrollView(
   }
 
   companion object {
+    // 与 RichMarkdown.tsx 表格 ScrollView 的 nativeID 对应。
+    private const val TABLE_SCROLL_NATIVE_ID = "aichat-markdown-table-scroll"
     private const val AXIS_UNDECIDED = 0
     private const val AXIS_HORIZONTAL = 1
     private const val AXIS_VERTICAL = 2
@@ -148,9 +151,6 @@ class HorizontalPriorityScrollPackage : BaseReactPackage(), ViewManagerOnDemandR
 
   override fun getReactModuleInfoProvider(): ReactModuleInfoProvider =
     ReactModuleInfoProvider { emptyMap() }
-
-  override fun getViewManagers(reactContext: ReactApplicationContext): List<ModuleSpec> =
-    listOf(ModuleSpec.viewManagerSpec { AxisPriorityHorizontalScrollViewManager() })
 
   override fun getViewManagerNames(reactContext: ReactApplicationContext): Collection<String> =
     listOf(ReactHorizontalScrollViewManager.REACT_CLASS)

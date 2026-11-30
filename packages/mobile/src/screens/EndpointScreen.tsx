@@ -24,7 +24,7 @@ import type { AppTheme } from "../theme/tokens";
 import { radii, spacing } from "../theme/tokens";
 import type { ServerProfile } from "../types/mobile";
 
-type SaveState = "idle" | "checking" | "saved";
+export type EndpointSaveState = "idle" | "checking" | "saving" | "saved";
 
 const PROTOCOL_OPTIONS: Array<{ value: EndpointProtocol; label: string }> = [
   { value: "https", label: "https://" },
@@ -38,7 +38,7 @@ type EndpointScreenProps = {
   endpointInput: string;
   normalizedPreview: EndpointValidationResult;
   canSubmit: boolean;
-  saveState: SaveState;
+  saveState: EndpointSaveState;
   savedProfiles: ServerProfile[];
   activeProfileId: string | null;
   isLoadingStored: boolean;
@@ -74,6 +74,7 @@ export function EndpointScreen({
 }: EndpointScreenProps) {
   const insets = useSafeAreaInsets();
   const [showTips, setShowTips] = useState(false);
+  const isSaving = saveState === "saving";
 
   const selectProtocol = (next: EndpointProtocol) => {
     void lightTap();
@@ -108,9 +109,11 @@ export function EndpointScreen({
               <Pressable
                 accessibilityLabel="返回登录页"
                 accessibilityRole="button"
+                accessibilityState={{ disabled: isSaving }}
+                disabled={isSaving}
                 hitSlop={12}
                 onPress={onCancelEdit}
-                style={({ pressed }) => (pressed ? { opacity: 0.6 } : null)}
+                style={({ pressed }) => (pressed || isSaving ? { opacity: 0.6 } : null)}
               >
                 <Text style={[styles.cancelText, { color: theme.signalText }]}>返回</Text>
               </Pressable>
@@ -131,6 +134,7 @@ export function EndpointScreen({
               服务端地址
             </Text>
             <SegmentedControl
+              disabled={isSaving}
               onChange={selectProtocol}
               options={PROTOCOL_OPTIONS}
               theme={theme}
@@ -145,16 +149,11 @@ export function EndpointScreen({
                 },
               ]}
             >
-              <Pressable
-                accessibilityLabel={`切换连接协议，当前 ${endpointProtocol}://`}
-                accessibilityRole="button"
-                onPress={() =>
-                  selectProtocol(endpointProtocol === "https" ? "http" : "https")
-                }
-                style={({ pressed }) => [
+              <View
+                style={[
                   styles.protocolPrefix,
                   {
-                    backgroundColor: pressed ? theme.surfaceHover : theme.surfaceSubtle,
+                    backgroundColor: theme.surfaceSubtle,
                     borderRightColor: theme.border,
                   },
                 ]}
@@ -165,15 +164,16 @@ export function EndpointScreen({
                 >
                   {`${endpointProtocol}://`}
                 </Text>
-              </Pressable>
+              </View>
               <TextInput
                 accessibilityLabel="服务端域名或地址"
                 autoCapitalize="none"
                 autoCorrect={false}
+                editable={!isSaving}
                 keyboardType="url"
                 onChangeText={onEndpointChange}
                 onSubmitEditing={() => {
-                  if (canSubmit && !isLoadingStored && saveState !== "checking") {
+                  if (canSubmit && !isLoadingStored && saveState !== "checking" && !isSaving) {
                     void lightTap();
                     onSaveEndpoint();
                   }
@@ -192,11 +192,13 @@ export function EndpointScreen({
                 <Pressable
                   accessibilityLabel="清空地址"
                   accessibilityRole="button"
+                  accessibilityState={{ disabled: isSaving }}
+                  disabled={isSaving}
                   hitSlop={8}
                   onPress={() => onEndpointChange("")}
                   style={({ pressed }) => [
                     styles.clearBtn,
-                    pressed ? { opacity: 0.6 } : null,
+                    pressed || isSaving ? { opacity: 0.6 } : null,
                   ]}
                 >
                   <MaterialCommunityIcons
@@ -257,8 +259,8 @@ export function EndpointScreen({
             <Button
               disabled={!canSubmit || isLoadingStored}
               icon="lan-connect"
-              label={saveState === "checking" ? "正在检测服务端健康…" : "检测并连接服务端"}
-              loading={saveState === "checking"}
+              label={isSaving ? "正在保存服务端…" : saveState === "checking" ? "正在检测服务端健康…" : "检测并连接服务端"}
+              loading={isSaving || saveState === "checking"}
               onPress={() => {
                 void lightTap();
                 onSaveEndpoint();
@@ -290,12 +292,13 @@ export function EndpointScreen({
                   <Pressable
                     accessibilityLabel={`切换到服务器 ${profile.name}，${profile.endpoint}`}
                     accessibilityRole="button"
-                    accessibilityState={{ selected: active }}
+                    accessibilityState={{ selected: active, disabled: isSaving }}
+                    disabled={isSaving}
                     onPress={() => {
                       void lightTap();
                       onSelectProfile(profile);
                     }}
-                    style={({ pressed }) => [styles.profilePress, pressed ? { opacity: 0.72 } : null]}
+                    style={({ pressed }) => [styles.profilePress, pressed || isSaving ? { opacity: 0.72 } : null]}
                   >
                     <View style={styles.profileMain}>
                       <View style={styles.profileTitleRow}>
@@ -321,6 +324,8 @@ export function EndpointScreen({
                   <Pressable
                     accessibilityLabel={`移除服务器 ${profile.name}`}
                     accessibilityRole="button"
+                    accessibilityState={{ disabled: isSaving }}
+                    disabled={isSaving}
                     hitSlop={8}
                     onPress={() => {
                       Alert.alert(
@@ -336,7 +341,7 @@ export function EndpointScreen({
                         ],
                       );
                     }}
-                    style={({ pressed }) => [styles.removeBtn, pressed ? { opacity: 0.6 } : null]}
+                    style={({ pressed }) => [styles.removeBtn, pressed || isSaving ? { opacity: 0.6 } : null]}
                   >
                     <MaterialCommunityIcons
                       color={theme.tertiaryForeground}

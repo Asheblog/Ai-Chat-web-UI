@@ -211,11 +211,13 @@ export function Badge({
 }
 
 export function SegmentedControl<T extends string>({
+  disabled = false,
   options,
   value,
   onChange,
   theme,
 }: {
+  disabled?: boolean;
   options: Array<{ value: T; label: string }>;
   value: T;
   onChange: (value: T) => void;
@@ -234,10 +236,12 @@ export function SegmentedControl<T extends string>({
           <Pressable
             key={opt.value}
             accessibilityRole="button"
-            accessibilityState={{ selected: active }}
+            accessibilityState={{ selected: active, disabled }}
+            disabled={disabled}
             onPress={() => onChange(opt.value)}
             style={[
               styles.segmentedItem,
+              disabled ? { opacity: 0.6 } : null,
               active
                 ? {
                     backgroundColor: theme.surface,

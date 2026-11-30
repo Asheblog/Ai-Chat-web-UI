@@ -327,6 +327,7 @@ function MarkdownTableView({
   return (
     <ScrollView
       {...HORIZONTAL_BLOCK_SCROLL_PROPS}
+      nativeID={Platform.OS === "android" ? "aichat-markdown-table-scroll" : undefined}
       overScrollMode="never"
       style={[styles.tableScroll, { borderColor: theme.border, backgroundColor: theme.surface }]}
     >
@@ -347,7 +348,7 @@ function MarkdownTableView({
               ]}
             >
               <Text
-                selectable={Platform.OS !== "android"}
+                selectable
                 style={[styles.tableHeaderText, { color: theme.foreground }]}
               >
                 {renderSpans(parsedHeaders[hIdx] ?? [{ type: "text", text: "" }], theme, endpoint)}
@@ -376,7 +377,7 @@ function MarkdownTableView({
                 ]}
               >
                 <Text
-                  selectable={Platform.OS !== "android"}
+                  selectable
                   style={[styles.tableCellText, { color: theme.mutedForeground }]}
                 >
                   {renderSpans(rowSpans[cIdx] ?? [{ type: "text", text: "" }], theme, endpoint)}

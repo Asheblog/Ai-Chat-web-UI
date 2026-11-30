@@ -32,4 +32,10 @@ status: accepted
 
 Expo 的 Android 窗口使用 `resize`，弹层有各自的原生窗口。聊天、设置、登录、服务端设置、底部弹层和会话重命名统一使用 `KeyboardAvoidingContainer`。Android 将 Fabric 测得的容器底边换算到键盘事件所在的屏幕坐标，再补齐重叠量。应用页面使用顶部安全区校正原点，铺满系统栏的原生弹层不加这段偏移；窗口已缩到键盘顶部时不重复补齐。`keyboardDidHide` 清除避让，保留页面自身的留白。这样绕开 React Native 0.85 把 Android 收起事件交给键盘变化处理函数导致的残留空白。iOS 继续使用原生 `KeyboardAvoidingView`。
 
+## Markdown 表格手势
+
+在纵向聊天列表内，横向拖动应留在 Markdown 表格中，纵向拖动应继续滚动聊天。iOS 使用原生滚动视图的方向锁；Android 通过 Expo 预生成插件注册 React Native 的横向滚动管理器，仅在带表格标记且内容可横向滚动的视图中仲裁方向。代码块、公式块和输入区维持各自的滚动行为；双端仍可长按选择表格文本。
+
+Android 的仲裁代码进入原生 APK；Expo Go 或仅更新 JS 不会安装它。升级 Expo 或 React Native 时，应重新检查预生成注册和原生构建。
+
 本决定替代 [ADR 0049](0049-desktop-reuses-hosted-web-and-separates-release.md) 中暂停 Android 自动构建和发布的一条：双端需要可复验的安装产物，试装不再依赖长期证书。原 Android 发布身份、历史产物及桌面发布流程均沿用各自的约定。

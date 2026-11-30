@@ -128,6 +128,7 @@ describe("应用的服务端品牌同步", () => {
   afterEach(() => {
     for (const slot of hooks) slot.cleanup?.();
     hooks.length = 0;
+    vi.unstubAllGlobals();
   });
 
   it("晚到的旧刷新不能把品牌改回去", async () => {
@@ -259,5 +260,36 @@ describe("应用的服务端品牌同步", () => {
       endpointInput: "",
       brandName: null,
     });
+  });
+
+  it("切换协议重新检测后，旧协议的迟到结果不能成为当前服务器", async () => {
+    await openApp();
+    render().manager.onAddNewServer();
+    const endpoint = () => render().screen.props as Parameters<typeof EndpointScreen>[0];
+    const httpHealth = Promise.withResolvers<Response>();
+    const healthy = () => Response.json({ success: true });
+    const fetchHealth = vi.fn().mockReturnValueOnce(httpHealth.promise).mockResolvedValueOnce(healthy());
+    vi.stubGlobal("fetch", fetchHealth);
+
+    endpoint().onEndpointChange("http://lan.example.com:3001");
+    endpoint().onSaveEndpoint();
+    expect(endpoint().saveState).toBe("checking");
+    endpoint().onProtocolChange?.("https");
+    endpoint().onSaveEndpoint();
+    await vi.waitFor(() => expect(render().screen.props).toMatchObject({
+      endpoint: "https://lan.example.com:3001",
+    }));
+
+    httpHealth.resolve(healthy());
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(fetchHealth.mock.calls.map(([url]) => url)).toEqual([
+      "http://lan.example.com:3001/api/settings/health",
+      "https://lan.example.com:3001/api/settings/health",
+    ]);
+    expect(render().screen.props).toMatchObject({ endpoint: "https://lan.example.com:3001" });
+    const saved = await loadServerProfilesState();
+    expect(saved.profiles.find((profile) => profile.id === saved.activeProfileId)?.endpoint)
+      .toBe("https://lan.example.com:3001");
+    expect(saved.profiles.some((profile) => profile.endpoint === "http://lan.example.com:3001")).toBe(false);
   });
 });

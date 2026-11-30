@@ -162,7 +162,7 @@ _Avoid_：用最小 Key 行 ID 冒充连接组身份；用 channelName / prefixI
 ## 移动客户端
 
 - **Mobile Client（移动客户端）**：以 Android、iOS / iPadOS 原生交互连接既有 AIChat 服务端，访问聊天、附件、会话扩展与个人设置。
-- **Server Endpoint（服务端地址）**：移动客户端配置的 AIChat 服务端根地址。切换地址同时切换当前账号和会话；登录凭据按服务端分别保存。
+- **Server Endpoint（服务端地址）**：移动客户端配置的 AIChat 服务端根地址，由 HTTP 或 HTTPS、主机、可选端口和部署子路径组成。切换地址同时切换当前账号和会话；登录凭据按服务端分别保存，不写入新配置的地址。
 - **Mobile Auth Token（移动端认证令牌）**：移动客户端访问特定服务端 API 的 Bearer token；不同于 Web 客户端依赖的浏览器 cookie。
 - **Mobile Release Identity（移动端发布身份）**：Android `applicationId` 和长期发布证书共同确定的应用身份；覆盖升级必须维持该身份，并递增 `versionCode`。
 - **Mobile Release（移动端发布）**：与应用版本一致、由 `mobile-v<versionName>` Tag 触发的 GitHub Release，包含 Android APK 与需侧载的未签名 iOS IPA。Android 临时证书版本供试装，不能覆盖安装不同证书签名的版本。

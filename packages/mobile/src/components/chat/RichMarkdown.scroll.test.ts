@@ -109,8 +109,8 @@ const SAMPLE_MARKDOWN = [
 ].join("\n");
 
 describe("RichMarkdown 横向滚动手势锁与表格选中控制", () => {
-  it("表格、代码块、公式块横向 ScrollView 均配置方向锁与防纵向回弹属性", () => {
-    mockPlatform.OS = "android";
+  it("表格、代码块、公式块的 iOS 横向 ScrollView 配置方向锁与防纵向回弹属性", () => {
+    mockPlatform.OS = "ios";
     const blocks = renderExpandedBlocks(SAMPLE_MARKDOWN);
 
     const tableBlock = blocks.find((b) => b.componentName === "MarkdownTableView");
@@ -138,10 +138,10 @@ describe("RichMarkdown 横向滚动手势锁与表格选中控制", () => {
     }
 
     const tableScrollView = collectElements(tableBlock!.tree, (el) => el.type === ScrollView)[0];
-    expect(tableScrollView.props.overScrollMode).toBe("never");
+    expect(tableScrollView.props.nativeID).toBeUndefined();
   });
 
-  it("表格表头与单元格 Text 在 Android 上禁用 selectable，在 iOS 上启用 selectable", () => {
+  it("仅 Android 表格启用原生锁轴，表头与单元格在双端均可选中", () => {
     const tableMarkdown = [
       "| Header 1 | Header 2 |",
       "| --- | --- |",
@@ -152,13 +152,20 @@ describe("RichMarkdown 横向滚动手势锁与表格选中控制", () => {
     const androidTable = renderExpandedBlocks(tableMarkdown).find(
       (b) => b.componentName === "MarkdownTableView",
     );
+    const tableScroll = collectElements(androidTable!.tree, (el) => el.type === ScrollView)[0];
+    expect(tableScroll.props).toMatchObject({ nativeID: "aichat-markdown-table-scroll", overScrollMode: "never" });
+    for (const block of renderExpandedBlocks(SAMPLE_MARKDOWN).filter((b) =>
+      b.componentName === "CodeBlockCard" || b.componentName === "MathBlockCard"
+    )) {
+      expect(collectElements(block.tree, (el) => el.type === ScrollView)[0].props.nativeID).toBeUndefined();
+    }
     const androidTexts = collectElements(
       androidTable!.tree,
       (el) => el.type === Text && "selectable" in (el.props ?? {}),
     );
     expect(androidTexts).toHaveLength(4);
     for (const textEl of androidTexts) {
-      expect(textEl.props.selectable).toBe(false);
+      expect(textEl.props.selectable).toBe(true);
     }
 
     mockPlatform.OS = "ios";
