@@ -28,6 +28,7 @@ export function WorkspaceView({
   onSetSidebarOpen,
   settingsOpen,
   onSetSettingsOpen,
+  serverManagerOpen = false,
   onUpdatePreferences,
   onOpenServers,
   onLogout,
@@ -42,6 +43,7 @@ export function WorkspaceView({
   onSetSidebarOpen: (open: boolean) => void;
   settingsOpen: boolean;
   onSetSettingsOpen: (open: boolean) => void;
+  serverManagerOpen?: boolean;
   onUpdatePreferences: (patch: Partial<DesktopPreferences>) => void;
   onOpenServers: () => void;
   onLogout: () => void;
@@ -475,6 +477,10 @@ export function WorkspaceView({
     />
   );
 
+  const handleCloseSettings = useCallback(() => {
+    onSetSettingsOpen(false);
+  }, [onSetSettingsOpen]);
+
   return (
     <div className="workspace-root">
       {isWide && sidebarOpen ? (
@@ -579,29 +585,19 @@ export function WorkspaceView({
       ) : null}
 
       {settingsOpen ? (
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            zIndex: 45,
-            display: "flex",
-            minHeight: 0,
-            background: "var(--bg)",
-          }}
-        >
-          <SettingsView
-            activeServer={activeServer}
-            apiClient={apiClient}
-            desktopVersion={desktopVersion}
-            isLoggingOut={isLoggingOut}
-            onBack={() => onSetSettingsOpen(false)}
-            onLogout={onLogout}
-            onOpenServers={onOpenServers}
-            onUpdatePreferences={onUpdatePreferences}
-            preferences={preferences}
-            user={user}
-          />
-        </div>
+        <SettingsView
+          activeServer={activeServer}
+          apiClient={apiClient}
+          desktopVersion={desktopVersion}
+          isLoggingOut={isLoggingOut}
+          onBack={handleCloseSettings}
+          onLogout={onLogout}
+          onOpenServers={onOpenServers}
+          onUpdatePreferences={onUpdatePreferences}
+          preferences={preferences}
+          suspended={serverManagerOpen}
+          user={user}
+        />
       ) : null}
     </div>
   );

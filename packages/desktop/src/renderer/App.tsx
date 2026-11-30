@@ -553,6 +553,7 @@ export function App() {
           onSetSidebarOpen={setSidebarOpen}
           onUpdatePreferences={handleUpdatePreferences}
           preferences={preferences}
+          serverManagerOpen={serverManagerOpen}
           settingsOpen={settingsOpen}
           sidebarOpen={sidebarOpen}
           user={session.user}
@@ -661,7 +662,7 @@ export function App() {
         platform={platform}
         settingsActive={settingsOpen}
         showSettingsButton={inWorkspace}
-        showSidebarToggle={inWorkspace && !settingsOpen}
+        showSidebarToggle={inWorkspace}
         sidebarOpen={sidebarOpen}
         themeMode={preferences.themeMode}
       />
@@ -670,6 +671,7 @@ export function App() {
         activeProfileId={activeProfileId}
         onAddNewServer={() => {
           if (!replaceEndpointDraft()) return;
+          setSettingsOpen(false);
           setEndpointProtocol(DEFAULT_ENDPOINT_PROTOCOL);
           setEndpointInput("");
           setIsEditingEndpoint(true);

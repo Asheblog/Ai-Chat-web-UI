@@ -425,11 +425,17 @@ describe("desktop renderer smoke", () => {
     expect(screen.queryByText("甲站会话")).not.toBeInTheDocument();
   });
 
-  it("打开设置以覆盖层呈现：对话视图保持挂载，草稿与生成状态不被卸载", async () => {
+  it("打开设置以紧凑弹窗呈现：对话视图保持挂载、草稿不丢失、且叠加服务器管理弹窗时 Escape 隔离", async () => {
     const profile = makeProfile("srv-ws", "https://chat.example.com", "Demo Studio");
     const request = vi.fn(async (req: { path: string }) => {
       if (req.path === "/api/auth/me") return ok(alice);
       if (req.path === "/api/settings/branding") return ok({ brand_text: "Demo Studio" });
+      if (req.path === "/api/settings/personal") {
+        return ok({ personal_prompt: "简洁回答", context_enabled: true });
+      }
+      if (req.path === "/api/settings/app-info") {
+        return ok({ version: "2.4.0" });
+      }
       if (req.path.startsWith("/api/sessions?")) {
         return ok({
           sessions: [
@@ -473,14 +479,29 @@ describe("desktop renderer smoke", () => {
 
     fireEvent.click(screen.getByTitle("设置与偏好"));
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "设置与偏好" })).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "设置与偏好" })).toBeInTheDocument();
     });
-    // 对话视图仍挂载在设置覆盖层之下（未被卸载，生成不会被取消）。
+    // 顶部侧栏开关在弹窗打开时保持可见，避免标题栏跳动。
+    expect(screen.getByRole("button", { name: /会话侧栏/ })).toBeInTheDocument();
+    // 对话视图仍挂载在设置弹窗之下（未被卸载，生成不会被取消）。
     expect(screen.getByPlaceholderText("给 Demo Studio 发消息…")).toHaveValue("未发送的草稿");
 
-    fireEvent.click(screen.getByRole("button", { name: "返回对话" }));
+    // 从设置弹窗内打开多服务器管理弹窗：按 Escape 仅关闭上层服务器管理弹窗，不连带关闭设置弹窗。
+    fireEvent.click(screen.getByRole("tab", { name: "账号与服务器" }));
+    fireEvent.click(screen.getByRole("button", { name: "管理或切换服务器" }));
     await waitFor(() => {
-      expect(screen.queryByRole("heading", { name: "设置与偏好" })).not.toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "多服务器连接管理" })).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "多服务器连接管理" })).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("dialog", { name: "设置与偏好" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭设置" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "设置与偏好" })).not.toBeInTheDocument();
     });
     expect(screen.getByPlaceholderText("给 Demo Studio 发消息…")).toHaveValue("未发送的草稿");
   });

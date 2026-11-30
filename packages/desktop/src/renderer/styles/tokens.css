@@ -61,7 +61,7 @@
     "Liberation Mono", "Courier New", monospace;
   --titlebar-height: 44px;
   --sidebar-width: 276px;
-  --chat-max-width: 860px;
+  --chat-edge-padding: 24px;
 
   --radius-sm: 8px;
   --radius-md: 10px;
