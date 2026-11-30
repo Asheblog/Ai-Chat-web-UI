@@ -49,6 +49,7 @@ export const proxyChatStreamToExecution = (
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       let buffer = ''
+      let previousLineWasComment = false
       let terminalEmitted = false
 
       const safeEnqueueText = (text: string): boolean => {
@@ -88,9 +89,14 @@ export const proxyChatStreamToExecution = (
               const rawLine = buffer.slice(0, newlineIndex)
               buffer = buffer.slice(newlineIndex + 1)
               const line = rawLine.replace(/\r$/, '')
-              if (!line) continue
-              if (line.startsWith(':')) {
-                safeEnqueueText(`${line}\n\n`)
+              if (!line) {
+                if (previousLineWasComment) safeEnqueueText(`${rawLine}\n`)
+                previousLineWasComment = false
+                continue
+              }
+              previousLineWasComment = line.startsWith(':')
+              if (previousLineWasComment) {
+                safeEnqueueText(`${rawLine}\n`)
                 continue
               }
               if (!line.startsWith('data:')) continue

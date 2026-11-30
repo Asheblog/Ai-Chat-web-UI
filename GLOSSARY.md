@@ -63,6 +63,7 @@
 
 ## 流式协议
 
+- **Agent Run（Agent 运行）**：独立于 HTTP SSE 连接的生成任务；显式取消会中止运行，连接断开只停止向该客户端推送。研究计划审批仍随原 SSE 流失效。
 - **Stream Chunk（流式块）**：服务端 execution SSE 与 legacy 事件经统一归一化后的客户端产物，web / mobile 共用 `@aichat/shared/chat-stream-contract` 类型定义
 - **Stream Normalizer（流式归一化器）**：`@aichat/shared/chat-stream-parser`，将 SSE 帧与事件归一化为 Stream Chunk 的单一实现，web 与 mobile 不得各自维护解析副本
 - **Tool Event Normalizer（工具事件归一化器）**：`@aichat/shared/tool-events`，ToolEvent 状态推断、合并、排序与中文摘要的单一实现，battle 与 chat 共用

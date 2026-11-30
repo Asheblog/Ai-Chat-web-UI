@@ -14,6 +14,38 @@ describe('StreamMetaStore', () => {
     expect(store.findStreamMetaByMessageId(1, 99)?.clientMessageId).toBe('c1')
   })
 
+  test('keeps simultaneous runs with the same client ID isolated between sessions', () => {
+    const store = new MemoryStreamMetaStore()
+    const first = store.registerStreamMeta({ sessionId: 1, actorIdentifier: 'user:1', clientMessageId: 'same' })
+    const second = store.registerStreamMeta({ sessionId: 2, actorIdentifier: 'user:2', clientMessageId: 'same' })
+
+    expect(first).not.toBeNull()
+    expect(second).not.toBeNull()
+    expect(store.findStreamMetaByClientMessageId(1, 'same')).toBe(first)
+    expect(store.findStreamMetaByClientMessageId(2, 'same')).toBe(second)
+    store.cancelAllStreamsForSession(1)
+    expect(first?.runController.signal.aborted).toBe(true)
+    expect(second?.runController.signal.aborted).toBe(false)
+  })
+
+  test('rejects a duplicate active run and ignores late updates and release from its predecessor', () => {
+    const store = new MemoryStreamMetaStore()
+    const params = { sessionId: 1, actorIdentifier: 'user:1', clientMessageId: 'same', maxActorStreams: 2 }
+    const first = store.registerStreamMeta(params)
+    expect(first).not.toBeNull()
+    expect(store.registerStreamMeta(params)).toBeNull()
+    store.cancelAllStreamsForSession(1)
+    const next = store.registerStreamMeta(params)
+    expect(next).not.toBeNull()
+    store.updateStreamMetaController(first, new AbortController())
+    store.persistStreamMeta(first)
+    store.releaseStreamMeta(first)
+
+    expect(store.getStreamMetaByKey(store.buildAgentStreamKey(1, 'same'))).toBe(next)
+    expect(store.registerStreamMeta({ ...params, clientMessageId: 'other' })).not.toBeNull()
+    expect(store.registerStreamMeta({ ...params, clientMessageId: 'excess' })).toBeNull()
+  })
+
   test('assigns assistant client id and resolves derived ids', () => {
     const store = new MemoryStreamMetaStore()
     const derived = store.deriveAssistantClientMessageId('client-x')

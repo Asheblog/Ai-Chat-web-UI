@@ -41,6 +41,78 @@ const deriveRepoNameFromUrl = (rawUrl: string) => {
   }
 }
 
+const isErrnoCode = (error: unknown, code: string) =>
+  typeof error === 'object' &&
+  error !== null &&
+  'code' in error &&
+  (error as { code?: unknown }).code === code
+
+/**
+ * 用 lstat 判断目标名字是否已被占用：目录、普通文件、符号链接（含悬空链接）都算占用；
+ * 除 ENOENT 以外的错误按「已占用」处理，宁可拒绝也不覆盖。
+ */
+const pathEntryExists = (target: string) =>
+  fs
+    .lstat(target)
+    .then(() => true)
+    .catch((error) => !isErrnoCode(error, 'ENOENT'))
+
+/**
+ * 取消/失败时只清理本运行独占的 staging 目录；最终目标（repos/<name>）绝不删除或覆盖。
+ * 复用 fs.rm 的 maxRetries，缓解 Windows 上被杀进程短暂占用句柄导致清理失败。
+ */
+const removeCloneStagingDir = (stagingDir: string) =>
+  fs
+    .rm(stagingDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
+    .catch(() => undefined)
+
+/**
+ * 把 staging 里的克隆结果发布到最终路径：已存在（目录/文件/符号链接）→ 409，绝不删除或覆盖。
+ *
+ * POSIX 的 rename 会静默替换「已存在的空目录」，所以先用 mkdir 以「不存在才成功」的方式
+ * 抢占最终名字；抢占到的空目录归本运行所有，rename 覆盖它是安全的，失败时只回收该空目录。
+ * Windows 的 rename 在目标已存在时直接失败、不会覆盖，因此不设占位目录。
+ */
+const publishClonedRepo = async (
+  stagedRepoPath: string,
+  finalPath: string,
+  relativePath: string,
+) => {
+  const needsPlaceholder = process.platform !== 'win32'
+  if (needsPlaceholder) {
+    try {
+      await fs.mkdir(finalPath)
+    } catch (error) {
+      if (isErrnoCode(error, 'EEXIST')) {
+        throw new WorkspaceServiceError(
+          `目标目录已存在：${relativePath}`,
+          409,
+          'WORKSPACE_GIT_TARGET_EXISTS',
+        )
+      }
+      throw error
+    }
+  }
+
+  try {
+    await fs.rename(stagedRepoPath, finalPath)
+  } catch (error) {
+    if (needsPlaceholder) {
+      // 只回收本运行创建的空占位目录；非空或其他运行写入的数据不会被删除。
+      await fs.rmdir(finalPath).catch(() => undefined)
+    }
+    const exists = await pathEntryExists(finalPath)
+    if (exists) {
+      throw new WorkspaceServiceError(
+        `目标目录已存在：${relativePath}`,
+        409,
+        'WORKSPACE_GIT_TARGET_EXISTS',
+      )
+    }
+    throw error
+  }
+}
+
 const runGitClone = async (params: {
   cwd: string
   url: string
@@ -284,10 +356,7 @@ export class WorkspaceGitCloneToolHandler implements IToolHandler {
         requireExists: false,
       })
 
-      const alreadyExists = await fs
-        .access(targetResolved.absolutePath)
-        .then(() => true)
-        .catch(() => false)
+      const alreadyExists = await pathEntryExists(targetResolved.absolutePath)
       if (alreadyExists) {
         throw new WorkspaceServiceError(
           `目标目录已存在：${targetResolved.relativePath}`,
@@ -296,52 +365,66 @@ export class WorkspaceGitCloneToolHandler implements IToolHandler {
         )
       }
 
-      const cloneResult = await runGitClone({
-        cwd: workspace.rootPath,
-        url,
-        branch,
-        targetPath: targetResolved.absolutePath,
-        timeoutMs: this.config.gitCloneTimeoutMs,
-        signal: context.requestSignal,
-      })
+      const reposDirPath = path.dirname(targetResolved.absolutePath)
+      await fs.mkdir(reposDirPath, { recursive: true })
+      // 同文件系统 staging：克隆成功才发布，失败/取消只回收本运行独占的临时目录。
+      const stagingDir = await fs.mkdtemp(path.join(reposDirPath, '.clone-'))
+      const stagedRepoPath = path.join(stagingDir, 'repo')
 
-      if ((cloneResult.exitCode ?? 1) !== 0) {
-        throw new WorkspaceServiceError(
-          cloneResult.stderr.trim() || cloneResult.stdout.trim() || 'git clone 失败',
-          500,
-          'WORKSPACE_GIT_CLONE_FAILED',
-          {
-            exitCode: cloneResult.exitCode,
-          },
-        )
-      }
+      try {
+        const cloneResult = await runGitClone({
+          cwd: workspace.rootPath,
+          url,
+          branch,
+          targetPath: stagedRepoPath,
+          timeoutMs: this.config.gitCloneTimeoutMs,
+          signal: context.requestSignal,
+        })
 
-      context.sendToolEvent({
-        id: callId,
-        tool: this.toolName,
-        stage: 'result',
-        summary: `仓库已克隆到 ${targetResolved.relativePath}`,
-        details: {
-          path: targetResolved.relativePath,
-          durationMs: cloneResult.durationMs,
-          stdout: cloneResult.stdout.trim() || undefined,
-        },
-      })
+        if ((cloneResult.exitCode ?? 1) !== 0) {
+          throw new WorkspaceServiceError(
+            cloneResult.stderr.trim() || cloneResult.stdout.trim() || 'git clone 失败',
+            500,
+            'WORKSPACE_GIT_CLONE_FAILED',
+            {
+              exitCode: cloneResult.exitCode,
+            },
+          )
+        }
 
-      return {
-        toolCallId: callId,
-        toolName: this.toolName,
-        message: {
-          role: 'tool',
-          tool_call_id: toolCall.id,
-          name: this.toolName,
-          content: JSON.stringify({
-            ok: true,
+        await publishClonedRepo(stagedRepoPath, targetResolved.absolutePath, targetResolved.relativePath)
+        await removeCloneStagingDir(stagingDir)
+
+        context.sendToolEvent({
+          id: callId,
+          tool: this.toolName,
+          stage: 'result',
+          summary: `仓库已克隆到 ${targetResolved.relativePath}`,
+          details: {
             path: targetResolved.relativePath,
-            branch: branch || 'default',
-            duration_ms: cloneResult.durationMs,
-          }),
-        },
+            durationMs: cloneResult.durationMs,
+            stdout: cloneResult.stdout.trim() || undefined,
+          },
+        })
+
+        return {
+          toolCallId: callId,
+          toolName: this.toolName,
+          message: {
+            role: 'tool',
+            tool_call_id: toolCall.id,
+            name: this.toolName,
+            content: JSON.stringify({
+              ok: true,
+              path: targetResolved.relativePath,
+              branch: branch || 'default',
+              duration_ms: cloneResult.durationMs,
+            }),
+          },
+        }
+      } catch (error) {
+        await removeCloneStagingDir(stagingDir)
+        throw error
       }
     } catch (error) {
       if (error instanceof WorkspaceServiceError && error.code === 'WORKSPACE_EXEC_CANCELLED') {

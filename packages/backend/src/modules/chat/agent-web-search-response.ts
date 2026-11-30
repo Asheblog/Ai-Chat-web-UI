@@ -302,7 +302,8 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
   const stream = new ReadableStream({
     async start(controller) {
       let downstreamClosed = false;
-      let inToolExecution = false;
+      let streamWritable = true;
+      let activeToolExecutions = 0;
       let assistantProgressLastPersistAt = 0;
       let assistantProgressLastPersistedLength = 0;
       let assistantReasoningPersistLength = 0;
@@ -327,7 +328,7 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
           messageId: activeAssistantMessageId,
           reason,
           elapsedMs: Date.now() - startedAt,
-          inToolExecution,
+          inToolExecution: activeToolExecutions > 0,
           ...(extra ?? {}),
         });
       };
@@ -499,15 +500,14 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
       };
 
       const safeEnqueue = (payload: Record<string, unknown>) => {
-        if (!downstreamClosed && requestSignal?.aborted) {
-          markDownstreamClosed('request-signal-aborted');
-        }
-        if (downstreamClosed) return false;
+        // The execution proxy still consumes run events after the HTTP reader disconnects.
+        if (!streamWritable) return false;
         try {
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
           traceRecorder.log('sse:dispatch', summarizeSsePayload(payload));
           return true;
         } catch (error) {
+          streamWritable = false;
           markDownstreamClosed('enqueue-error', {
             error: error instanceof Error ? error.message : String(error),
           });
@@ -584,14 +584,14 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
           if (!idleTimeout || downstreamClosed) return;
           const idleFor = Date.now() - lastChunkAt;
           if (idleFor >= idleTimeout && !idleWarned) {
-            traceRecorder.log('stream.keepalive_timeout', { idleMs: idleFor, inToolExecution });
+            traceRecorder.log('stream.keepalive_timeout', { idleMs: idleFor, inToolExecution: activeToolExecutions > 0 });
             idleWarned = true;
           }
         }, Math.min(Math.max(1000, idleTimeout / 2), 5000));
       };
       startIdleWatch();
 
-      if (resolvedHeartbeatMs > 0) {
+      if (!downstreamClosed && resolvedHeartbeatMs > 0) {
         const intervalMs = Math.max(1000, resolvedHeartbeatMs);
         heartbeatTimer = setInterval(() => {
           if (!downstreamClosed && requestSignal?.aborted) {
@@ -647,8 +647,6 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
         },
       });
 
-      const workingMessages = JSON.parse(JSON.stringify(messagesPayload));
-      const modelCapabilities = await resolveModelCapabilitiesForSession(prisma, session);
       const knowledgeBaseIds = params.knowledgeBaseIds || [];
       const deepResearchRequested = toolFlags.deepResearch === true;
       const deepResearchPlanRequired = deepResearchRequested && toolFlags.webSearch === true;
@@ -712,142 +710,6 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
               resolveRevision: () => researchPlanGate.revision,
             }
           : null;
-      const toolRegistry = await createSkillRegistry({
-        requestedSkills,
-        sessionId,
-        actorUserId,
-        builtins: {
-          // 自动阅读复用完整 url reader 配置，避免自动路径落回读取器默认值
-          webSearch: toolFlags.webSearch ? { ...agentConfig, urlReader: urlReaderConfig } : null,
-          python: toolFlags.python ? pythonToolConfig : null,
-          urlReader: toolFlags.urlReader ? {
-            enableDeepseekFallback: urlReaderConfig.enableDeepseekFallback,
-            deepseekApiKey: urlReaderConfig.deepseekApiKey,
-            enabled: true,
-            timeout: urlReaderConfig.timeout,
-            maxContentLength: urlReaderConfig.maxContentLength,
-            maxBodyBytes: urlReaderConfig.maxBodyBytes,
-            enableBrowser: urlReaderConfig.enableBrowser,
-            browserExecutablePath: urlReaderConfig.browserExecutablePath,
-            renderWaitMs: urlReaderConfig.renderWaitMs,
-          } : null,
-          workspace: toolFlags.workspace ? {
-            enabled: true,
-            listMaxEntries: workspaceToolConfig.listMaxEntries,
-            readMaxChars: workspaceToolConfig.readMaxChars,
-            gitCloneTimeoutMs: workspaceToolConfig.gitCloneTimeoutMs,
-          } : null,
-          document: ragService && toolFlags.document
-            ? { enabled: true, sessionId, ragService }
-            : null,
-          knowledgeBase: ragService && toolFlags.knowledgeBase
-            ? { enabled: true, knowledgeBaseIds, ragService }
-            : null,
-          pdfExport: toolFlags.pdfExport && pdfExportConfig
-            ? pdfExportConfig
-            : null,
-          deepResearchPlan: deepResearchPlanConfig,
-          extensionInstall: toolFlags.extensionInstall && params.extensionInstallService
-            ? { enabled: true, service: params.extensionInstallService }
-            : null,
-        },
-        allowDynamicRuntime: allowDynamicRuntime === true,
-        mcpService: params.mcpService,
-      });
-      const toolDefinitions = toolRegistry.getToolDefinitions();
-      const allowedToolNames = toolRegistry.getAllowedToolNames();
-      if (toolDefinitions.length === 0) {
-        throw new Error('Agent 工具未启用');
-      }
-      const maxIterations =
-        agentMaxToolIterations > 0 ? agentMaxToolIterations : Number.POSITIVE_INFINITY;
-      let currentProviderController: AbortController | null = null;
-      const streamEnabled = supportsSseStreaming(provider);
-
-      const callProvider = async (
-        messages: any[],
-        schema: ToolSchema,
-        iteration: number,
-        toolsEnabled = true,
-      ) => {
-        if (checkCancelled() || runSignal.aborted) {
-          throw new Error('Agent stream cancelled by client');
-        }
-        const { body: chatBody, messages: preparedMessages, textPromptAdded } = buildToolRequest({
-          requestData,
-          messages,
-          toolDefinitions: toolsEnabled ? toolDefinitions : [],
-          schema,
-          provider,
-          stream: streamEnabled,
-        });
-        if (textPromptAdded) {
-          messages.splice(0, messages.length, ...preparedMessages);
-        }
-        const { url, body, streamMode } = buildChatProviderRequest({
-          provider: provider as ProviderType,
-          baseUrl,
-          rawModelId: session.modelRawId!,
-          body: chatBody,
-          stream: streamEnabled,
-        });
-
-        const headers = {
-          'Content-Type': 'application/json',
-          ...authHeader,
-          ...extraHeaders,
-        };
-
-        const providerInput = provider === 'openai_responses' ? body.input : body.messages;
-        const countImages = (blocks: unknown): number => Array.isArray(blocks)
-          ? blocks.reduce((count, part) => {
-              if (part?.type === 'input_image' || part?.type === 'image_url' || part?.type === 'image') return count + 1;
-              return count + (part?.type === 'tool_result' ? countImages(part.content) : 0);
-            }, 0)
-          : 0;
-        const imagePartCount = Array.isArray(providerInput)
-          ? providerInput.reduce((count, item) => count + countImages(
-              item?.type === 'function_call_output' ? item.output : item?.content,
-            ), 0)
-          : 0;
-        traceRecorder.log('agent:provider_request', {
-          provider,
-          imagePartCount,
-          model: session.modelRawId,
-          url,
-          headerKeys: Object.keys(headers || {}),
-          authHeaderProvided: Object.keys(authHeader || {}).length > 0,
-          extraHeaderKeys: Object.keys(extraHeaders || {}),
-          streamMode,
-          toolsRequested:
-            schema === 'functions'
-              ? toolDefinitions.map((fn: any) => fn?.function?.name || 'unknown')
-              : Array.isArray(body.tools)
-                ? body.tools.map((t: any) => t?.function?.name || t?.type || 'unknown')
-                : [],
-          toolSchema: schema,
-          iteration,
-          toolsEnabled,
-        });
-
-        currentProviderController = new AbortController();
-        setStreamController(currentProviderController);
-
-        try {
-          const response = await fetch(url, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(body),
-            signal: currentProviderController.signal,
-          });
-          return await adaptProviderResponse(response, provider, streamEnabled);
-        } catch (error) {
-          setStreamController(null);
-          currentProviderController = null;
-          throw error;
-        }
-      };
-
       const reasoningChunks: string[] = [];
       let reasoningText = '';
       let reasoningStartedAt: number | null = null;
@@ -971,6 +833,13 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
         safeEnqueue({ type: 'content', content });
       };
 
+      const finishCancelled = async () => {
+        traceStatus = 'cancelled';
+        await persistAssistantProgress({ force: true, status: 'cancelled' });
+        safeEnqueue({ type: 'complete', content: aiResponseContent, streamStatus: 'cancelled' });
+        traceRecorder.log('stream:cancelled', { sessionId, streamKey });
+      };
+
       const handleResearchPlanTermination = async (
         code: 'research_plan_cancelled' | 'research_plan_expired',
       ): Promise<void> => {
@@ -1063,46 +932,183 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
         }
       };
 
-      if (deepResearchRequested && !toolFlags.webSearch) {
-        const choiceCallId = `research-choice:${randomUUID()}`;
-        const choice = await waitForNoSearchChoice(choiceCallId);
-        if (choice.decision === 'continue') {
-          sendToolEvent({
-            id: choiceCallId,
-            tool: RESEARCH_PLAN_TOOL_NAME,
-            stage: 'result',
-            status: 'success',
-            phase: 'result',
-            summary: '已选择基于已有知识继续',
-            details: {
-              approval: { kind: 'search_unavailable', decision: 'continue' },
-            },
-          });
-        } else {
-          const decision = choice.decision === 'expired' ? 'expired' : 'cancel';
-          sendToolEvent({
-            id: choiceCallId,
-            tool: RESEARCH_PLAN_TOOL_NAME,
-            stage: 'error',
-            status: decision === 'expired' ? 'aborted' : 'rejected',
-            phase: decision === 'expired' ? 'aborted' : 'rejected',
-            summary: decision === 'expired' ? '研究计划已过期' : '深度研究已取消',
-            error: decision === 'expired' ? '研究计划已过期' : '深度研究已取消',
-            details: {
-              approval: { kind: 'search_unavailable', decision },
-            },
-          });
-          await handleResearchPlanTermination(
-            decision === 'expired'
-              ? 'research_plan_expired'
-              : 'research_plan_cancelled',
-          );
-          cleanupTimersAndListeners();
-          return;
-        }
-      }
-
       try {
+        const workingMessages = JSON.parse(JSON.stringify(messagesPayload));
+        const modelCapabilities = await resolveModelCapabilitiesForSession(prisma, session);
+        const toolRegistry = await createSkillRegistry({
+          requestedSkills,
+          sessionId,
+          actorUserId,
+          builtins: {
+            // 自动阅读复用完整 url reader 配置，避免自动路径落回读取器默认值
+            webSearch: toolFlags.webSearch ? { ...agentConfig, urlReader: urlReaderConfig } : null,
+            python: toolFlags.python ? pythonToolConfig : null,
+            urlReader: toolFlags.urlReader ? {
+              enableDeepseekFallback: urlReaderConfig.enableDeepseekFallback,
+              deepseekApiKey: urlReaderConfig.deepseekApiKey,
+              enabled: true,
+              timeout: urlReaderConfig.timeout,
+              maxContentLength: urlReaderConfig.maxContentLength,
+              maxBodyBytes: urlReaderConfig.maxBodyBytes,
+              enableBrowser: urlReaderConfig.enableBrowser,
+              browserExecutablePath: urlReaderConfig.browserExecutablePath,
+              renderWaitMs: urlReaderConfig.renderWaitMs,
+            } : null,
+            workspace: toolFlags.workspace ? {
+              enabled: true,
+              listMaxEntries: workspaceToolConfig.listMaxEntries,
+              readMaxChars: workspaceToolConfig.readMaxChars,
+              gitCloneTimeoutMs: workspaceToolConfig.gitCloneTimeoutMs,
+            } : null,
+            document: ragService && toolFlags.document
+              ? { enabled: true, sessionId, ragService }
+              : null,
+            knowledgeBase: ragService && toolFlags.knowledgeBase
+              ? { enabled: true, knowledgeBaseIds, ragService }
+              : null,
+            pdfExport: toolFlags.pdfExport && pdfExportConfig
+              ? pdfExportConfig
+              : null,
+            deepResearchPlan: deepResearchPlanConfig,
+            extensionInstall: toolFlags.extensionInstall && params.extensionInstallService
+              ? { enabled: true, service: params.extensionInstallService }
+              : null,
+          },
+          allowDynamicRuntime: allowDynamicRuntime === true,
+          mcpService: params.mcpService,
+        });
+        const toolDefinitions = toolRegistry.getToolDefinitions();
+        const allowedToolNames = toolRegistry.getAllowedToolNames();
+        if (toolDefinitions.length === 0) {
+          throw new Error('Agent 工具未启用');
+        }
+        const maxIterations =
+          agentMaxToolIterations > 0 ? agentMaxToolIterations : Number.POSITIVE_INFINITY;
+        let currentProviderController: AbortController | null = null;
+        const streamEnabled = supportsSseStreaming(provider);
+
+        const callProvider = async (
+          messages: any[],
+          schema: ToolSchema,
+          iteration: number,
+          toolsEnabled = true,
+        ) => {
+          if (checkCancelled() || runSignal.aborted) {
+            throw new Error('Agent stream cancelled by client');
+          }
+          const { body: chatBody, messages: preparedMessages, textPromptAdded } = buildToolRequest({
+            requestData,
+            messages,
+            toolDefinitions: toolsEnabled ? toolDefinitions : [],
+            schema,
+            provider,
+            stream: streamEnabled,
+          });
+          if (textPromptAdded) {
+            messages.splice(0, messages.length, ...preparedMessages);
+          }
+          const { url, body, streamMode } = buildChatProviderRequest({
+            provider: provider as ProviderType,
+            baseUrl,
+            rawModelId: session.modelRawId!,
+            body: chatBody,
+            stream: streamEnabled,
+          });
+
+          const headers = {
+            'Content-Type': 'application/json',
+            ...authHeader,
+            ...extraHeaders,
+          };
+
+          const providerInput = provider === 'openai_responses' ? body.input : body.messages;
+          const countImages = (blocks: unknown): number => Array.isArray(blocks)
+            ? blocks.reduce((count, part) => {
+                if (part?.type === 'input_image' || part?.type === 'image_url' || part?.type === 'image') return count + 1;
+                return count + (part?.type === 'tool_result' ? countImages(part.content) : 0);
+              }, 0)
+            : 0;
+          const imagePartCount = Array.isArray(providerInput)
+            ? providerInput.reduce((count, item) => count + countImages(
+                item?.type === 'function_call_output' ? item.output : item?.content,
+              ), 0)
+            : 0;
+          traceRecorder.log('agent:provider_request', {
+            provider,
+            imagePartCount,
+            model: session.modelRawId,
+            url,
+            headerKeys: Object.keys(headers || {}),
+            authHeaderProvided: Object.keys(authHeader || {}).length > 0,
+            extraHeaderKeys: Object.keys(extraHeaders || {}),
+            streamMode,
+            toolsRequested:
+              schema === 'functions'
+                ? toolDefinitions.map((fn: any) => fn?.function?.name || 'unknown')
+                : Array.isArray(body.tools)
+                  ? body.tools.map((t: any) => t?.function?.name || t?.type || 'unknown')
+                  : [],
+            toolSchema: schema,
+            iteration,
+            toolsEnabled,
+          });
+
+          currentProviderController = new AbortController();
+          setStreamController(currentProviderController);
+
+          try {
+            const response = await fetch(url, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(body),
+              signal: currentProviderController.signal,
+            });
+            return await adaptProviderResponse(response, provider, streamEnabled);
+          } catch (error) {
+            setStreamController(null);
+            currentProviderController = null;
+            throw error;
+          }
+        };
+
+        if (deepResearchRequested && !toolFlags.webSearch) {
+          const choiceCallId = `research-choice:${randomUUID()}`;
+          const choice = await waitForNoSearchChoice(choiceCallId);
+          if (choice.decision === 'continue') {
+            sendToolEvent({
+              id: choiceCallId,
+              tool: RESEARCH_PLAN_TOOL_NAME,
+              stage: 'result',
+              status: 'success',
+              phase: 'result',
+              summary: '已选择基于已有知识继续',
+              details: {
+                approval: { kind: 'search_unavailable', decision: 'continue' },
+              },
+            });
+          } else {
+            const decision = choice.decision === 'expired' ? 'expired' : 'cancel';
+            sendToolEvent({
+              id: choiceCallId,
+              tool: RESEARCH_PLAN_TOOL_NAME,
+              stage: 'error',
+              status: decision === 'expired' ? 'aborted' : 'rejected',
+              phase: decision === 'expired' ? 'aborted' : 'rejected',
+              summary: decision === 'expired' ? '研究计划已过期' : '深度研究已取消',
+              error: decision === 'expired' ? '研究计划已过期' : '深度研究已取消',
+              details: {
+                approval: { kind: 'search_unavailable', decision },
+              },
+            });
+            await handleResearchPlanTermination(
+              decision === 'expired'
+                ? 'research_plan_expired'
+                : 'research_plan_cancelled',
+            );
+            return;
+          }
+        }
+
         const orchestration = await runToolOrchestration({
           provider,
           requestData,
@@ -1305,7 +1311,7 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
               }
             }
             const finishTiming = toolWallTimer.start();
-            inToolExecution = true;
+            activeToolExecutions += 1;
             let toolResult: Awaited<ReturnType<typeof toolRegistry.handleToolCall>>;
             try {
               toolResult = await toolRegistry.handleToolCall(
@@ -1328,7 +1334,7 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
                 },
               );
             } finally {
-              inToolExecution = false;
+              activeToolExecutions -= 1;
               finishTiming();
             }
             // 只清点证据，不改写工具结果
@@ -1391,11 +1397,7 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
 
         // 取消优先于任何终态判定：客户端已取消时不得把这次运行记成交付或未交付
         if (checkCancelled()) {
-          await persistAssistantProgress({ force: true, status: 'cancelled' });
-          log.debug('Agent stream cancelled by client', {
-            sessionId,
-            streamKey,
-          });
+          await finishCancelled();
           return;
         }
 
@@ -1605,13 +1607,7 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
         }
       } catch (error: any) {
         if (checkCancelled()) {
-          await persistAssistantProgress({ force: true, status: 'cancelled' });
-          log.debug('Agent stream aborted after client cancellation', {
-            sessionId,
-            streamKey,
-          });
-          traceStatus = 'cancelled';
-          traceRecorder.log('stream:cancelled', { sessionId, streamKey });
+          await finishCancelled();
           return;
         }
         traceStatus = 'error';

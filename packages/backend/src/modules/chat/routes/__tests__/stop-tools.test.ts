@@ -1,6 +1,8 @@
 import { Hono } from 'hono'
+import { ChatServiceError } from '../../../../services/chat'
 import { registerChatStreamRoutes } from '../stream'
 import {
+  buildAgentStreamKey,
   getStreamMetaByKey,
   registerStreamMeta,
   releaseStreamMeta,
@@ -25,15 +27,18 @@ jest.mock('../../../../middleware/auth', () => ({
   },
 }))
 
-const makeApp = () => {
+const makeApp = (
+  ensureSessionAccess = jest.fn().mockResolvedValue({ id: 12 }),
+  updateMany = jest.fn().mockResolvedValue({ count: 0 }),
+) => {
   const app = new Hono()
   registerChatStreamRoutes(
     app,
     {
       prisma: {
-        message: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+        message: { updateMany },
       },
-      chatService: {},
+      chatService: { ensureSessionAccess },
       chatRequestBuilder: {},
       reasoningCompatibilityService: {},
       providerRequester: {},
@@ -103,6 +108,7 @@ describe('POST /stream/stop-tools', () => {
     })
     expect(meta.stopToolsRequested).toBe(true)
     expect(meta.cancelled).toBe(false)
+    expect(meta.runController.signal.aborted).toBe(false)
     expect(controller.signal.aborted).toBe(false)
     releaseStreamMeta(meta)
   })
@@ -189,11 +195,31 @@ describe('removed fake stop endpoint', () => {
       body: JSON.stringify({ sessionId: 11 }),
     })
     expect(res.status).toBe(404)
-    expect(getStreamMetaByKey('client:client-stop-6')).toBeNull()
+    expect(getStreamMetaByKey(buildAgentStreamKey(11, 'client-stop-6'))).toBeNull()
   })
 })
 
 describe('POST /stream/cancel', () => {
+  it('does not write a message or create a pending cancel for an inaccessible session', async () => {
+    const ensureSessionAccess = jest.fn().mockRejectedValue(new ChatServiceError('Chat session not found', 404))
+    const updateMany = jest.fn()
+    const app = makeApp(ensureSessionAccess, updateMany)
+    const res = await app.request('http://localhost/stream/cancel', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 13, clientMessageId: 'inaccessible-run' }),
+    })
+
+    expect(res.status).toBe(404)
+    expect(updateMany).not.toHaveBeenCalled()
+    const run = registerStreamMeta({ sessionId: 13, actorIdentifier: 'user:2', clientMessageId: 'inaccessible-run' })
+    try {
+      expect(run?.runController.signal.aborted).toBe(false)
+    } finally {
+      releaseStreamMeta(run)
+    }
+  })
+
   it('aborts runController even when provider controller is null during tool execution', async () => {
     const meta = registerStreamMeta({
       sessionId: 12,

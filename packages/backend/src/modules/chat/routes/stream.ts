@@ -4,6 +4,7 @@ import type { PrismaClient } from '@prisma/client'
 import { actorMiddleware } from '../../../middleware/auth'
 import type { ApiResponse, Actor } from '../../../types'
 import { BackendLogger as log } from '../../../utils/logger'
+import { ChatServiceError } from '../../../services/chat'
 import {
   buildAgentStreamKey,
   cancelStreamMeta,
@@ -223,6 +224,15 @@ export const registerChatStreamRoutes = (router: Hono, deps: ChatStreamRoutesDep
     const actor = c.get('actor') as Actor
     const payload = c.req.valid('json')
     const { sessionId, clientMessageId, messageId } = payload
+    try {
+      await deps.chatService.ensureSessionAccess(actor, sessionId)
+    } catch (error) {
+      if (error instanceof ChatServiceError) {
+        return c.json<ApiResponse>({ success: false, error: error.message }, error.statusCode as any)
+      }
+      throw error
+    }
+
     const normalizedClientMessageId =
       typeof clientMessageId === 'string' && clientMessageId.trim().length > 0
         ? clientMessageId.trim()

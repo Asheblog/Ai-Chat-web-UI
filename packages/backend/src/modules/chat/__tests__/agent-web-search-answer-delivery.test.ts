@@ -61,8 +61,12 @@ jest.mock('../../../agent-runtime/tool-orchestrator', () => ({
 
 import { runToolOrchestration } from '../../../agent-runtime/tool-orchestrator'
 import { persistAssistantFinalResponse } from '../assistant-message-service'
+import { createSkillRegistry } from '../../skills/skill-registry'
 import { streamMetaStore } from '../../../services/chat/stream-meta-store'
 import { createAgentWebSearchResponse } from '../agent-web-search-response'
+import { respondResearchPlanApproval } from '../research-plan-approval'
+import { proxyChatStreamToExecution } from '../../execution/chat-stream-proxy'
+import type { ExecutionSseEvent } from '@aichat/shared/execution-contract'
 
 const runOrchestration = runToolOrchestration as jest.MockedFunction<typeof runToolOrchestration>
 
@@ -128,7 +132,9 @@ const readSseEvents = async (response: Response): Promise<Array<Record<string, a
     .split('\n\n')
     .map((chunk) => chunk.trim())
     .filter((chunk) => chunk.startsWith('data:'))
-    .map((chunk) => JSON.parse(chunk.replace(/^data:\s*/, '')))
+    .map((chunk) => chunk.replace(/^data:\s*/, ''))
+    .filter((payload) => payload !== '[DONE]')
+    .map((payload) => JSON.parse(payload))
 }
 
 const answerOutcome = (overrides: Record<string, unknown> = {}) => ({
@@ -540,12 +546,75 @@ describe('agent web search answer delivery terminal', () => {
     })
 
     const response = await createAgentWebSearchResponse(baseParams(103, recorder) as any)
-    const sse = await readSseEvents(response)
+    const sse = await readSseEvents(proxyChatStreamToExecution({ legacyResponse: response, sessionId: 103, runKey: 'cancel-103' }))
 
-    expect(sse.some((event) => event.type === 'error')).toBe(false)
+    expect(sse.find((event) => event.type === 'run_complete')).toMatchObject({ status: 'cancelled' })
+    expect(sse.some((event) => event.type === 'run_error')).toBe(false)
     expect(events.some((event) => event.event === 'stream:cancelled')).toBe(true)
     expect(events.some((event) => event.event === 'agent:answer_outcome')).toBe(false)
     expect(recorder.finalize).toHaveBeenCalledWith('cancelled', expect.anything())
+  })
+
+  it('releases the run and heartbeats when tool registration fails', async () => {
+    jest.useFakeTimers()
+    const sessionId = 114
+    const clientMessageId = 'failed-tool-registration'
+    const { recorder } = createTraceRecorder()
+    jest.mocked(createSkillRegistry).mockRejectedValueOnce(new Error('skill catalog unavailable'))
+    try {
+      const response = await createAgentWebSearchResponse({
+        ...baseParams(sessionId, recorder), clientMessageId, heartbeatIntervalMs: 1000,
+      } as any)
+      await response.text().catch(() => undefined)
+      expect(streamMetaStore.findStreamMetaByClientMessageId(sessionId, clientMessageId)).toBeNull()
+      expect(recorder.finalize).toHaveBeenCalledWith('error', expect.anything())
+      expect(jest.getTimerCount()).toBe(0)
+    } finally {
+      streamMetaStore.cancelAllStreamsForSession(sessionId)
+      jest.useRealTimers()
+    }
+  })
+
+  it('closes the stream and releases the active run when the no-search choice is cancelled', async () => {
+    const sessionId = 113
+    const clientMessageId = 'cancel-no-search-choice'
+    const { recorder } = createTraceRecorder()
+    const terminationRecorded = new Promise<void>((resolve) => {
+      recorder.log.mockImplementation((event) => {
+        if (event === 'deep_research:plan_terminated') resolve()
+      })
+    })
+    const response = await createAgentWebSearchResponse({
+      ...baseParams(sessionId, recorder),
+      clientMessageId,
+      toolFlags: { webSearch: false, deepResearch: true },
+      heartbeatIntervalMs: 0,
+    } as any)
+    const reader = response.body!.getReader()
+    try {
+      const readPayload = async () => {
+        const { value, done } = await reader.read()
+        return done ? null : JSON.parse(new TextDecoder().decode(value).slice('data: '.length))
+      }
+      let pending = await readPayload()
+      while (pending && pending.phase !== 'pending_approval') pending = await readPayload()
+      expect(pending).not.toBeNull()
+      respondResearchPlanApproval({
+        sessionId,
+        actorIdentifier: `actor-${sessionId}`,
+        toolCallId: pending.id,
+        decision: 'cancel',
+      })
+      await terminationRecorded
+      expect(await readPayload()).toMatchObject({ phase: 'rejected' })
+      expect(await readPayload()).toMatchObject({ type: 'complete', streamStatus: 'cancelled' })
+      await expect(reader.read()).resolves.toMatchObject({ done: true })
+      expect(streamMetaStore.findStreamMetaByClientMessageId(sessionId, clientMessageId)).toBeNull()
+      expect(recorder.finalize).toHaveBeenCalledWith('cancelled', expect.anything())
+    } finally {
+      await reader.cancel()
+      streamMetaStore.cancelAllStreamsForSession(sessionId)
+    }
   })
 
   it('keeps tool requestSignal un-aborted on HTTP disconnect, completes, persists final answer, and logs stream:downstream_closed', async () => {
@@ -608,8 +677,19 @@ describe('agent web search answer delivery terminal', () => {
       ...baseParams(109, recorder),
       requestSignal: httpController.signal,
     } as any)
-    await response.text()
+    const executionEvents: ExecutionSseEvent[] = []
+    const bridged = proxyChatStreamToExecution({
+      legacyResponse: response,
+      sessionId: 109,
+      runKey: 'run-http-disconnect',
+      onEvent: (event) => { executionEvents.push(event) },
+    })
+    await bridged.text()
 
+    expect(executionEvents).toContainEqual(expect.objectContaining({
+      type: 'run_complete',
+      payload: expect.objectContaining({ output: { content: '最终计算结果是 42。' } }),
+    }))
     expect(observedToolSignal).toBeDefined()
     expect(abortedDuringTool).toBe(false)
     expect(observedToolSignal?.aborted).toBe(false)

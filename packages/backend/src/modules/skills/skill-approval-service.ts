@@ -19,6 +19,33 @@ export interface CreateApprovalRequestInput {
   expiresInMs?: number
 }
 
+/** 可取消的轮询等待：返回 true 表示等待被中止。 */
+const waitForPollInterval = (ms: number, signal?: AbortSignal): Promise<boolean> =>
+  new Promise<boolean>((resolve) => {
+    if (!signal) {
+      setTimeout(() => resolve(false), ms)
+      return
+    }
+    if (signal.aborted) {
+      resolve(true)
+      return
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const onAbort = () => {
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      resolve(true)
+    }
+    timer = setTimeout(() => {
+      timer = null
+      signal.removeEventListener('abort', onAbort)
+      resolve(false)
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+
 export class SkillApprovalService {
   private prisma: typeof defaultPrisma
 
@@ -93,20 +120,32 @@ export class SkillApprovalService {
     return Boolean(record)
   }
 
+  /**
+   * 等待审批决定。
+   *
+   * `signal` 是 run 级取消信号（SSE 断连不会触发）：中止时立即返回
+   * `cancelled`，既不伪造 approved/denied，也不提前把 pending 改成 expired，
+   * 该请求仍按既有 expiresAt / markExpiredPendingRequests 流程过期。
+   */
   async waitForDecision(input: {
     requestId: number
     pollIntervalMs?: number
     timeoutMs?: number
-  }): Promise<'approved' | 'denied' | 'expired'> {
+    signal?: AbortSignal
+  }): Promise<'approved' | 'denied' | 'expired' | 'cancelled'> {
     const pollIntervalMs = Math.max(200, input.pollIntervalMs ?? 1000)
     const timeoutMs = Math.max(1000, input.timeoutMs ?? 95_000)
     const startedAt = Date.now()
+    const signal = input.signal
+
+    if (signal?.aborted) return 'cancelled'
 
     while (Date.now() - startedAt <= timeoutMs) {
       const row = await (this.prisma as any).skillApprovalRequest.findUnique({
         where: { id: input.requestId },
         select: { status: true, expiresAt: true },
       })
+      if (signal?.aborted) return 'cancelled'
       if (!row) return 'expired'
       if (row.status === 'approved') return 'approved'
       if (row.status === 'denied') return 'denied'
@@ -124,8 +163,10 @@ export class SkillApprovalService {
         return 'expired'
       }
 
-      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs))
+      if (await waitForPollInterval(pollIntervalMs, signal)) return 'cancelled'
     }
+
+    if (signal?.aborted) return 'cancelled'
 
     await (this.prisma as any).skillApprovalRequest.updateMany({
       where: { id: input.requestId, status: 'pending' },

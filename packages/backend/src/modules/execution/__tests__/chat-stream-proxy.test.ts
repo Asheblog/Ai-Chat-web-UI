@@ -28,7 +28,8 @@ describe('proxyChatStreamToExecution', () => {
     const legacyResponse = createSseResponse([
       ': ping\n\n',
       'data: {"type":"start","messageId":1,"assistantMessageId":2,"assistantClientMessageId":"a-2"}\n\n',
-      ': ping\n\n',
+      ': ping  \r',
+      '\n\r\n',
       'data: {"type":"complete","content":"ok"}\n\n',
     ])
 
@@ -43,7 +44,8 @@ describe('proxyChatStreamToExecution', () => {
 
     const output = await proxied.text()
 
-    expect(output.match(/: ping\n\n/g)).toHaveLength(2)
+    expect(output).toContain(': ping\n\n')
+    expect(output).toContain(': ping  \r\n\r\n')
     expect(events.length).toBeGreaterThan(0)
     expect(events.some((event) => JSON.stringify(event).includes('ping'))).toBe(false)
     expect(events.map((event) => event.type)).toEqual([

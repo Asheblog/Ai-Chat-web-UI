@@ -74,7 +74,7 @@ export class MemoryStreamMetaStore implements StreamMetaStore {
 
   buildAgentStreamKey(sessionId: number, clientMessageId?: string | null, messageId?: number | string | null) {
     if (clientMessageId && clientMessageId.trim()) {
-      return `client:${clientMessageId.trim()}`
+      return `session:${sessionId}:client:${clientMessageId.trim()}`
     }
     if (typeof messageId === 'number' || typeof messageId === 'string') {
       return `session:${sessionId}:${messageId}`
@@ -113,7 +113,7 @@ export class MemoryStreamMetaStore implements StreamMetaStore {
   registerStreamMeta(params: StreamMetaRegistrationParams): AgentStreamMeta | null {
     const { sessionId, actorIdentifier, clientMessageId, assistantClientMessageId, assistantMessageId, maxActorStreams } = params
     const key = this.buildAgentStreamKey(sessionId, clientMessageId ?? null, assistantMessageId ?? null)
-    if (!key) return null
+    if (this.agentStreamControllers.has(key)) return null
     if (typeof maxActorStreams === 'number' && maxActorStreams > 0) {
       const activeCount = this.activeStreamsByActor.get(actorIdentifier)?.size ?? 0
       if (activeCount >= maxActorStreams) {
@@ -140,18 +140,17 @@ export class MemoryStreamMetaStore implements StreamMetaStore {
   }
 
   updateStreamMetaController(meta: AgentStreamMeta | null, controller: AbortController | null) {
-    if (!meta) return
+    if (!meta || this.agentStreamControllers.get(meta.streamKey) !== meta) return
     meta.controller = controller
-    this.agentStreamControllers.set(meta.streamKey, meta)
   }
 
   persistStreamMeta(meta: AgentStreamMeta | null) {
-    if (!meta) return
+    if (!meta || this.agentStreamControllers.get(meta.streamKey) !== meta) return
     this.agentStreamControllers.set(meta.streamKey, meta)
   }
 
   releaseStreamMeta(meta: AgentStreamMeta | null) {
-    if (!meta) return
+    if (!meta || this.agentStreamControllers.get(meta.streamKey) !== meta) return
     this.agentStreamControllers.delete(meta.streamKey)
     const actorSet = this.activeStreamsByActor.get(meta.actorId)
     if (actorSet) {
@@ -217,7 +216,7 @@ export class MemoryStreamMetaStore implements StreamMetaStore {
         // ignore abort errors
       }
     }
-    if (meta.runController && !meta.runController.signal.aborted) {
+    if (!meta.runController.signal.aborted) {
       try {
         meta.runController.abort()
       } catch {

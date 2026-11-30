@@ -5,9 +5,13 @@ import { prisma as defaultPrisma } from '../../db'
 import { resolveSkillPolicy } from './skill-policy-engine'
 import { skillApprovalService } from './skill-approval-service'
 import { executeSkillRuntime } from './runtime-adapters'
+import { WorkspaceServiceError } from '../../services/workspace/workspace-errors'
 import { normalizeRequestedSkills, type RequestedSkillsPayload, type SkillManifest, type SkillRiskLevel } from './types'
 import { McpToolAdapter } from '../../services/mcp/mcp-tool-adapter'
 import type { McpService } from '../../services/mcp/mcp-service'
+
+/** 运行被取消时 workspace/skill 运行层抛出的错误码（与 python/git-clone 工具一致）。 */
+const SKILL_CANCELLED_CODE = 'WORKSPACE_EXEC_CANCELLED'
 
 interface InstalledSkillHandlerOptions {
   prisma: typeof defaultPrisma
@@ -69,6 +73,7 @@ class InstalledSkillToolHandler implements IToolHandler {
     context: ToolCallContext,
   ): Promise<ToolHandlerResult> {
     const callId = toolCall.id || randomUUID()
+    const handleStartedAt = Date.now()
     const requestPayload = {
       args,
       tool: this.toolName,
@@ -92,6 +97,18 @@ class InstalledSkillToolHandler implements IToolHandler {
     let approvalStatus: 'approved' | 'denied' | 'expired' | 'skipped' = 'skipped'
 
     try {
+      if (context.requestSignal?.aborted) {
+        return this.respondCancelled({
+          context,
+          toolCall,
+          callId,
+          requestPayload,
+          approvalStatus,
+          statusCode: 499,
+          durationMs: Date.now() - handleStartedAt,
+        })
+      }
+
       const sessionApproved = context.sessionId > 0
         ? await skillApprovalService.hasSessionApprovedSkill(context.sessionId, this.skillId)
         : false
@@ -168,7 +185,23 @@ class InstalledSkillToolHandler implements IToolHandler {
         const decision = await skillApprovalService.waitForDecision({
           requestId: approvalRequest.id,
           timeoutMs: 95_000,
+          signal: context.requestSignal,
         })
+
+        if (decision === 'cancelled') {
+          // run 已取消：不伪造审批结果，也不改审批请求状态，直接给取消终态。
+          // 该 pending 请求由既有 expiresAt / markExpiredPendingRequests 流程过期。
+          return this.respondCancelled({
+            context,
+            toolCall,
+            callId,
+            requestPayload,
+            statusCode: 499,
+            durationMs: Date.now() - handleStartedAt,
+            approvalRequestId: approvalRequest.id,
+          })
+        }
+
         approvalStatus = decision
 
         context.sendStreamEvent({
@@ -284,6 +317,17 @@ class InstalledSkillToolHandler implements IToolHandler {
         },
       }
     } catch (error: unknown) {
+      if (error instanceof WorkspaceServiceError && error.code === SKILL_CANCELLED_CODE) {
+        return this.respondCancelled({
+          context,
+          toolCall,
+          callId,
+          requestPayload,
+          approvalStatus,
+          statusCode: error.statusCode,
+          durationMs: Date.now() - handleStartedAt,
+        })
+      }
       const message = error instanceof Error ? error.message : 'Skill execution failed'
       context.sendToolEvent({
         id: callId,
@@ -301,6 +345,68 @@ class InstalledSkillToolHandler implements IToolHandler {
         durationMs: 0,
       })
       return this.buildErrorResult(toolCall, callId, message)
+    }
+  }
+
+  /**
+   * 取消终态：工具阶段为 aborted（与 python/git-clone 工具一致），
+   * 仍按既有契约写一条 skillExecutionAudit 记录。
+   */
+  private async respondCancelled(params: {
+    context: ToolCallContext
+    toolCall: ToolCall
+    callId: string
+    requestPayload: Record<string, unknown>
+    /** 取消时尚未消费审批决定则留空（审计列写 NULL），只保留 approvalRequestId 作为证据。 */
+    approvalStatus?: string
+    approvalRequestId?: number
+    statusCode: number
+    durationMs: number
+  }): Promise<ToolHandlerResult> {
+    const { context, toolCall, callId, requestPayload, approvalStatus, statusCode, durationMs } = params
+    const cancellationPayload = {
+      cancelled: true,
+      error_code: SKILL_CANCELLED_CODE,
+      status_code: statusCode,
+    }
+
+    context.sendToolEvent({
+      id: callId,
+      tool: this.toolName,
+      stage: 'result',
+      status: 'aborted',
+      phase: 'aborted',
+      summary: `技能 ${this.skillSlug}/${this.toolName} 已取消`,
+      details: {
+        skillSlug: this.skillSlug,
+        skillVersionId: this.skillVersionId,
+        cancelled: true,
+        code: SKILL_CANCELLED_CODE,
+        statusCode,
+        durationMs,
+      },
+    })
+
+    await this.writeAudit({
+      context,
+      toolCallId: callId,
+      requestPayload,
+      responsePayload: cancellationPayload,
+      approvalStatus,
+      approvalRequestId: params.approvalRequestId,
+      error: '技能执行已取消',
+      durationMs,
+    })
+
+    return {
+      toolCallId: callId,
+      toolName: this.toolName,
+      message: {
+        role: 'tool',
+        tool_call_id: toolCall.id,
+        name: this.toolName,
+        content: JSON.stringify(cancellationPayload),
+      },
     }
   }
 
