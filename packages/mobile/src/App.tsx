@@ -18,7 +18,14 @@ import { setHapticsEnabled } from "./native/haptics";
 import { AuthScreen } from "./screens/AuthScreen";
 import { EndpointScreen } from "./screens/EndpointScreen";
 import { WorkspaceScreen } from "./screens/WorkspaceScreen";
-import { checkServerHealth, normalizeServerEndpoint } from "./server-endpoint";
+import {
+  checkServerHealth,
+  DEFAULT_ENDPOINT_PROTOCOL,
+  extractProtocolFromInput,
+  normalizeServerEndpoint,
+  parseEndpointInput,
+  type EndpointProtocol,
+} from "./server-endpoint";
 import {
   isRestorePending,
   isSessionBoundToProfile,
@@ -80,10 +87,22 @@ function MobileRoot() {
   const [isEditingEndpoint, setIsEditingEndpoint] = useState(true);
   const [isLoadingStored, setIsLoadingStored] = useState(true);
 
+  const [endpointProtocol, setEndpointProtocol] = useState<EndpointProtocol>(
+    DEFAULT_ENDPOINT_PROTOCOL,
+  );
   const [endpointInput, setEndpointInput] = useState("");
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  const applyEndpointDraft = useCallback(
+    (rawEndpoint: string, fallbackProtocol: EndpointProtocol = DEFAULT_ENDPOINT_PROTOCOL) => {
+      const parsed = parseEndpointInput(rawEndpoint, fallbackProtocol);
+      setEndpointProtocol(parsed.protocol);
+      setEndpointInput(parsed.hostInput);
+    },
+    [],
+  );
 
   // 登录会话与产生它的服务器绑定；token 与用户身份永远成套切换。
   const [session, setSession] = useState<AuthedSession | null>(null);
@@ -219,7 +238,7 @@ function MobileRoot() {
           (p) => p.id === profileState.activeProfileId,
         );
         if (active) {
-          setEndpointInput(active.endpoint);
+          applyEndpointDraft(active.endpoint);
           setIsEditingEndpoint(false);
         }
       } catch {
@@ -236,7 +255,7 @@ function MobileRoot() {
     return () => {
       mounted = false;
     };
-  }, [setActiveProfileId, setSyncServerBrand, setThemeMode]);
+  }, [applyEndpointDraft, setActiveProfileId, setSyncServerBrand, setThemeMode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -349,8 +368,8 @@ function MobileRoot() {
   );
 
   const normalizedPreview = useMemo(
-    () => normalizeServerEndpoint(endpointInput),
-    [endpointInput],
+    () => normalizeServerEndpoint(endpointInput, endpointProtocol),
+    [endpointInput, endpointProtocol],
   );
   const canSubmit = saveState !== "checking" && endpointInput.trim().length > 0;
 
@@ -358,7 +377,7 @@ function MobileRoot() {
     setErrorMessage(null);
     setSuccessMessage(null);
 
-    const validation = normalizeServerEndpoint(endpointInput);
+    const validation = normalizeServerEndpoint(endpointInput, endpointProtocol);
     if (!validation.ok) {
       setErrorMessage(validation.message);
       return;
@@ -383,7 +402,7 @@ function MobileRoot() {
         return { profiles, activeProfileId: profile.id };
       });
 
-      setEndpointInput(health.endpoint);
+      applyEndpointDraft(health.endpoint);
       setIsEditingEndpoint(false);
       setSaveState("saved");
       setSuccessMessage("连接检测通过，服务端配置已保存。");
@@ -391,7 +410,7 @@ function MobileRoot() {
       setSaveState("idle");
       setErrorMessage("服务端可达，但保存到本地失败，请重试。");
     }
-  }, [endpointInput, saveProfiles]);
+  }, [applyEndpointDraft, endpointInput, endpointProtocol, saveProfiles]);
 
   const handleSelectProfile = useCallback(
     async (profile: ServerProfile) => {
@@ -407,12 +426,12 @@ function MobileRoot() {
         return;
       }
 
-      setEndpointInput(profile.endpoint);
+      applyEndpointDraft(profile.endpoint);
       setIsEditingEndpoint(false);
       setErrorMessage(null);
       setSuccessMessage(null);
     },
-    [saveProfiles],
+    [applyEndpointDraft, saveProfiles],
   );
 
   const handleRemoveProfile = useCallback(
@@ -424,6 +443,7 @@ function MobileRoot() {
         const nextActive = next?.profiles.find((p) => p.id === next.activeProfileId);
         if (!nextActive) {
           setIsEditingEndpoint(true);
+          setEndpointProtocol(DEFAULT_ENDPOINT_PROTOCOL);
           setEndpointInput("");
         }
         setErrorMessage(null);
@@ -511,7 +531,7 @@ function MobileRoot() {
           <RestoreFailureView
             message={restoreError}
             onEditServer={() => {
-              setEndpointInput(activeProfile.endpoint);
+              applyEndpointDraft(activeProfile.endpoint);
               setIsEditingEndpoint(true);
               setRestoreError(null);
             }}
@@ -540,7 +560,7 @@ function MobileRoot() {
           endpoint={activeProfile.endpoint}
           onAuthenticated={handleAuthenticated}
           onEditEndpoint={() => {
-            setEndpointInput(activeProfile.endpoint);
+            applyEndpointDraft(activeProfile.endpoint);
             setIsEditingEndpoint(true);
             setErrorMessage(null);
             setSuccessMessage(null);
@@ -561,6 +581,7 @@ function MobileRoot() {
         }
         canSubmit={canSubmit}
         endpointInput={endpointInput}
+        endpointProtocol={endpointProtocol}
         errorMessage={errorMessage}
         isLoadingStored={isLoadingStored}
         normalizedPreview={normalizedPreview}
@@ -568,7 +589,19 @@ function MobileRoot() {
           activeProfile ? () => setIsEditingEndpoint(false) : undefined
         }
         onEndpointChange={(val) => {
-          setEndpointInput(val);
+          const extracted = extractProtocolFromInput(val);
+          if (extracted) {
+            setEndpointProtocol(extracted.protocol);
+            setEndpointInput(extracted.hostInput);
+          } else {
+            setEndpointInput(val);
+          }
+          setErrorMessage(null);
+          setSuccessMessage(null);
+          setSaveState("idle");
+        }}
+        onProtocolChange={(nextProtocol) => {
+          setEndpointProtocol(nextProtocol);
           setErrorMessage(null);
           setSuccessMessage(null);
           setSaveState("idle");
@@ -594,6 +627,7 @@ function MobileRoot() {
       <ServerManagerSheet
         activeProfileId={activeProfileId}
         onAddNewServer={() => {
+          setEndpointProtocol(DEFAULT_ENDPOINT_PROTOCOL);
           setEndpointInput("");
           setSaveState("idle");
           setErrorMessage(null);

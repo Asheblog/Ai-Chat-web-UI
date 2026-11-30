@@ -191,6 +191,73 @@ describe("应用的服务端品牌同步", () => {
     (endpoint.props as Parameters<typeof EndpointScreen>[0]).onEndpointChange(beta.endpoint);
     expect(render().screen.props).toMatchObject({ brandName: null });
     render().manager.onAddNewServer();
-    expect(render().screen.props).toMatchObject({ endpointInput: "", brandName: null });
+    expect(render().screen.props).toMatchObject({
+      endpointProtocol: "https",
+      endpointInput: "",
+      brandName: null,
+    });
+  });
+
+  it("编辑 http 站点时自动拆分协议与域名，支持协议切换与智能粘贴完整 URL", async () => {
+    const lan: ServerProfile = {
+      id: "lan",
+      endpoint: "http://192.168.1.20:3001",
+      name: "内网站",
+      brandText: "内网站",
+      lastConnectedAt: "",
+    };
+    await saveServerProfilesState([lan, beta], lan.id);
+    await openApp();
+
+    const auth = render().screen.props as Parameters<typeof AuthScreen>[0];
+    auth.onEditEndpoint();
+
+    const firstEndpointScreen = render().screen;
+    expect(firstEndpointScreen.type).toBe(EndpointScreen);
+    expect(firstEndpointScreen.props).toMatchObject({
+      endpointProtocol: "http",
+      endpointInput: "192.168.1.20:3001",
+      normalizedPreview: { ok: true, endpoint: "http://192.168.1.20:3001" },
+      brandName: "内网站",
+    });
+
+    const props = firstEndpointScreen.props as Parameters<typeof EndpointScreen>[0];
+    props.onProtocolChange?.("https");
+    expect(render().screen.props).toMatchObject({
+      endpointProtocol: "https",
+      endpointInput: "192.168.1.20:3001",
+      normalizedPreview: { ok: true, endpoint: "https://192.168.1.20:3001" },
+      brandName: null,
+    });
+
+    props.onEndpointChange("http://192.168.1.20:3001");
+    expect(render().screen.props).toMatchObject({
+      endpointProtocol: "http",
+      endpointInput: "192.168.1.20:3001",
+      normalizedPreview: { ok: true, endpoint: "http://192.168.1.20:3001" },
+      brandName: "内网站",
+    });
+
+    props.onEndpointChange("  https://chat.example.com/sub/");
+    expect(render().screen.props).toMatchObject({
+      endpointProtocol: "https",
+      endpointInput: "chat.example.com/sub/",
+      normalizedPreview: { ok: true, endpoint: "https://chat.example.com/sub" },
+      brandName: null,
+    });
+
+    props.onEndpointChange("http://10.0.0.8:3001");
+    expect(render().screen.props).toMatchObject({
+      endpointProtocol: "http",
+      endpointInput: "10.0.0.8:3001",
+      normalizedPreview: { ok: true, endpoint: "http://10.0.0.8:3001" },
+    });
+
+    render().manager.onAddNewServer();
+    expect(render().screen.props).toMatchObject({
+      endpointProtocol: "https",
+      endpointInput: "",
+      brandName: null,
+    });
   });
 });

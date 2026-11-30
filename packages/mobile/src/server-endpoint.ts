@@ -1,6 +1,12 @@
 const HEALTH_PATH = "/api/settings/health";
 const HEALTH_CHECK_TIMEOUT_MS = 8000;
 
+export type EndpointProtocol = "https" | "http";
+export const DEFAULT_ENDPOINT_PROTOCOL: EndpointProtocol = "https";
+
+const HTTP_SCHEME_EXTRACT_PATTERN = /^(https?):\/\/(.*)$/i;
+const EXPLICIT_SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
+
 export type EndpointValidationResult =
   | { ok: true; endpoint: string }
   | { ok: false; message: string };
@@ -17,18 +23,106 @@ type HealthResponse = {
   };
 };
 
-export function normalizeServerEndpoint(input: string): EndpointValidationResult {
+/**
+ * 从输入开头识别显式 http:// 或 https:// 协议前缀，用于输入或粘贴完整 URL 时自动切换协议并剥离前缀。
+ */
+export function extractProtocolFromInput(
+  input: string,
+): { protocol: EndpointProtocol; hostInput: string } | null {
+  const match = HTTP_SCHEME_EXTRACT_PATTERN.exec(input.trimStart());
+  if (!match) {
+    return null;
+  }
+  return {
+    protocol: match[1].toLowerCase() as EndpointProtocol,
+    hostInput: match[2],
+  };
+}
+
+/**
+ * 将完整服务端地址拆分为协议与域名/路径草稿，供协议选择器与域名输入框回填。
+ */
+export function parseEndpointInput(
+  value: string,
+  fallbackProtocol: EndpointProtocol = DEFAULT_ENDPOINT_PROTOCOL,
+): { protocol: EndpointProtocol; hostInput: string } {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return { protocol: fallbackProtocol, hostInput: "" };
+  }
+
+  const extracted = extractProtocolFromInput(trimmed);
+  if (extracted) {
+    return {
+      protocol: extracted.protocol,
+      hostInput: extracted.hostInput.replace(/\/+$/, ""),
+    };
+  }
+
+  return {
+    protocol: fallbackProtocol,
+    hostInput: trimmed,
+  };
+}
+
+/**
+ * 将选定协议与主机输入拼接为完整 URL；若已含显式 scheme 则原样保留以便后续协议校验拒绝不支持的协议。
+ */
+export function composeServerEndpointInput(
+  protocol: EndpointProtocol,
+  hostInput: string,
+): string {
+  const trimmed = hostInput.trim();
+  if (!trimmed) {
+    return "";
+  }
+  if (EXPLICIT_SCHEME_PATTERN.test(trimmed)) {
+    return trimmed;
+  }
+  const stripped = trimmed.replace(/^\/+/, "");
+  if (!stripped) {
+    return "";
+  }
+  return `${protocol}://${stripped}`;
+}
+
+export function normalizeServerEndpoint(
+  input: string,
+  defaultProtocol?: EndpointProtocol,
+): EndpointValidationResult {
   const trimmed = input.trim();
 
   if (!trimmed) {
-    return { ok: false, message: "请输入 AIChat 服务端地址。" };
+    return {
+      ok: false,
+      message: defaultProtocol ? "请输入域名或服务器地址。" : "请输入 AIChat 服务端地址。",
+    };
+  }
+
+  const candidate = defaultProtocol ? composeServerEndpointInput(defaultProtocol, trimmed) : trimmed;
+  if (!candidate) {
+    return { ok: false, message: "请输入域名或服务器地址。" };
+  }
+
+  if (/\s/.test(candidate)) {
+    return {
+      ok: false,
+      message: defaultProtocol
+        ? "地址不能包含空格，请输入有效的域名或服务器地址。"
+        : "地址格式不正确，请输入完整的 http:// 或 https:// 地址。",
+    };
   }
 
   let parsed: URL;
   try {
-    parsed = new URL(trimmed);
+    parsed = new URL(candidate);
   } catch {
-    return { ok: false, message: "地址格式不正确，请输入完整的 http:// 或 https:// 地址。" };
+    return {
+      ok: false,
+      message: defaultProtocol
+        ? "地址格式不正确，请输入有效的域名、IP 或端口（如 chat.example.com）。"
+        : "地址格式不正确，请输入完整的 http:// 或 https:// 地址。",
+    };
   }
 
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {

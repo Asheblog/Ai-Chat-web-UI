@@ -74,8 +74,9 @@ vi.mock("../components/ui/UiPrimitives", () => ({
   SurfaceCard: () => null,
 }));
 
-import { Text } from "react-native";
+import { Pressable, Text, TextInput } from "react-native";
 import { SessionDrawerContent } from "../components/drawer/SessionDrawer";
+import { SegmentedControl } from "../components/ui/UiPrimitives";
 import type { MobileApiClient } from "../mobile-api-client";
 import { createTheme } from "../theme/tokens";
 import { AuthScreen } from "./AuthScreen";
@@ -118,6 +119,17 @@ function collectTextNodes(node: unknown): Array<{ text: string; el: ReactElement
         .join("");
       results.push({ text: joined, el });
     }
+  });
+  return results;
+}
+
+function findElements(
+  node: unknown,
+  predicate: (el: ReactElement<any>) => boolean,
+): Array<ReactElement<any>> {
+  const results: Array<ReactElement<any>> = [];
+  walkElements(node, (el) => {
+    if (predicate(el)) results.push(el);
   });
   return results;
 }
@@ -313,5 +325,92 @@ describe("移动端自定义品牌名 UI 渲染与长名称截断", () => {
       brandName: null,
     });
     expect(collectTextNodes(nullLoginTree).map((n) => n.text)).toContain("登录到工作区");
+  });
+
+  it("EndpointScreen 渲染协议选择器、前缀切换按钮、纯域名输入框与清空按钮", () => {
+    const onProtocolChange = vi.fn();
+    const onEndpointChange = vi.fn();
+    const baseProps = {
+      theme: lightTheme,
+      endpointInput: "",
+      normalizedPreview: { ok: false as const, message: "请输入域名或服务器地址。" },
+      canSubmit: false,
+      saveState: "idle" as const,
+      savedProfiles: [],
+      activeProfileId: null,
+      isLoadingStored: false,
+      errorMessage: null,
+      successMessage: null,
+      onProtocolChange,
+      onEndpointChange,
+      onSaveEndpoint: () => {},
+      onSelectProfile: () => {},
+      onRemoveProfile: () => {},
+    };
+
+    const httpsTree = EndpointScreen(baseProps);
+    expect(collectTextNodes(httpsTree).map((n) => n.text)).toContain("服务端地址");
+
+    const segments = findElements(httpsTree, (el) => el.type === SegmentedControl);
+    expect(segments).toHaveLength(1);
+    expect(segments[0]!.props.value).toBe("https");
+    expect(segments[0]!.props.options).toEqual([
+      { value: "https", label: "https://" },
+      { value: "http", label: "http://" },
+    ]);
+    segments[0]!.props.onChange("http");
+    expect(onProtocolChange).toHaveBeenCalledWith("http");
+
+    const httpsPrefixBtn = findElements(
+      httpsTree,
+      (el) =>
+        el.type === Pressable &&
+        el.props.accessibilityLabel === "切换连接协议，当前 https://",
+    );
+    expect(httpsPrefixBtn).toHaveLength(1);
+    expect(collectTextNodes(httpsPrefixBtn[0]!).map((n) => n.text)).toContain("https://");
+    httpsPrefixBtn[0]!.props.onPress();
+    expect(onProtocolChange).toHaveBeenLastCalledWith("http");
+
+    const httpsInput = findElements(httpsTree, (el) => el.type === TextInput);
+    expect(httpsInput).toHaveLength(1);
+    expect(httpsInput[0]!.props.accessibilityLabel).toBe("服务端域名或地址");
+    expect(httpsInput[0]!.props.placeholder).toBe("例如 chat.example.com");
+    expect(
+      findElements(httpsTree, (el) => el.type === Pressable && el.props.accessibilityLabel === "清空地址"),
+    ).toHaveLength(0);
+
+    const httpTree = EndpointScreen({
+      ...baseProps,
+      endpointProtocol: "http",
+      endpointInput: "192.168.1.20:3001",
+      normalizedPreview: { ok: true, endpoint: "http://192.168.1.20:3001" },
+      canSubmit: true,
+    });
+    const httpTexts = collectTextNodes(httpTree).map((n) => n.text);
+    expect(httpTexts).toContain("http://");
+    expect(httpTexts).toContain("将连接：http://192.168.1.20:3001");
+
+    const httpPrefixBtn = findElements(
+      httpTree,
+      (el) =>
+        el.type === Pressable &&
+        el.props.accessibilityLabel === "切换连接协议，当前 http://",
+    );
+    expect(httpPrefixBtn).toHaveLength(1);
+    httpPrefixBtn[0]!.props.onPress();
+    expect(onProtocolChange).toHaveBeenLastCalledWith("https");
+
+    const httpInput = findElements(httpTree, (el) => el.type === TextInput);
+    expect(httpInput[0]!.props.placeholder).toBe("例如 192.168.1.20:3001");
+    expect(httpInput[0]!.props.value).toBe("192.168.1.20:3001");
+
+    const clearBtn = findElements(
+      httpTree,
+      (el) => el.type === Pressable && el.props.accessibilityLabel === "清空地址",
+    );
+    expect(clearBtn).toHaveLength(1);
+    clearBtn[0]!.props.onPress();
+    expect(onEndpointChange).toHaveBeenCalledWith("");
   });
 });

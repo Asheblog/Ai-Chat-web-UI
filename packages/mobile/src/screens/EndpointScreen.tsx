@@ -13,18 +13,28 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { formatEndpointBadge, formatEndpointTitle } from "../branding";
 import { KeyboardAvoidingContainer } from "../components/ui/KeyboardAvoidingContainer";
-import { Badge, Button, SurfaceCard } from "../components/ui/UiPrimitives";
+import { Badge, Button, SegmentedControl, SurfaceCard } from "../components/ui/UiPrimitives";
 import { lightTap } from "../native/haptics";
-import type { EndpointValidationResult } from "../server-endpoint";
+import {
+  DEFAULT_ENDPOINT_PROTOCOL,
+  type EndpointProtocol,
+  type EndpointValidationResult,
+} from "../server-endpoint";
 import type { AppTheme } from "../theme/tokens";
 import { radii, spacing } from "../theme/tokens";
 import type { ServerProfile } from "../types/mobile";
 
 type SaveState = "idle" | "checking" | "saved";
 
+const PROTOCOL_OPTIONS: Array<{ value: EndpointProtocol; label: string }> = [
+  { value: "https", label: "https://" },
+  { value: "http", label: "http://" },
+];
+
 type EndpointScreenProps = {
   theme: AppTheme;
   brandName?: string | null;
+  endpointProtocol?: EndpointProtocol;
   endpointInput: string;
   normalizedPreview: EndpointValidationResult;
   canSubmit: boolean;
@@ -34,6 +44,7 @@ type EndpointScreenProps = {
   isLoadingStored: boolean;
   errorMessage: string | null;
   successMessage: string | null;
+  onProtocolChange?: (protocol: EndpointProtocol) => void;
   onEndpointChange: (value: string) => void;
   onSaveEndpoint: () => void;
   onSelectProfile: (profile: ServerProfile) => void;
@@ -44,6 +55,7 @@ type EndpointScreenProps = {
 export function EndpointScreen({
   theme,
   brandName = null,
+  endpointProtocol = DEFAULT_ENDPOINT_PROTOCOL,
   endpointInput,
   normalizedPreview,
   canSubmit,
@@ -53,6 +65,7 @@ export function EndpointScreen({
   isLoadingStored,
   errorMessage,
   successMessage,
+  onProtocolChange,
   onEndpointChange,
   onSaveEndpoint,
   onSelectProfile,
@@ -61,6 +74,11 @@ export function EndpointScreen({
 }: EndpointScreenProps) {
   const insets = useSafeAreaInsets();
   const [showTips, setShowTips] = useState(false);
+
+  const selectProtocol = (next: EndpointProtocol) => {
+    void lightTap();
+    onProtocolChange?.(next);
+  };
 
   return (
     <KeyboardAvoidingContainer
@@ -110,32 +128,85 @@ export function EndpointScreen({
         <SurfaceCard theme={theme}>
           <View style={styles.form}>
             <Text style={[styles.label, { color: theme.mutedForeground }]}>
-              服务端根地址
+              服务端地址
             </Text>
-            <TextInput
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              onChangeText={onEndpointChange}
-              onSubmitEditing={() => {
-                if (canSubmit && !isLoadingStored && saveState !== "checking") {
-                  void lightTap();
-                  onSaveEndpoint();
-                }
-              }}
-              placeholder="例如 http://192.168.1.20:3001 或 https://chat.example.com"
-              placeholderTextColor={theme.tertiaryForeground}
-              returnKeyType="done"
+            <SegmentedControl
+              onChange={selectProtocol}
+              options={PROTOCOL_OPTIONS}
+              theme={theme}
+              value={endpointProtocol}
+            />
+            <View
               style={[
-                styles.input,
+                styles.inputRow,
                 {
                   backgroundColor: theme.background,
                   borderColor: errorMessage ? theme.danger : theme.borderStrong,
-                  color: theme.foreground,
                 },
               ]}
-              value={endpointInput}
-            />
+            >
+              <Pressable
+                accessibilityLabel={`切换连接协议，当前 ${endpointProtocol}://`}
+                accessibilityRole="button"
+                onPress={() =>
+                  selectProtocol(endpointProtocol === "https" ? "http" : "https")
+                }
+                style={({ pressed }) => [
+                  styles.protocolPrefix,
+                  {
+                    backgroundColor: pressed ? theme.surfaceHover : theme.surfaceSubtle,
+                    borderRightColor: theme.border,
+                  },
+                ]}
+              >
+                <Text
+                  numberOfLines={1}
+                  style={[styles.protocolPrefixText, { color: theme.signalText }]}
+                >
+                  {`${endpointProtocol}://`}
+                </Text>
+              </Pressable>
+              <TextInput
+                accessibilityLabel="服务端域名或地址"
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="url"
+                onChangeText={onEndpointChange}
+                onSubmitEditing={() => {
+                  if (canSubmit && !isLoadingStored && saveState !== "checking") {
+                    void lightTap();
+                    onSaveEndpoint();
+                  }
+                }}
+                placeholder={
+                  endpointProtocol === "https"
+                    ? "例如 chat.example.com"
+                    : "例如 192.168.1.20:3001"
+                }
+                placeholderTextColor={theme.tertiaryForeground}
+                returnKeyType="done"
+                style={[styles.hostInput, { color: theme.foreground }]}
+                value={endpointInput}
+              />
+              {endpointInput.length > 0 ? (
+                <Pressable
+                  accessibilityLabel="清空地址"
+                  accessibilityRole="button"
+                  hitSlop={8}
+                  onPress={() => onEndpointChange("")}
+                  style={({ pressed }) => [
+                    styles.clearBtn,
+                    pressed ? { opacity: 0.6 } : null,
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    color={theme.tertiaryForeground}
+                    name="close-circle"
+                    size={18}
+                  />
+                </Pressable>
+              ) : null}
+            </View>
 
             {endpointInput.trim().length > 0 ? (
               <Text
@@ -307,7 +378,7 @@ export function EndpointScreen({
             <Text style={[styles.tipsBody, { color: theme.mutedForeground }]}>
               1. 请填写后端 API 所在地址与端口（默认如 `:3001`），不要把真机里的 localhost 当作电脑地址。{"\n"}
               2. Android / iOS 均已放开局域网明文 HTTP 限制，同一 Wi-Fi 下可直接填电脑局域网 IP。{"\n"}
-              3. 若使用 USB 调试 Android，可执行 `adb reverse tcp:3001 tcp:3001` 后填写 `http://127.0.0.1:3001`。
+              3. 若使用 USB 调试 Android，可执行 `adb reverse tcp:3001 tcp:3001` 后选择 `http://` 并填写 `127.0.0.1:3001`。
             </Text>
           ) : null}
         </Pressable>
@@ -375,13 +446,42 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "600",
   },
-  input: {
+  inputRow: {
+    alignItems: "center",
     borderRadius: radii.md,
     borderWidth: 1,
+    flexDirection: "row",
+    minHeight: 48,
+    overflow: "hidden",
+  },
+  protocolPrefix: {
+    alignItems: "center",
+    alignSelf: "stretch",
+    borderRightWidth: StyleSheet.hairlineWidth,
+    flexShrink: 0,
+    justifyContent: "center",
+    paddingHorizontal: 12,
+  },
+  protocolPrefixText: {
+    fontFamily: "monospace",
+    fontSize: 14,
+    fontWeight: "600",
+  },
+  hostInput: {
+    flex: 1,
     fontFamily: "monospace",
     fontSize: 14,
     minHeight: 48,
-    paddingHorizontal: 14,
+    minWidth: 0,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  clearBtn: {
+    alignItems: "center",
+    alignSelf: "stretch",
+    justifyContent: "center",
+    paddingLeft: 4,
+    paddingRight: 12,
   },
   previewText: {
     fontSize: 12,
