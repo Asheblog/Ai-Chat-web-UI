@@ -98,4 +98,26 @@ describe('useMainBootstrap error recovery and user switching', () => {
       expect(fetchModelsSpy).toHaveBeenCalledTimes(2)
     })
   })
+
+  it('removes legacy plaintext auth_saved when the main shell bootstraps', async () => {
+    window.localStorage.setItem(
+      'auth_saved',
+      JSON.stringify({ username: 'alice', password: 'plaintext-secret' }),
+    )
+    useChatStore.setState({
+      fetchSessions: vi.fn(async () => { useChatStore.setState({ error: null }) }),
+    } as any)
+    useModelsStore.setState({
+      fetchAll: vi.fn(async () => { useModelsStore.setState({ error: null }) }),
+    } as any)
+    useSettingsStore.setState({
+      fetchSystemSettings: vi.fn(async () => { useSettingsStore.setState({ error: null }) }),
+    } as any)
+
+    renderHook(() => useMainBootstrap(true))
+
+    await waitFor(() => {
+      expect(window.localStorage.getItem('auth_saved')).toBeNull()
+    })
+  })
 })

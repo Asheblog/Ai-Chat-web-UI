@@ -209,7 +209,10 @@ export const useAuthStore = create<AuthStore>()(
             context.actor.type === 'user'
               ? (context.user?.id ?? context.actor.id)
               : null
-          if (prevUserId !== null && prevUserId !== nextUserId) {
+          // 只要账号身份发生变化就重置账号域状态。
+          // prevUserId 为 null 的路径（401 整页刷新后首次登录、清理 Cookie 后重登）同样要清扫，
+          // 否则上一个账号留在 localStorage/sessionStorage 的账号域键会带进新账号。
+          if (prevUserId !== nextUserId) {
             runAccountResetHandlers()
           }
           const actorState = context.actor.type === 'user' ? 'authenticated' : 'anonymous'

@@ -161,4 +161,23 @@ describe('account-reset isolation', () => {
     expect(useChatStore.getState().sessions).toEqual([])
     expect(useSettingsStore.getState().systemSettings).toBeNull()
   })
+
+  it('cleans account-scoped storage when the first authenticated context arrives without a previous user', () => {
+    // 401 整页刷新后持久化登录态已被移除，内存里没有 prevUserId，但浏览器仍留着上一账号的账号域键。
+    useAuthStore.setState({ actor: null, user: null, actorState: 'anonymous' })
+    window.localStorage.setItem('aichat:custom-request:10', '{"body":"{}"}')
+    window.sessionStorage.setItem('kb-selected-10', '[1,2]')
+    window.sessionStorage.setItem('battle:active-run-id', '99')
+
+    useAuthStore.getState().setActorContext({
+      actor: { type: 'user', id: 2, username: 'bob', role: 'USER', status: 'ACTIVE', identifier: 'user:2' },
+      user: { id: 2, username: 'bob', role: 'USER', status: 'ACTIVE', createdAt: '2026-01-01T00:00:00.000Z' },
+      quota: null,
+    })
+
+    expect(useAuthStore.getState().user?.id).toBe(2)
+    expect(window.localStorage.getItem('aichat:custom-request:10')).toBeNull()
+    expect(window.sessionStorage.getItem('kb-selected-10')).toBeNull()
+    expect(window.sessionStorage.getItem('battle:active-run-id')).toBeNull()
+  })
 })

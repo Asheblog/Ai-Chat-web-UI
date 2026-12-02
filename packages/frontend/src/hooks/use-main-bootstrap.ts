@@ -5,6 +5,7 @@ import { useAuthStore } from '@/store/auth-store'
 import { useChatStore } from '@/store/chat-store'
 import { useModelsStore } from '@/store/models-store'
 import { useSettingsStore } from '@/store/settings-store'
+import { safeStorageRemove } from '@/lib/safe-storage'
 
 /**
  * /main 壳层唯一预热入口：system settings / sessions / models。
@@ -20,6 +21,9 @@ export function useMainBootstrap(enabled: boolean) {
   const bootstrappedForActor = useRef<string | null>(null)
 
   useEffect(() => {
+    // 旧版登录页曾把明文密码写入 auth_saved，登录页只在访问时清理；
+    // 长期保持登录的用户不会回到登录页，这里在主壳预热时补一次清扫。
+    safeStorageRemove('local', 'auth_saved')
     if (!enabled) return
     if (actorState === 'loading') return
 
