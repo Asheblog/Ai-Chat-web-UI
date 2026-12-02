@@ -154,6 +154,15 @@ export function extractChangelogSection(changelogText, version) {
   return { heading, version, body }
 }
 
+export function releaseAssetNames(version) {
+  return [
+    `aichat-desktop-${version}-win-x64.exe`,
+    `aichat-desktop-${version}-mac-arm64.dmg`,
+    `aichat-mobile-${version}-android.apk`,
+    `aichat-mobile-${version}-ios-unsigned.ipa`,
+  ]
+}
+
 export function buildUnifiedReleaseNotes({ tag, version, heading, body }) {
   const normalized = normalizeTagAndVersion({ tag, version })
   const sectionHeading = (heading || `## ${normalized.tag}`).trim()
@@ -162,16 +171,16 @@ export function buildUnifiedReleaseNotes({ tag, version, heading, body }) {
     throw new Error(`版本 ${normalized.tag} 的更新日志正文为空`)
   }
 
-  const v = normalized.version
+  const [windows, macos, android, ios] = releaseAssetNames(normalized.version)
   const assetsTable = [
     '## 四端安装包清单与校验说明',
     '',
     '| 平台 | 安装包 | SHA-256 校验文件 | 说明 |',
     '| --- | --- | --- | --- |',
-    `| Windows (x64) | \`aichat-desktop-${v}-win-x64.exe\` | \`aichat-desktop-${v}-win-x64.exe.sha256\` | 未签名 NSIS 安装包 |`,
-    `| macOS (Apple Silicon) | \`aichat-desktop-${v}-mac-arm64.dmg\` | \`aichat-desktop-${v}-mac-arm64.dmg.sha256\` | 未签名 DMG 镜像 |`,
-    `| Android | \`aichat-mobile-${v}-android.apk\` | \`aichat-mobile-${v}-android.apk.sha256\` | 免付费自签名或正式证书签名 APK |`,
-    `| iOS / iPadOS (arm64) | \`aichat-mobile-${v}-ios-unsigned.ipa\` | \`aichat-mobile-${v}-ios-unsigned.ipa.sha256\` | 未签名 \`.ipa\`（供侧载安装） |`,
+    `| Windows (x64) | \`${windows}\` | \`${windows}.sha256\` | 未签名 NSIS 安装包 |`,
+    `| macOS (Apple Silicon) | \`${macos}\` | \`${macos}.sha256\` | 未签名 DMG 镜像 |`,
+    `| Android | \`${android}\` | \`${android}.sha256\` | 免付费自签名或正式证书签名 APK |`,
+    `| iOS / iPadOS (arm64) | \`${ios}\` | \`${ios}.sha256\` | 未签名 \`.ipa\`（供侧载安装） |`,
     '',
     '### 安装与签名提示',
     '',

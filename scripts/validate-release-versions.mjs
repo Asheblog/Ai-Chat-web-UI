@@ -137,7 +137,7 @@ export function validateReleaseVersions({ rawRef, rootDir = process.cwd() }) {
   return {
     tag,
     version,
-    checkedCount: 9,
+    checkedCount: packageChecks.length + 1 + tsVersionChecks.length,
     mobile: mobileMeta,
   }
 }

@@ -4,6 +4,8 @@ status: accepted
 
 # 移动端重构为 Android + iOS 跨平台原生应用，并启用无签名 GitHub CI 发布
 
+> 发布入口由 [ADR-0055](0055-unified-release-and-version-sync.md) 取代；Android 签名身份与 iOS 侧载策略继续沿用。
+
 ## 背景
 
 此前 `packages/mobile` 仅包含面向 Android 的早期聊天 MVP（暂停了 GitHub CI 发布），视觉沿用通用蓝色，缺少 iOS 支持、多模态、知识库/MCP/Skill 扩展及多服务器管理能力。项目方无付费 Apple Developer 账号，希望在重构 Android 与 iOS 双端的同时，通过 GitHub Actions 产出可直接安装的 Android APK 与未签名 iOS `.ipa`（供侧载使用）。

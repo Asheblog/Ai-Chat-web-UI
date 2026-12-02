@@ -7,10 +7,6 @@ const {
 const { applyReleaseSigning } = require("../plugins/with-android-release-signing");
 const { applyAndroidShareIntent } = require("../plugins/with-android-share-intent");
 const {
-  parseMobileReleaseTag,
-  validateMobileManifestConsistency,
-} = require("../scripts/mobile-release-metadata");
-const {
   SIGNING_ENV,
   resolveReleaseSigningMode,
 } = require("../scripts/android-signing");
@@ -222,9 +218,8 @@ describe("双端构建与发布配置", () => {
     expect(workflow).toContain("scripts/validate-release-versions.mjs");
     expect(workflow).toContain("scripts/extract-release-notes.mjs");
     expect(workflow).not.toContain("--clobber");
-    expect(workflow).toContain("sha256sum -c");
+    expect(workflow).toContain("node scripts/verify-release-assets.mjs");
     expect(workflow).toContain("gh release download");
-    expect(workflow).toContain("checksum matched published");
   });
 
   it("Release 工作流的签名分支在真实 shell 中按三态执行", () => {
@@ -598,39 +593,5 @@ class MainApplication : Application(), ReactApplication {
     expect(kotlinSource).toContain("ViewManagerOnDemandReactPackage");
     expect(kotlinSource).toContain("ReactHorizontalScrollViewManager.REACT_CLASS");
     expect(kotlinSource).toContain("requestDisallowInterceptTouchEvent");
-  });
-
-  it("校验 vX.Y.Z Tag 与 app.json / package.json 版本一致", () => {
-    expect(parseMobileReleaseTag("refs/tags/v2.2.0", "2.2.0")).toEqual({
-      tag: "v2.2.0",
-      versionName: "2.2.0",
-    });
-    expect(() => parseMobileReleaseTag("refs/tags/v2.2.1", "2.2.0")).toThrow(
-      "Tag 版本 2.2.1 与移动端版本 2.2.0 不一致",
-    );
-    expect(() => parseMobileReleaseTag("refs/tags/mobile-v2.2.0", "2.2.0")).toThrow(
-      "Tag 必须使用 v<major.minor.patch> 格式",
-    );
-    expect(() => parseMobileReleaseTag("refs/tags/desktop-v2.2.0", "2.2.0")).toThrow(
-      "Tag 必须使用 v<major.minor.patch> 格式",
-    );
-
-    const meta = validateMobileManifestConsistency(
-      {
-        expo: {
-          version: "2.2.0",
-          android: { package: "com.aichat.mobile", versionCode: 8 },
-          ios: { bundleIdentifier: "com.aichat.mobile", buildNumber: "8" },
-        },
-      },
-      { version: "2.2.0" },
-    );
-    expect(meta).toEqual({
-      version: "2.2.0",
-      androidPackage: "com.aichat.mobile",
-      androidVersionCode: 8,
-      iosBundleIdentifier: "com.aichat.mobile",
-      iosBuildNumber: "8",
-    });
   });
 });

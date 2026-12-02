@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
   buildUnifiedReleaseNotes,
   extractChangelogSection,
@@ -127,6 +128,39 @@ test('buildUnifiedReleaseNotes appends four-platform artifact table and install 
   assert.match(notes, /TrollStore/)
 })
 
+test('release asset gate rejects wrong names and mismatched checksums', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aichat-release-assets-'))
+  t.after(() => fs.rmSync(dir, { recursive: true }))
+  const script = new URL('./verify-release-assets.mjs', import.meta.url)
+  const names = [
+    'aichat-desktop-2.2.0-win-x64.exe',
+    'aichat-desktop-2.2.0-mac-arm64.dmg',
+    'aichat-mobile-2.2.0-android.apk',
+    'aichat-mobile-2.2.0-ios-unsigned.ipa',
+  ]
+  // SHA-256 of the bytes 'abc'.
+  const checksum = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+  for (const name of names) {
+    fs.writeFileSync(path.join(dir, name), 'abc')
+    fs.writeFileSync(path.join(dir, `${name}.sha256`), `${checksum}  ${name}\n`)
+  }
+  const runGate = () => spawnSync(process.execPath, [fileURLToPath(script), '2.2.0', dir], { encoding: 'utf8' })
+  const valid = runGate()
+  assert.equal(valid.status, 0, valid.stderr)
+  assert.deepEqual(valid.stdout.trim().split(/\r?\n/), names)
+
+  const installer = path.join(dir, names[0])
+  fs.renameSync(installer, `${installer}.wrong.exe`)
+  assert.match(runGate().stderr, /unexpected release asset set/)
+  fs.renameSync(`${installer}.wrong.exe`, installer)
+  fs.writeFileSync(`${installer}.sha256`, `${checksum}  ${names[1]}\n`)
+  assert.match(runGate().stderr, /invalid checksum file/)
+  fs.writeFileSync(`${installer}.sha256`, `${checksum}  ${names[0]}\n`)
+  fs.appendFileSync(installer, '!')
+  assert.match(runGate().stderr, /checksum mismatch/)
+})
+
+
 test('parseCliArgs validates flags and tag/version consistency', () => {
   assert.deepEqual(
     parseCliArgs(['--tag', 'v2.2.0', '--version', '2.2.0', '--check-only']),
@@ -164,6 +198,12 @@ test('validateReleaseVersions passes when all 9 locations and mobile IDs match, 
     assert.equal(ok.tag, 'v2.2.0')
     assert.equal(ok.version, '2.2.0')
     assert.equal(ok.checkedCount, 9)
+    assert.deepEqual(ok.mobile, {
+      androidPackage: 'com.aichat.mobile',
+      androidVersionCode: 8,
+      iosBundleIdentifier: 'com.aichat.mobile',
+      iosBuildNumber: '8',
+    })
 
     // Introduce drift in backend version.ts and missing bundleIdentifier
     fs.writeFileSync(

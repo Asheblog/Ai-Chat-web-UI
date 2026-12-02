@@ -36,13 +36,16 @@ jobs:
       - name: Checkout release tag
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.sha }}
           fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      - name: Test release scripts
+        run: node --test scripts/release-scripts.test.mjs
 
       - name: Validate tag, versions, changelog, and main ancestry
         id: meta
@@ -171,6 +174,7 @@ jobs:
             packages/desktop/dist/aichat-desktop-${{ needs.validate.outputs.version }}-*.exe
             packages/desktop/dist/aichat-desktop-${{ needs.validate.outputs.version }}-*.exe.sha256
           if-no-files-found: error
+          overwrite: true
 
   desktop-macos:
     name: macOS Apple Silicon DMG (unsigned)
@@ -263,6 +267,7 @@ jobs:
             packages/desktop/dist/aichat-desktop-${{ needs.validate.outputs.version }}-*.dmg
             packages/desktop/dist/aichat-desktop-${{ needs.validate.outputs.version }}-*.dmg.sha256
           if-no-files-found: error
+          overwrite: true
 
   mobile-android:
     name: Android APK Release
@@ -361,6 +366,7 @@ jobs:
             packages/mobile/dist/*-android.apk
             packages/mobile/dist/*-android.apk.sha256
           if-no-files-found: error
+          overwrite: true
 
   mobile-ios:
     name: iOS Unsigned IPA Release
@@ -417,6 +423,7 @@ jobs:
             packages/mobile/dist/*-ios-unsigned.ipa
             packages/mobile/dist/*-ios-unsigned.ipa.sha256
           if-no-files-found: error
+          overwrite: true
 
   publish:
     name: Publish GitHub Release
@@ -461,29 +468,7 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Verify release asset set
-        shell: bash
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          exes=(release-assets/*.exe)
-          dmgs=(release-assets/*.dmg)
-          apks=(release-assets/*.apk)
-          ipas=(release-assets/*.ipa)
-          checks=(release-assets/*.sha256)
-          if [ "${#exes[@]}" -ne 1 ] || [ "${#dmgs[@]}" -ne 1 ] || [ "${#apks[@]}" -ne 1 ] || [ "${#ipas[@]}" -ne 1 ] || [ "${#checks[@]}" -ne 4 ]; then
-            echo "::error::unexpected asset set (exe=${#exes[@]}, dmg=${#dmgs[@]}, apk=${#apks[@]}, ipa=${#ipas[@]}, sha256=${#checks[@]})"
-            find release-assets -maxdepth 1 -type f -printf '%f\n' | sort
-            exit 1
-          fi
-          for artifact in "${exes[0]}" "${dmgs[0]}" "${apks[0]}" "${ipas[0]}"; do
-            if [ ! -f "${artifact}.sha256" ]; then
-              echo "::error::missing paired checksum file ${artifact}.sha256"
-              exit 1
-            fi
-          done
-
-      - name: Create or update GitHub Release
+      - name: Verify assets and publish GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -491,18 +476,11 @@ jobs:
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
+          assets="$(node scripts/verify-release-assets.mjs "$VERSION" release-assets)"
           node scripts/extract-release-notes.mjs --tag "$TAG" --version "$VERSION" --out release-notes.md
 
-          exe_file="$(ls release-assets/*.exe)"
-          dmg_file="$(ls release-assets/*.dmg)"
-          apk_file="$(ls release-assets/*.apk)"
-          ipa_file="$(ls release-assets/*.ipa)"
-
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" "$exe_file" "$exe_file.sha256" "$dmg_file" "$dmg_file.sha256" "$apk_file" "$apk_file.sha256" "$ipa_file" "$ipa_file.sha256" \
-              --verify-tag --notes-file release-notes.md --title "AIChat ${TAG}"
-            echo "created unified release $TAG"
-            exit 0
+            gh release create "$TAG" --draft --verify-tag --notes-file release-notes.md --title "AIChat ${TAG}"
           fi
 
           # 同一平台的产物与其 .sha256 是一个整体：禁止出现“新产物 + 旧校验”或“旧产物 + 新校验”。
@@ -517,24 +495,9 @@ jobs:
             done <<< "$existing_assets"
             return 1
           }
-          write_sha256() {
-            if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum "$1" > "$2"
-            else
-              shasum -a 256 "$1" > "$2"
-            fi
-          }
-          check_sha256() {
-            if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum -c "$1"
-            else
-              shasum -a 256 -c "$1"
-            fi
-          }
-
-          sync_platform() {
+          sync_platform() (
             local artifact="$1"
-            local name checksum dir
+            local name checksum dir expected published digest
             name="$(basename "$artifact")"
             checksum="${name}.sha256"
 
@@ -544,36 +507,44 @@ jobs:
             fi
 
             if ! has_asset "$name" && ! has_asset "$checksum"; then
-              gh release upload "$TAG" "$artifact" "$artifact.sha256"
-              echo "uploaded $name and $checksum"
+              gh release upload "$TAG" "$artifact"
+              gh release upload "$TAG" "$artifact.sha256"
               return 0
             fi
 
             dir="$(mktemp -d)"
+            trap 'rm -f -- "$dir/$name" "$dir/$checksum"; rmdir -- "$dir"' EXIT
             if has_asset "$name"; then
-              # 只有产物：按已发布的原始字节重新生成校验，绝不把新产物绑到旧校验上。
-              echo "::warning::${TAG} 已有 ${name} 但缺少 ${checksum}，按已发布文件重新生成校验"
               gh release download "$TAG" --pattern "$name" --dir "$dir"
-              ( cd "$dir" && write_sha256 "$name" "$checksum" )
+              ( cd "$dir" && sha256sum "$name" > "$checksum" )
               gh release upload "$TAG" "$dir/$checksum"
-              echo "uploaded $checksum generated from published $name"
             else
-              # 只有校验：待上传产物必须与历史 checksum 一致，否则 fail closed。
               gh release download "$TAG" --pattern "$checksum" --dir "$dir"
-              cp "$artifact" "$dir/$name"
-              if ! ( cd "$dir" && check_sha256 "$checksum" ); then
-                echo "::error::${TAG} 的 ${checksum} 与本次构建的 ${name} 不匹配，拒绝上传（避免发布无法校验的产物）"
-                rm -rf "$dir"
-                exit 1
+              expected="$(sha256sum "$artifact")"
+              published="$(cat "$dir/$checksum")"
+              published="${published%$'\r'}"
+              digest="${published:0:64}"
+              if [[ "${digest,,}" != "${expected%% *}" ||
+                    ( "${published:64}" != "  ${name}" && "${published:64}" != " *${name}" ) ]]; then
+                echo "::error::${TAG} 的 ${checksum} 与本次构建的 ${name} 不匹配，拒绝上传"
+                return 1
               fi
               gh release upload "$TAG" "$artifact"
-              echo "uploaded $name (checksum matched published $checksum)"
             fi
-            rm -rf "$dir"
-          }
+          )
 
-          sync_platform "$exe_file"
-          sync_platform "$dmg_file"
-          sync_platform "$apk_file"
-          sync_platform "$ipa_file"
+          while IFS= read -r name; do
+            sync_platform "release-assets/$name"
+          done <<< "$assets"
+
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = "true" ]; then
+            existing_assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+            while IFS= read -r name; do
+              if ! has_asset "$name" || ! has_asset "${name}.sha256"; then
+                echo "::error::${TAG} 草稿缺少 ${name} 或对应的校验文件，拒绝公开"
+                exit 1
+              fi
+            done <<< "$assets"
+            gh release edit "$TAG" --draft=false --verify-tag
+          fi
           echo "unified release $TAG is complete"

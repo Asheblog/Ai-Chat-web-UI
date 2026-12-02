@@ -18,7 +18,7 @@ status: accepted
      1) 调用 `scripts/validate-release-versions.mjs` 校验根 `package.json`、5 个工作区包（`shared`、`backend`、`frontend`、`desktop`、`mobile`）、`packages/mobile/app.json`（`expo.version`）、`packages/backend/src/constants/version.ts`（`APP_SEMVER`）与 `packages/frontend/src/lib/app-meta.ts`（`APP_RELEASE_VERSION`）共 9 处版本号与 `X.Y.Z` 严格一致；
      2) 调用 `scripts/extract-release-notes.mjs --check-only` 确认 `CHANGELOG.md` 存在非空的 `## vX.Y.Z` 章节；
      3) 确认目标 Tag 提交已进入 `origin/main`。
-   - 并行构建 4 端安装包后，在 `publish` job 下载并校验全部 8 个文件（Windows x64 `.exe`、macOS arm64 `.dmg`、Android `.apk`、iOS 未签名 `.ipa` 及各自 `.sha256`），合并创建或增量补全同一个 GitHub Release 页面（不覆盖已存在的防篡改校验资产）。
+   - 并行构建 4 端安装包后，在 `publish` job 下载并校验全部 8 个文件（Windows x64 `.exe`、macOS arm64 `.dmg`、Android `.apk`、iOS 未签名 `.ipa` 及各自 `.sha256`），核对每个文件名与 SHA-256。首次发布先创建草稿，集齐八个文件再公开；重跑只补传缺少的文件，不覆盖已有资产。
    - **安全与签名策略继承**：保留 [ADR-0050](0050-desktop-release-ships-unsigned-artifacts.md) 桌面端未签名策略（`CSC_IDENTITY_AUTO_DISCOVERY=false`、PE/arm64/`hdiutil`/`.sha256` 校验与 SmartScreen / Gatekeeper 提示）及 [ADR-0027](0027-android-release-uses-self-managed-signing-and-tagged-github-releases.md) / [ADR-0051](0051-mobile-cross-platform-ink-mist-and-unsigned-ci.md) 的 Android 四项 Secrets 三态签名（全配置校验固定证书、全空生成临时证书试装、半配置失败）与未签名 iOS 侧载 IPA；移除旧版绑定 `desktop-v*` Tag 规则的 GitHub Environment 限制，改由 `validate` job 统一守卫。
 
 2. **服务端与前端版本单一事实源**：
@@ -27,8 +27,8 @@ status: accepted
    - 前端在 `packages/frontend/src/lib/app-meta.ts` 收敛导出 `APP_RELEASE_VERSION`、`APP_HEAD_COMMIT`、`APP_HEAD_COMMIT_AT`、`APP_VERSION`（支持构建期 `NEXT_PUBLIC_APP_*` 注入并回退 `v${APP_RELEASE_VERSION} · ${APP_HEAD_COMMIT_AT} · ${APP_HEAD_COMMIT}`）与最近 8 条真实提交日志 `APP_UPDATE_NOTES`；`/api/health` 优先读取运行时 `process.env.APP_VERSION?.trim()` 再回退 `APP_VERSION`。
 
 3. **Docker 构建自动版本注入与发版前同步规范**：
-   - `.github/workflows/docker-images.yml` 在构建前自动提取 `package.json` 版本号、7 位短 SHA 与北京时间提交时间生成 `APP_VERSION` 与 `NEXT_PUBLIC_APP_*`，分别作为 `build-args` 注入 `packages/backend/Dockerfile` 与 `packages/frontend/Dockerfile`（放在业务源码构建阶段以保留依赖与 Playwright 缓存），推送 `vX.Y.Z` Tag 时同步推送 `:vX.Y.Z` 镜像标签。
-   - 在 `AGENTS.md` 新增强制协作规则：每次合入重大功能或发版前必须同步更新全仓默认兜底版本、前端关于页更新日志与 `CHANGELOG.md`，保证未传环境变量的源码运行环境与 Docker 镜像一致。
+   - `.github/workflows/docker-images.yml` 在构建前自动提取 `package.json` 版本号、7 位短 SHA 与北京时间提交时间生成 `APP_VERSION` 与 `NEXT_PUBLIC_APP_*`，分别作为 `build-args` 注入 `packages/backend/Dockerfile` 与 `packages/frontend/Dockerfile`（放在业务源码构建阶段以保留依赖与 Playwright 缓存）。合成镜像引用同次构建的前后端 digest。`vX.Y.Z` Tag 通过同一组版本、更新日志和主分支门禁后，推送 `:vX.Y.Z` 与 `:<sha>`；`main` 构建继续更新 `:latest`。
+   - 在 `AGENTS.md` 新增强制协作规则：每次合入重大功能或发版前必须同步更新全仓默认兜底版本、前端关于页更新日志与 `CHANGELOG.md`。未传环境变量时显示版本基线；注入后显示实际构建提交。
 
 ## 替代与沿用关系
 
