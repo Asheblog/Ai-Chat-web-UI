@@ -15,6 +15,7 @@ import { McpListHeader, McpEmptyState, McpFormPanel, McpField } from './mcp-ui'
 import { ConnectionCredentialBadge, ConnectionCredentials, parseRequiredEnv } from './connection-credentials'
 import { QuickSecretPanel } from './quick-secret-panel'
 import { useMcpTabCache } from './mcp-tab-cache'
+import { notifyMcpCacheChanged } from '@/api/mcp-cache-invalidation'
 import * as mcpApi from '@/features/mcp/api'
 import type { McpInstallation, McpConnection, SecretView } from '@/types'
 import { Cable, Plus, Pencil, RefreshCw, Trash2 } from 'lucide-react'
@@ -113,6 +114,7 @@ export function ConnectionsTab() {
         targetId = created.data?.id ?? null
         toast({ title: '连接已创建' })
       }
+      notifyMcpCacheChanged({ domains: ['connections'], source: 'settings-tabs' })
 
       // 填了凭据才写密钥库；写完后顺手刷新一次工具清单，让用户马上知道能不能用
       const envEntries = Object.entries(credentialValues).filter(([, value]) => value.trim().length > 0)
@@ -129,6 +131,7 @@ export function ConnectionsTab() {
             variant: 'destructive',
           })
         }
+        notifyMcpCacheChanged({ domains: ['connections'], source: 'settings-tabs' })
       }
       setCredentialValues({})
       tabCache.invalidate('secrets')
@@ -144,6 +147,7 @@ export function ConnectionsTab() {
     try {
       await mcpApi.deleteConnection(deleteId)
       tabCache.invalidate('bindings')
+      notifyMcpCacheChanged({ domains: ['connections'], source: 'settings-tabs' })
       toast({ title: '已删除' }); setDeleteId(null); load(true)
     } catch (err: any) {
       toast({ title: '删除失败', description: err?.response?.data?.error || err.message, variant: 'destructive' })
@@ -154,6 +158,7 @@ export function ConnectionsTab() {
     try {
       await mcpApi.updateConnection(id, { enabled })
       tabCache.invalidate('connections')
+      notifyMcpCacheChanged({ domains: ['connections'], source: 'settings-tabs' })
       setItems((prev) => prev.map((c) => (c.id === id ? { ...c, enabled } : c)))
     } catch (err: any) {
       toast({ title: '操作失败', description: err?.response?.data?.error || err.message, variant: 'destructive' })

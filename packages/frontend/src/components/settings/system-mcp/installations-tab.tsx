@@ -9,6 +9,7 @@ import { useToast } from '@/components/ui/use-toast'
 import { McpListHeader, McpEmptyState, McpFormPanel, McpField, McpSelectField, McpInlineWarning } from './mcp-ui'
 import { InstallationRequiredEnv } from './installation-required-env'
 import { useMcpTabCache } from './mcp-tab-cache'
+import { notifyMcpCacheChanged } from '@/api/mcp-cache-invalidation'
 import * as mcpApi from '@/features/mcp/api'
 import type { McpInstallation } from '@/types'
 import { Package, Pencil } from 'lucide-react'
@@ -92,6 +93,9 @@ export function InstallationsTab() {
         await mcpApi.createInstallation(payload as any)
         toast({ title: '安装模板已创建' })
       }
+      // 连接的 installationLabel/env 来自安装模板：本页连接缓存与聊天区连接选项都要失效。
+      tabCache.invalidate('connections')
+      notifyMcpCacheChanged({ domains: ['connections'], source: 'settings-tabs' })
       setShowForm(false); load(true)
     } catch (err: any) {
       toast({ title: editId ? '更新失败' : '创建失败', description: err?.response?.data?.error || err.message, variant: 'destructive' })

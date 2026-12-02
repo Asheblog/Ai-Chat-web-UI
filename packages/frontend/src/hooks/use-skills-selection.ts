@@ -249,6 +249,10 @@ export const useSkillsSelection = (sessionId?: number | null) => {
       )
       catalogRef.current = next
       setExtraSkillsCatalog(next)
+      // 草稿选择只存在于内存；同步写回缓存，避免 30s 内切走再回来被旧基线覆盖。
+      if (isAuthenticated && loadedKeyRef.current === loadKey) {
+        draftCatalogCache.set(loadKey, cloneEntries(next))
+      }
       return
     }
 
@@ -271,12 +275,15 @@ export const useSkillsSelection = (sessionId?: number | null) => {
       }
       sessionOptionsCache.set(loadKey, cloneEntries(updated))
     } catch {
-      catalogRef.current = previous
-      setExtraSkillsCatalog(previous)
+      // 账号/会话已切换时不要用旧列表回填当前视图（重置处理器已清空）。
+      if (loadKeyRef.current === loadKey) {
+        catalogRef.current = previous
+        setExtraSkillsCatalog(previous)
+      }
     } finally {
       setUpdatingSkillIds((prev) => prev.filter((id) => id !== skillId))
     }
-  }, [actorState, hasSession, loadKey, sessionId])
+  }, [actorState, hasSession, isAuthenticated, loadKey, sessionId])
 
   return {
     enabledExtraSkills,

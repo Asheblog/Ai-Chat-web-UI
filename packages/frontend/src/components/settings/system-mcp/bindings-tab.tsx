@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { McpListHeader, McpEmptyState, McpFormPanel, McpField, McpSelectField } from './mcp-ui'
 import { useMcpTabCache } from './mcp-tab-cache'
+import { notifyMcpCacheChanged } from '@/api/mcp-cache-invalidation'
 import * as mcpApi from '@/features/mcp/api'
 import type { McpBinding, McpConnection } from '@/types'
 import { Link2, Trash2 } from 'lucide-react'
@@ -55,6 +56,7 @@ export function BindingsTab() {
     setSaving(true)
     try {
       await mcpApi.createBinding({ connectionId: Number(formConnId), scopeType: formScopeType, scopeId: formScopeId, enabled: formEnabled })
+      notifyMcpCacheChanged({ domains: ['bindings'], source: 'settings-tabs' })
       toast({ title: '绑定已创建' })
       setShowForm(false); setFormConnId(''); setFormScopeId(''); setFormEnabled(true); load(true)
     } catch (err: any) {
@@ -66,6 +68,7 @@ export function BindingsTab() {
     try {
       await mcpApi.updateBinding(id, { enabled })
       tabCache.invalidate('bindings')
+      notifyMcpCacheChanged({ domains: ['bindings'], source: 'settings-tabs' })
       setItems((prev) => prev.map((b) => (b.id === id ? { ...b, enabled } : b)))
     } catch (err: any) {
       toast({ title: '操作失败', description: err?.response?.data?.error || err.message, variant: 'destructive' })
@@ -77,6 +80,7 @@ export function BindingsTab() {
     setDeleting(true)
     try {
       await mcpApi.deleteBinding(deleteId)
+      notifyMcpCacheChanged({ domains: ['bindings'], source: 'settings-tabs' })
       toast({ title: '已删除' }); setDeleteId(null); load(true)
     } catch (err: any) {
       toast({ title: '删除失败', description: err?.response?.data?.error || err.message, variant: 'destructive' })
