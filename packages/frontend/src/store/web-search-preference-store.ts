@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import { registerAccountResetHandler } from '@/store/account-reset'
 
 interface WebSearchPreferenceState {
   lastSelection: boolean | null
@@ -20,3 +21,12 @@ export const useWebSearchPreferenceStore = create<WebSearchPreferenceState>()(
     },
   ),
 )
+
+registerAccountResetHandler(() => {
+  useWebSearchPreferenceStore.getState().clear()
+  try {
+    useWebSearchPreferenceStore.persist?.clearStorage?.()
+  } catch {
+    // ignore
+  }
+})

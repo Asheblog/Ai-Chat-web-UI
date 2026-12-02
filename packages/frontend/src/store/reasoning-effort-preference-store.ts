@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import { registerAccountResetHandler } from '@/store/account-reset'
 
 import type { ReasoningEffortSelection } from '@/types/chat'
 
@@ -16,6 +17,19 @@ export const useReasoningEffortPreferenceStore = create<ReasoningEffortPreferenc
       setLastSelection: (value) => set({ lastSelection: value }),
       clear: () => set({ lastSelection: null }),
     }),
-    { name: 'reasoning-effort-preference', partialize: (state) => ({ lastSelection: state.lastSelection }) },
+    {
+      name: 'reasoning-effort-preference',
+      version: 1,
+      partialize: (state) => ({ lastSelection: state.lastSelection }),
+    },
   ),
 )
+
+registerAccountResetHandler(() => {
+  useReasoningEffortPreferenceStore.getState().clear()
+  try {
+    useReasoningEffortPreferenceStore.persist?.clearStorage?.()
+  } catch {
+    // ignore
+  }
+})

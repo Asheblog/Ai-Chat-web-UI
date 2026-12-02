@@ -73,6 +73,8 @@ import {
 } from '../../agent-runtime/answer-outcome';
 import {
   addUsageNumbers,
+  extractCacheMetrics,
+  normalizeProviderUsagePayload,
   readUsageNumbers,
   type UsageNumbers,
 } from '../../agent-runtime/usage-numbers';
@@ -999,10 +1001,11 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
           const { body: chatBody, messages: preparedMessages, textPromptAdded } = buildToolRequest({
             requestData,
             messages,
-            toolDefinitions: toolsEnabled ? toolDefinitions : [],
+            toolDefinitions,
             schema,
             provider,
             stream: streamEnabled,
+            toolsEnabled,
           });
           if (textPromptAdded) {
             messages.splice(0, messages.length, ...preparedMessages);
@@ -1188,8 +1191,9 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
           },
           onUsage: (usage, context) => {
             providerUsageSeen = true;
-            safeEnqueue({ type: 'usage', usage });
-            const numbers = readUsageNumbers(usage);
+            const normalizedUsage = normalizeProviderUsagePayload(usage) ?? usage;
+            safeEnqueue({ type: 'usage', usage: normalizedUsage });
+            const numbers = readUsageNumbers(normalizedUsage);
             // provider 未返回用量：不写事件、不计入累计（与显式 0 区分）
             if (!numbers) return;
             const key = `${context.iteration}:${context.attempt}`;
@@ -1469,14 +1473,39 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
           total: promptTokens + completionTokensFallback,
           cacheHit: 0,
           cacheMiss: 0,
+          cacheCreation: undefined as number | undefined,
         };
         const finalUsageNumbers = providerUsageValid ? providerUsageNumbers : fallbackUsageNumbers;
+        const totalUsageNumbers = usageTotals();
+        const totalCacheHit = totalUsageNumbers ? totalUsageNumbers.cacheHit : finalUsageNumbers.cacheHit;
+        const totalCacheMiss = totalUsageNumbers ? totalUsageNumbers.cacheMiss : finalUsageNumbers.cacheMiss;
+        const totalCacheCreation = totalUsageNumbers?.cacheCreation ?? finalUsageNumbers.cacheCreation;
+        const snapshotCacheMetrics = providerUsageValid ? extractCacheMetrics(finalUsageSnapshot) : {};
+        const hasCumulativeCacheMetrics =
+          Object.keys(snapshotCacheMetrics).length > 0 ||
+          totalCacheHit > 0 ||
+          totalCacheMiss > 0 ||
+          totalCacheCreation !== undefined;
         const finalUsagePayload = {
           prompt_tokens: finalUsageNumbers.prompt,
           completion_tokens: finalUsageNumbers.completion,
           total_tokens: finalUsageNumbers.total,
           context_limit: contextLimit,
           context_remaining: Math.max(0, contextLimit - promptTokens),
+          ...(hasCumulativeCacheMetrics
+            ? {
+                ...snapshotCacheMetrics,
+                prompt_cache_hit_tokens: totalCacheHit,
+                prompt_cache_miss_tokens: totalCacheMiss,
+                cached_tokens: totalCacheHit,
+                ...(snapshotCacheMetrics.cache_read_input_tokens !== undefined
+                  ? { cache_read_input_tokens: totalCacheHit }
+                  : {}),
+                ...(totalCacheCreation !== undefined
+                  ? { cache_creation_input_tokens: totalCacheCreation }
+                  : {}),
+              }
+            : {}),
         };
 
         if (!providerUsageSeen || !providerUsageValid) {
@@ -1559,8 +1588,8 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
                 completionTokens: finalUsageNumbers.completion,
                 totalTokens: finalUsageNumbers.total,
                 contextLimit,
-                promptCacheHitTokens: finalUsageNumbers.cacheHit,
-                promptCacheMissTokens: finalUsageNumbers.cacheMiss,
+                promptCacheHitTokens: totalCacheHit,
+                promptCacheMissTokens: totalCacheMiss,
               },
               metrics: {
                 firstTokenLatencyMs,

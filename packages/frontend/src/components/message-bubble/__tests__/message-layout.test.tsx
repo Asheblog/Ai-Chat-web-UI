@@ -1,10 +1,19 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { MessageBubble } from '..'
-import type { MessageBody, MessageMeta } from '@/types'
+import type { MessageBody, MessageMeta, MessageRenderCacheEntry } from '@/types'
+
+const markdownCalls = vi.hoisted(() => [] as Array<Record<string, unknown>>)
+const bubbleRenderCall = (stableKey: string) =>
+  markdownCalls
+    .filter((call) => typeof call.identity === 'string' && call.identity.endsWith(':' + stableKey))
+    .at(-1)
 
 vi.mock('@/hooks/use-markdown-render', () => ({
-  useMarkdownRender: () => ({ html: null, isRendering: false, errored: false }),
+  useMarkdownRender: (options: Record<string, unknown>) => {
+    markdownCalls.push(options)
+    return { html: null, isRendering: false, errored: false }
+  },
 }))
 vi.mock('../message-avatar', () => ({
   MessageAvatar: ({ alt }: { alt: string }) => <div role="img" aria-label={alt} />,
@@ -84,5 +93,59 @@ describe('message layout', () => {
     expect(screen.getByTitle('编辑并重新发送')).toBeInTheDocument()
     fireEvent.click(screen.getByTitle('进入分享选择模式'))
     expect(onShare).toHaveBeenCalledOnce()
+  })
+
+  it('renders a settled cache entry that omits sourceContent when version and stable key match', () => {
+    const cacheMeta: MessageMeta = { ...meta, id: 'cache', stableKey: 'cache-key' }
+    const cacheBody: MessageBody = {
+      id: 'cache',
+      stableKey: 'cache-key',
+      content: '缓存正文',
+      reasoning: '',
+      version: 3,
+      reasoningVersion: 0,
+    }
+    const renderCache: MessageRenderCacheEntry = {
+      contentHtml: '<p><strong>缓存命中</strong></p>',
+      contentVersion: 3,
+      reasoningVersion: 0,
+      updatedAt: Date.now(),
+      isStreaming: false,
+      sourceStableKey: 'cache-key',
+    }
+
+    const { container } = render(
+      <MessageBubble meta={cacheMeta} body={cacheBody} renderCache={renderCache} />,
+    )
+
+    expect(container.querySelector('strong')).toHaveTextContent('缓存命中')
+    expect(bubbleRenderCall('cache-key')?.enabled).toBe(false)
+  })
+
+  it('does not reuse a sourceContent-less cache entry once the body version moves on', () => {
+    const cacheMeta: MessageMeta = { ...meta, id: 'cache-stale', stableKey: 'cache-stale' }
+    const cacheBody: MessageBody = {
+      id: 'cache-stale',
+      stableKey: 'cache-stale',
+      content: '新的正文',
+      reasoning: '',
+      version: 3,
+      reasoningVersion: 0,
+    }
+    const renderCache: MessageRenderCacheEntry = {
+      contentHtml: '<p><strong>过期缓存</strong></p>',
+      contentVersion: 2,
+      reasoningVersion: 0,
+      updatedAt: Date.now(),
+      isStreaming: false,
+      sourceStableKey: 'cache-stale',
+    }
+
+    const { container } = render(
+      <MessageBubble meta={cacheMeta} body={cacheBody} renderCache={renderCache} />,
+    )
+
+    expect(container.querySelector('strong')).toBeNull()
+    expect(bubbleRenderCall('cache-stale')?.enabled).toBe(true)
   })
 })

@@ -15,6 +15,10 @@ import {
   type ToolRunStopReason,
 } from '../tool-logs'
 import { buildRichMessagePayload, type GeneratedImageRecord } from '../../../services/chat/rich-payload-builder'
+import {
+  getSiteBaseUrl,
+  invalidateSiteBaseUrlCache,
+} from '../../../services/settings/system-settings-service'
 import { sessionOwnershipClause } from '../chat-common'
 
 const generatedImageSelectFields = {
@@ -60,6 +64,8 @@ const messageSelectFields = {
       promptTokens: true,
       completionTokens: true,
       totalTokens: true,
+      promptCacheHitTokens: true,
+      promptCacheMissTokens: true,
       firstTokenLatencyMs: true,
       responseTimeMs: true,
       tokensPerSecond: true,
@@ -80,12 +86,7 @@ const messageListSelectFields = {
   },
 } as const
 
-const SITE_BASE_URL_CACHE_TTL_MS = 60_000
-let siteBaseUrlCache: { value: string | null; expiresAt: number } | null = null
-
-export const invalidateSiteBaseUrlCache = () => {
-  siteBaseUrlCache = null
-}
+export { invalidateSiteBaseUrlCache }
 
 type RawMessage = {
   id: number
@@ -111,6 +112,8 @@ type RawMessage = {
     promptTokens: number
     completionTokens: number
     totalTokens: number
+    promptCacheHitTokens?: number | null
+    promptCacheMissTokens?: number | null
     firstTokenLatencyMs: number | null
     responseTimeMs: number | null
     tokensPerSecond: number | null
@@ -153,6 +156,8 @@ export interface NormalizedMessage {
     promptTokens?: number | null
     completionTokens?: number | null
     totalTokens?: number | null
+    promptCacheHitTokens?: number | null
+    promptCacheMissTokens?: number | null
     firstTokenLatencyMs?: number | null
     responseTimeMs?: number | null
     tokensPerSecond?: number | null
@@ -462,21 +467,7 @@ export class ChatMessageQueryService {
   }
 
   private async resolveImageBaseUrl(request: Request): Promise<string> {
-    const now = Date.now()
-    let siteBaseUrl: string | null
-    if (siteBaseUrlCache && siteBaseUrlCache.expiresAt > now) {
-      siteBaseUrl = siteBaseUrlCache.value
-    } else {
-      const siteBaseSetting = await this.prisma.systemSetting.findUnique({
-        where: { key: 'site_base_url' },
-        select: { value: true },
-      })
-      siteBaseUrl = siteBaseSetting?.value ?? null
-      siteBaseUrlCache = {
-        value: siteBaseUrl,
-        expiresAt: now + SITE_BASE_URL_CACHE_TTL_MS,
-      }
-    }
+    const siteBaseUrl = await getSiteBaseUrl(this.prisma)
     return this.determineChatImageBaseUrl({
       request,
       siteBaseUrl,
@@ -541,6 +532,8 @@ export class ChatMessageQueryService {
             promptTokens: usage.promptTokens,
             completionTokens: usage.completionTokens,
             totalTokens: usage.totalTokens,
+            promptCacheHitTokens: usage.promptCacheHitTokens ?? 0,
+            promptCacheMissTokens: usage.promptCacheMissTokens ?? 0,
             firstTokenLatencyMs: usage.firstTokenLatencyMs,
             responseTimeMs: usage.responseTimeMs,
             tokensPerSecond: usage.tokensPerSecond,

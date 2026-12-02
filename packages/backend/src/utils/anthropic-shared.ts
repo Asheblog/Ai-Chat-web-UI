@@ -32,8 +32,12 @@ export const convertUsage = (usage: any): Record<string, any> | undefined => {
   if (!isRecord(usage)) return undefined
   // Anthropic 的 input_tokens 不含缓存命中/写入；OpenAI prompt_tokens 是总输入。
   const input = toNumber(usage.input_tokens) ?? 0
-  const cacheRead = toNumber(usage.cache_read_input_tokens) ?? 0
-  const cacheCreation = toNumber(usage.cache_creation_input_tokens) ?? 0
+  const rawCacheRead =
+    toNumber(usage.cache_read_input_tokens) ??
+    toNumber((usage.prompt_tokens_details as any)?.cached_tokens)
+  const rawCacheCreation = toNumber(usage.cache_creation_input_tokens)
+  const cacheRead = rawCacheRead != null && rawCacheRead > 0 ? rawCacheRead : 0
+  const cacheCreation = rawCacheCreation != null && rawCacheCreation > 0 ? rawCacheCreation : 0
   const prompt = input + cacheRead + cacheCreation
   const completion = toNumber(usage.output_tokens) ?? 0
   const result: Record<string, any> = {
@@ -41,8 +45,12 @@ export const convertUsage = (usage: any): Record<string, any> | undefined => {
     completion_tokens: completion,
     total_tokens: prompt + completion,
   }
-  if (cacheRead > 0) {
-    result.prompt_tokens_details = { cached_tokens: cacheRead }
+  if (rawCacheRead != null && rawCacheRead >= 0) {
+    result.prompt_tokens_details = { cached_tokens: rawCacheRead }
+    result.cache_read_input_tokens = rawCacheRead
+  }
+  if (rawCacheCreation != null && rawCacheCreation >= 0) {
+    result.cache_creation_input_tokens = rawCacheCreation
   }
   return result
 }

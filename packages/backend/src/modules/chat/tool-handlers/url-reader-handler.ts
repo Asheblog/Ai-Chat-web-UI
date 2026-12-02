@@ -326,17 +326,19 @@ export class UrlReaderToolHandler implements IToolHandler {
       }
     }
 
-    // 同任务正文复用：只复用同一 session+message 内搜索取得的、未被提供方截断的 article 正文。
+    // 同任务正文复用：复用同一 session+message 内搜索取得的、未被提供方截断的 article 或 structured 正文，
+    // 并透传原始 contentKind，避免结构化正文被降级成 article。
     // 历史用途与 fresh=true 一律直读原站，保持既有时效与历史契约。
-    // 结构化正文没有对应的复用种类（ProvidedContent.kind 只有 article/summary/snippet），
-    // 按 article 复用会把种类降级掉，因此只复用 article。
     const taskKey = buildSearchEvidenceTaskKey(context)
     const stored = purpose === 'current' && !fresh ? lookupSearchEvidence(taskKey, url) : undefined
-    const cached = stored?.contentKind === 'article' ? stored : undefined
+    const cached =
+      stored && (stored.contentKind === 'article' || stored.contentKind === 'structured')
+        ? stored
+        : undefined
     const providedContent = cached
       ? {
           content: cached.content,
-          kind: 'article' as const,
+          kind: cached.contentKind,
           source: cached.source,
           ...(cached.fetchedAt ? { fetchedAt: cached.fetchedAt } : {}),
         }
@@ -345,7 +347,7 @@ export class UrlReaderToolHandler implements IToolHandler {
     try {
       const result = await readUrlContent(url, {
         purpose,
-        freshness: purpose === 'history' ? 'default' : 'current',
+        freshness: fresh ? 'current' : 'default',
         timeout: this.config.timeout,
         maxContentLength: this.config.maxContentLength,
         maxBodyBytes: this.config.maxBodyBytes,

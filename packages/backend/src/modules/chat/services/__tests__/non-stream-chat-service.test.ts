@@ -169,4 +169,48 @@ describe('NonStreamChatService', () => {
       }),
     ).rejects.toThrow(ChatCompletionServiceError)
   })
+
+  it('extracts and persists provider cache metrics for OpenAI and Anthropic payloads', async () => {
+    const { service, prisma, requester } = buildService()
+    requester.requestWithBackoff.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'cached reply' } }],
+          usage: {
+            prompt_tokens: 200,
+            completion_tokens: 40,
+            total_tokens: 240,
+            prompt_tokens_details: { cached_tokens: 150 },
+          },
+        }),
+        { status: 200, statusText: 'OK', headers: { 'Content-Type': 'application/json' } },
+      ),
+    )
+
+    const result = await service.execute({
+      session: baseSession as any,
+      payload: basePayload,
+      content: 'hello',
+      images: [],
+      quotaSnapshot: null,
+      personalPrompt: null,
+    })
+
+    expect(result.usage).toMatchObject({
+      prompt_tokens: 200,
+      completion_tokens: 40,
+      total_tokens: 240,
+      prompt_cache_hit_tokens: 150,
+      prompt_cache_miss_tokens: 50,
+      cached_tokens: 150,
+    })
+    expect(prisma.usageMetric.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          promptCacheHitTokens: 150,
+          promptCacheMissTokens: 50,
+        }),
+      }),
+    )
+  })
 })

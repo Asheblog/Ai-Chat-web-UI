@@ -163,6 +163,7 @@ export const IPC_CHANNELS = {
   AUTH_GET_CREDENTIAL_STATUS: "desktop:auth:get-credential-status",
   AUTH_ENSURE_FRESH_SESSION: "desktop:auth:ensure-fresh-session",
   AUTH_CLEAR_TOKEN: "desktop:auth:clear-token",
+  AUTH_CLEAR_SESSION_CACHE: "desktop:auth:clear-session-cache",
   AUTH_UNAUTHORIZED: "desktop:auth:unauthorized",
   API_REQUEST: "desktop:api:request",
   API_UPLOAD_MULTIPART: "desktop:api:upload-multipart",
@@ -208,6 +209,7 @@ export interface DesktopBridge {
     getCredentialStatus(profileId: string): Promise<AuthCredentialStatusResult>;
     ensureFreshSession(profileId: string): Promise<EnsureFreshSessionResult>;
     clearToken(profileId: string): Promise<void>;
+    clearSessionCache?(): Promise<void>;
     onUnauthorized(cb: (event: AuthUnauthorizedEvent) => void): () => void;
   };
   api: {
@@ -221,7 +223,7 @@ export interface DesktopBridge {
     >;
     streamAbort(streamId: string): Promise<void>;
     onStreamEvent(cb: (event: ProxyStreamEvent) => void): () => void;
-    resolveMediaUrl(profileId: string, rawUrl: string, endpoint: string): string;
+    resolveMediaUrl(profileId: string, rawUrl: string, endpoint: string, authEpoch?: string): string;
   };
   native: {
     openExternal(url: string): Promise<boolean>;

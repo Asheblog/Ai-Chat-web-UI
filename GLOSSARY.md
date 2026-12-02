@@ -12,7 +12,7 @@
 ## 设置与数据策略
 
 - **Answer Variant（回答版本）**：同一用户消息下每次生成的独立回答；全部版本及其历史用量保留，不按数量自动裁剪，版本索引仅排序。
-- **Retention Days（保留天数）**：图片附件、匿名会话和乱斗记录的 0 表示永久保留；正数按时间清理，当前活跃匿名会话始终排除。任务追踪保留天数只作为手动清理阈值。
+- **Retention Days（保留天数）**：图片附件、匿名会话和乱斗记录的 0 表示永久保留；正数按时间清理，当前活跃匿名会话始终排除。任务追踪和系统日志的保留天数用于自动清理，也可立即清理。
 - **Ordered Search Engines（有序搜索引擎）**：web_search_enabled_engines 同时表达启用集合和优先顺序；至少一个引擎，空值回落 Tavily。双语行为仅由 off / conditional / always 模式表达。
 - **Automatic Output Limit（自动生成上限）**：全局值 0 表示按模型能力与协议解析；优先模型人工上限，其次已知模型表、显式系统上限，最后协议自动值，解析到的上限受剩余上下文约束。无已知上限时 OpenAI 系省略 max_tokens，Anthropic 使用保守 4096 并按剩余上下文收敛。
 - **Model Override Domains（模型覆写域）**：能力、生成参数、访问策略分别保存与重置；能力覆写优先于供应商声明，声明优先于模型名启发，最后回落连接默认。manualOverride 只汇总是否存在人工覆写；访问或参数覆写不冻结能力刷新。
@@ -63,6 +63,7 @@
 
 ## 流式协议
 
+- **Prompt Cache Usage（提示词缓存用量）**：`prompt_cache_hit_tokens` 和 `prompt_cache_miss_tokens` 分别统计已知的命中与未命中输入。Agent 网页搜索与 Battle 工具循环累计各模型调用的缓存用量；最终 `prompt_tokens`、`completion_tokens` 和上下文余量仍反映末轮，不能用末轮 `prompt_tokens` 计算整次工具运行的缓存命中率。
 - **Agent Run（Agent 运行）**：独立于 HTTP SSE 连接的生成任务；显式取消会中止运行，连接断开只停止向该客户端推送。研究计划审批仍随原 SSE 流失效。
 - **Stream Chunk（流式块）**：服务端 execution SSE 与 legacy 事件经统一归一化后的客户端产物，web / mobile 共用 `@aichat/shared/chat-stream-contract` 类型定义
 - **Stream Normalizer（流式归一化器）**：`@aichat/shared/chat-stream-parser`，将 SSE 帧与事件归一化为 Stream Chunk 的单一实现，web 与 mobile 不得各自维护解析副本

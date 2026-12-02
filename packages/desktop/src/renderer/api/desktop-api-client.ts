@@ -1,3 +1,9 @@
+import {
+  createInFlightDeduper,
+  createTtlCache,
+  type InFlightDeduper,
+  type TtlCache,
+} from "@aichat/shared/cache-utils";
 import { parseSystemSettingsPayload } from "@aichat/shared/settings-codec";
 import { isWebSearchScope } from "@aichat/shared/web-search-contract";
 import type { DesktopBridge, ProxyStreamEvent, ProxyUploadRequest } from "../../shared/ipc-contract";
@@ -47,7 +53,21 @@ export type DesktopApiClientOptions = {
   allowInsecure?: boolean;
   bridge?: DesktopBridge["api"];
   onUnauthorized?: () => void | Promise<void>;
+  mediaScope?: string;
+  cacheTtlMs?: number;
+  cacheNow?: () => number;
 };
+
+const DEFAULT_READ_CACHE_TTL_MS = 30_000;
+const DEFAULT_READ_CACHE_MAX_ENTRIES = 64;
+
+const CACHE_KEYS = {
+  branding: "branding",
+  personalSettings: "personal-settings",
+  knowledgeBases: "knowledge-bases",
+  sessionSkills: (sessionId: number) => `session-skills:${sessionId}`,
+  sessionMcp: (sessionId: number) => `session-mcp:${sessionId}`,
+} as const;
 
 type RequestOptions = {
   body?: unknown;
@@ -137,6 +157,10 @@ export class DesktopApiClient {
   private readonly allowInsecure?: boolean;
   private readonly bridge?: DesktopBridge["api"];
   private readonly onUnauthorized?: () => void | Promise<void>;
+  private mediaScope: string | null;
+  private readonly readCache: TtlCache<string, unknown>;
+  private readonly inFlight: InFlightDeduper<string, unknown>;
+  private cacheEpoch = 0;
 
   constructor(options: DesktopApiClientOptions) {
     this.profileId = options.profileId;
@@ -144,6 +168,13 @@ export class DesktopApiClient {
     this.allowInsecure = options.allowInsecure;
     this.bridge = options.bridge;
     this.onUnauthorized = options.onUnauthorized;
+    this.mediaScope = options.mediaScope?.trim() || null;
+    this.readCache = createTtlCache<string, unknown>({
+      ttlMs: options.cacheTtlMs ?? DEFAULT_READ_CACHE_TTL_MS,
+      maxEntries: DEFAULT_READ_CACHE_MAX_ENTRIES,
+      now: options.cacheNow,
+    });
+    this.inFlight = createInFlightDeduper<string, unknown>();
   }
 
   getProfileId(): string {
@@ -154,10 +185,84 @@ export class DesktopApiClient {
     return this.endpoint;
   }
 
+  setMediaScope(scope: string | null): void {
+    this.mediaScope = scope?.trim() || null;
+  }
+
+  getMediaScope(): string | null {
+    return this.mediaScope;
+  }
+
+  clearCache(): void {
+    this.cacheEpoch += 1;
+    this.readCache.clear();
+    this.inFlight.clear();
+  }
+
+  /**
+   * 定向失效同样推进代际：失效前发出的在途读既不能回填缓存，
+   * 也不能被失效后的读取并进去重（见 readCached 的 dedupKey）。
+   */
+  private invalidateCachedReads(keys: readonly string[]): void {
+    this.cacheEpoch += 1;
+    for (const key of keys) {
+      this.readCache.delete(key);
+    }
+  }
+
+  invalidateBrandingCache(): void {
+    this.invalidateCachedReads([CACHE_KEYS.branding]);
+  }
+
+  invalidateKnowledgeBasesCache(): void {
+    this.invalidateCachedReads([CACHE_KEYS.knowledgeBases]);
+  }
+
+  invalidatePersonalSettingsCache(): void {
+    this.invalidateCachedReads([CACHE_KEYS.personalSettings]);
+  }
+
+  invalidateSessionCache(sessionId: number): void {
+    this.invalidateCachedReads([
+      CACHE_KEYS.sessionSkills(sessionId),
+      CACHE_KEYS.sessionMcp(sessionId),
+    ]);
+  }
+
+  private async readCached<T>(
+    key: string,
+    loader: () => Promise<T>,
+    forceRefresh = false,
+  ): Promise<T> {
+    if (!forceRefresh) {
+      const cached = this.readCache.get(key) as T | undefined;
+      if (cached !== undefined) {
+        return cached;
+      }
+    } else {
+      this.invalidateCachedReads([key]);
+    }
+
+    const capturedEpoch = this.cacheEpoch;
+    const dedupKey = `${capturedEpoch}:${key}`;
+    return (await this.inFlight.run(dedupKey, async () => {
+      const value = await loader();
+      if (this.cacheEpoch === capturedEpoch) {
+        this.readCache.set(key, value);
+      }
+      return value;
+    })) as T;
+  }
+
   resolveMediaUrl(rawUrl: string): string {
     const apiBridge = this.tryGetBridge();
     if (apiBridge) {
-      return apiBridge.resolveMediaUrl(this.profileId, rawUrl, this.endpoint);
+      return apiBridge.resolveMediaUrl(
+        this.profileId,
+        rawUrl,
+        this.endpoint,
+        this.mediaScope ?? undefined,
+      );
     }
     const trimmed = rawUrl.trim();
     if (!trimmed) return "";
@@ -165,17 +270,25 @@ export class DesktopApiClient {
     return trimmed.startsWith("/") ? `${this.endpoint}${trimmed}` : `${this.endpoint}/${trimmed}`;
   }
 
-  async getBranding(): Promise<BrandingInfo> {
-    const branding = await this.request<BrandingInfo | null | undefined>("/api/settings/branding");
-    if (
-      !branding ||
-      typeof branding !== "object" ||
-      Array.isArray(branding) ||
-      (branding.brand_text != null && typeof branding.brand_text !== "string")
-    ) {
-      throw new DesktopApiError("服务端返回了无效的品牌配置。");
-    }
-    return branding;
+  async getBranding(options?: { forceRefresh?: boolean }): Promise<BrandingInfo> {
+    return this.readCached(
+      CACHE_KEYS.branding,
+      async () => {
+        const branding = await this.request<BrandingInfo | null | undefined>(
+          "/api/settings/branding",
+        );
+        if (
+          !branding ||
+          typeof branding !== "object" ||
+          Array.isArray(branding) ||
+          (branding.brand_text != null && typeof branding.brand_text !== "string")
+        ) {
+          throw new DesktopApiError("服务端返回了无效的品牌配置。");
+        }
+        return branding;
+      },
+      Boolean(options?.forceRefresh),
+    );
   }
 
   async getAppInfo(): Promise<AppInfo> {
@@ -198,6 +311,7 @@ export class DesktopApiClient {
   }
 
   async login(username: string, password: string): Promise<AuthSession> {
+    this.clearCache();
     const payload = await this.request<AuthCredentialPayload>("/api/auth/login", {
       method: "POST",
       body: { username, password },
@@ -210,10 +324,12 @@ export class DesktopApiClient {
       throw new DesktopApiError("登录响应缺少认证信息，请稍后重试。");
     }
 
+    this.clearCache();
     return { user: payload.user };
   }
 
   async register(username: string, password: string): Promise<RegisterResult> {
+    this.clearCache();
     const payload = await this.request<AuthCredentialPayload>("/api/auth/register", {
       method: "POST",
       body: { username, password },
@@ -224,6 +340,7 @@ export class DesktopApiClient {
     }
 
     if (payload.signedIn === true) {
+      this.clearCache();
       return {
         kind: "signed-in",
         session: { user: payload.user },
@@ -248,10 +365,14 @@ export class DesktopApiClient {
   }
 
   async logout(): Promise<void> {
-    await this.request<void>("/api/auth/logout", {
-      method: "POST",
-      authenticated: true,
-    });
+    try {
+      await this.request<void>("/api/auth/logout", {
+        method: "POST",
+        authenticated: true,
+      });
+    } finally {
+      this.clearCache();
+    }
   }
 
   async getSessions(page = 1, limit = 100): Promise<SessionListPayload> {
@@ -294,17 +415,25 @@ export class DesktopApiClient {
   }
 
   async deleteSession(sessionId: number): Promise<void> {
-    await this.request<void>(`/api/sessions/${sessionId}`, {
-      method: "DELETE",
-      authenticated: true,
-    });
+    try {
+      await this.request<void>(`/api/sessions/${sessionId}`, {
+        method: "DELETE",
+        authenticated: true,
+      });
+    } finally {
+      this.invalidateSessionCache(sessionId);
+    }
   }
 
   async clearSessionMessages(sessionId: number): Promise<void> {
-    await this.request<void>(`/api/sessions/${sessionId}/messages`, {
-      method: "DELETE",
-      authenticated: true,
-    });
+    try {
+      await this.request<void>(`/api/sessions/${sessionId}/messages`, {
+        method: "DELETE",
+        authenticated: true,
+      });
+    } finally {
+      this.invalidateSessionCache(sessionId);
+    }
   }
 
   async getMessages(
@@ -426,6 +555,7 @@ export class DesktopApiClient {
           startResult.code !== "AUTH_PASSWORD_INCORRECT" &&
           (startResult.unauthorized || startResult.status === 401)
         ) {
+          this.clearCache();
           await this.onUnauthorized?.();
           throw new UnauthorizedApiError(startResult.message || undefined);
         }
@@ -487,6 +617,7 @@ export class DesktopApiClient {
           } else if (event.type === "error") {
             finished = true;
             if (event.unauthorized || event.status === 401) {
+              this.clearCache();
               await this.onUnauthorized?.();
               throw new UnauthorizedApiError(event.message || undefined);
             }
@@ -616,50 +747,88 @@ export class DesktopApiClient {
     });
   }
 
-  async getKnowledgeBases(): Promise<KnowledgeBaseItem[]> {
-    return this.request<KnowledgeBaseItem[]>("/api/knowledge-bases", {
-      authenticated: true,
-    });
+  async getKnowledgeBases(options?: { forceRefresh?: boolean }): Promise<KnowledgeBaseItem[]> {
+    return this.readCached(
+      CACHE_KEYS.knowledgeBases,
+      () =>
+        this.request<KnowledgeBaseItem[]>("/api/knowledge-bases", {
+          authenticated: true,
+        }),
+      Boolean(options?.forceRefresh),
+    );
   }
 
-  async getSessionSkillOptions(sessionId: number): Promise<SkillOptionItem[]> {
-    const data = await this.request<{ items?: SkillOptionItem[] }>(
-      `/api/skills/session-options?sessionId=${sessionId}`,
-      { authenticated: true },
+  async getSessionSkillOptions(
+    sessionId: number,
+    options?: { forceRefresh?: boolean },
+  ): Promise<SkillOptionItem[]> {
+    return this.readCached(
+      CACHE_KEYS.sessionSkills(sessionId),
+      async () => {
+        const data = await this.request<{ items?: SkillOptionItem[] }>(
+          `/api/skills/session-options?sessionId=${sessionId}`,
+          { authenticated: true },
+        );
+        return Array.isArray(data?.items) ? data.items : [];
+      },
+      Boolean(options?.forceRefresh),
     );
-    return Array.isArray(data?.items) ? data.items : [];
   }
 
   async updateSessionSkillBinding(
     sessionId: number,
     body: { skillId: number; versionId: number; enabled: boolean },
   ): Promise<void> {
-    await this.request<unknown>(`/api/skills/sessions/${sessionId}`, {
-      method: "PUT",
-      body,
-      authenticated: true,
-    });
+    this.invalidateCachedReads([CACHE_KEYS.sessionSkills(sessionId)]);
+    try {
+      await this.request<unknown>(`/api/skills/sessions/${sessionId}`, {
+        method: "PUT",
+        body,
+        authenticated: true,
+      });
+    } finally {
+      this.invalidateCachedReads([CACHE_KEYS.sessionSkills(sessionId)]);
+    }
   }
 
-  async getSessionMcpTools(sessionId: number): Promise<McpSessionTool[]> {
-    const data = await this.request<McpSessionTool[]>(`/api/mcp/sessions/${sessionId}/tools`, {
-      authenticated: true,
-    });
-    return Array.isArray(data) ? data : [];
+  async getSessionMcpTools(
+    sessionId: number,
+    options?: { forceRefresh?: boolean },
+  ): Promise<McpSessionTool[]> {
+    return this.readCached(
+      CACHE_KEYS.sessionMcp(sessionId),
+      async () => {
+        const data = await this.request<McpSessionTool[]>(`/api/mcp/sessions/${sessionId}/tools`, {
+          authenticated: true,
+        });
+        return Array.isArray(data) ? data : [];
+      },
+      Boolean(options?.forceRefresh),
+    );
   }
 
-  async getPersonalSettings(): Promise<PersonalSettings> {
-    return this.request<PersonalSettings>("/api/settings/personal", {
-      authenticated: true,
-    });
+  async getPersonalSettings(options?: { forceRefresh?: boolean }): Promise<PersonalSettings> {
+    return this.readCached(
+      CACHE_KEYS.personalSettings,
+      () =>
+        this.request<PersonalSettings>("/api/settings/personal", {
+          authenticated: true,
+        }),
+      Boolean(options?.forceRefresh),
+    );
   }
 
   async updatePersonalSettings(payload: PersonalSettingsUpdatePayload): Promise<PersonalSettings> {
-    return this.request<PersonalSettings>("/api/settings/personal", {
-      method: "PUT",
-      authenticated: true,
-      body: payload,
-    });
+    this.invalidatePersonalSettingsCache();
+    try {
+      return await this.request<PersonalSettings>("/api/settings/personal", {
+        method: "PUT",
+        authenticated: true,
+        body: payload,
+      });
+    } finally {
+      this.invalidatePersonalSettingsCache();
+    }
   }
 
   private tryGetBridge(): DesktopBridge["api"] | undefined {
@@ -695,6 +864,7 @@ export class DesktopApiClient {
         response.code !== "AUTH_PASSWORD_INCORRECT" &&
         (response.unauthorized || response.status === 401)
       ) {
+        this.clearCache();
         await this.onUnauthorized?.();
         throw new UnauthorizedApiError(response.message || undefined);
       }
@@ -721,6 +891,7 @@ export class DesktopApiClient {
         (response.unauthorized || response.status === 401)
       ) {
         if (options.authenticated) {
+          this.clearCache();
           await this.onUnauthorized?.();
         }
         throw new UnauthorizedApiError(response.message || undefined);

@@ -148,17 +148,25 @@ export class ChatRequestBuilder {
     const personalPrompt = (params.personalPrompt || '').toString().trim()
     const sessionPrompt = (params.session as any).systemPrompt
     const sessionPromptNormalized = typeof sessionPrompt === 'string' ? sessionPrompt.trim() : ''
-    // 角色层：会话自定义 → 全局 chat_system_prompt → 内置默认
-    const primaryPrompt =
-      this.applyPromptTemplate(sessionPromptNormalized, templateVariables) ||
-      this.applyPromptTemplate(globalPrompt, templateVariables) ||
-      this.applyPromptTemplate(this.defaultSessionPromptTemplate, templateVariables)
+    // 角色层：会话自定义 → 全局 chat_system_prompt → 内置默认。
+    // 先按已 trim 的原始模板选层，再做动态时间清理：占位符清理只影响选中层的内容，
+    // 清理后为空时保持“该层胜出但无 system prompt”，不回退到下一层（与原行为一致）。
+    // 当前时间只追加到最后一条用户消息，system prompt 保持逐轮稳定（前缀缓存）。
+    const primaryTemplate =
+      sessionPromptNormalized || globalPrompt || this.defaultSessionPromptTemplate
+    const primaryPrompt = this.applyPromptTemplate(
+      this.stripDynamicTimePlaceholders(primaryTemplate),
+      templateVariables,
+    )
     if (primaryPrompt) {
       systemPrompts.push({ role: 'system', content: primaryPrompt })
     }
     // 偏好层：个人提示词是追加层，不再顶掉角色层
     if (personalPrompt) {
-      const templatedPersonal = this.applyPromptTemplate(personalPrompt, templateVariables)
+      const templatedPersonal = this.applyPromptTemplate(
+        this.stripDynamicTimePlaceholders(personalPrompt),
+        templateVariables,
+      )
       if (templatedPersonal) {
         systemPrompts.push({ role: 'system', content: `[用户个人偏好]\n${templatedPersonal}` })
       }
@@ -167,7 +175,10 @@ export class ChatRequestBuilder {
     for (const item of extraPrompts) {
       const normalized = typeof item === 'string' ? item.trim() : ''
       if (!normalized) continue
-      const templated = this.applyPromptTemplate(normalized, templateVariables)
+      const templated = this.applyPromptTemplate(
+        this.stripDynamicTimePlaceholders(normalized),
+        templateVariables,
+      )
       if (templated) {
         systemPrompts.push({ role: 'system', content: templated })
       }
@@ -214,20 +225,13 @@ export class ChatRequestBuilder {
         '输出请使用 Markdown 语法。若在表格单元格内列出多条内容，请使用 Markdown 列表或换行（例如以 "- " 或 "• " 开头），不要输出 HTML 列表标签（如 <li>/<ul>/<ol>）。',
     })
 
-    // RAG 文档上下文增强 — 移出 system prompt，改为注入用户消息前缀（避免破坏 DeepSeek 缓存前缀）
-    let ragUserPrefix = ''
+    // RAG 文档上下文增强 — 移出 system prompt，改为追加到最后一条 user 消息末尾（避免破坏多轮前缀缓存）
+    let ragUserSuffix = ''
     if (params.ragContext && params.ragContext.trim()) {
-      ragUserPrefix = `[参考文档]\n${params.ragContext.trim()}\n\n`
+      ragUserSuffix = `[参考文档]\n${params.ragContext.trim()}`
     }
 
-    // 清理 system prompts 中的动态日期时间以优化 DeepSeek 上下文缓存命中率
-    // 日期会被注入到用户消息前缀中
-    // 同时匹配常见的日期前缀文本（如"今天日期是"），避免残留孤立的引导语
-    const DATE_TIME_PATTERN = /(?:今天日期是|当前日期是|当前时间是|今天是|日期：|时间：)?\s*\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}(?::\d{2})?\s\(UTC[+-]\d{2}:\d{2}\)/g
-    for (const sp of systemPrompts) {
-      sp.content = sp.content.replace(DATE_TIME_PATTERN, '').replace(/^[，,。、\s]+/, '').trim()
-    }
-    // 过滤掉清理后变为空的 system prompt
+    // 过滤掉清理后变为空的 system prompt（动态时间清理已在模板替换前完成）
     const cleanedSystemPrompts = systemPrompts.filter((sp) => sp.content.length > 0)
 
     const contextInfo = await this.buildContextMessages({
@@ -250,12 +254,14 @@ export class ChatRequestBuilder {
       params.images ?? [],
     )
 
-    // 注入当前日期时间和 RAG 上下文到用户消息前缀
-    // 放在 system prompt 之后、用户内容之前，不影响 DeepSeek 前缀缓存命中
+    // 将当前日期时间和 RAG 上下文追加到最后一条用户消息末尾
+    // 放在既有历史与用户输入之后，避免下轮从 DB 读回历史时首条用户消息即发生前缀分叉
     const dateString = templateVariables['day time']
-    const cacheSafePrefix = ragUserPrefix + `[当前时间: ${dateString}]`
+    const cacheSafeSuffix = ragUserSuffix
+      ? `${ragUserSuffix}\n\n[当前时间: ${dateString}]`
+      : `[当前时间: ${dateString}]`
     if (messagesPayload.length > 0) {
-      this.prependUserContent(messagesPayload, cacheSafePrefix)
+      this.appendUserContent(messagesPayload, cacheSafeSuffix)
     }
 
     const reasoning = this.resolveReasoningOptions({
@@ -292,6 +298,24 @@ export class ChatRequestBuilder {
     this.applyReasoningOptions(baseRequestBody, reasoning, params.session.connection.thinkingDialect)
     const customBodyResult = this.applyCustomBody(baseRequestBody, params.payload?.custom_body)
     baseRequestBody = customBodyResult.mergedBody
+
+    const provider = params.session.connection.provider as ProviderType
+    const providerHost = this.safeResolveHost(params.session.connection.baseUrl)?.toLowerCase() ?? null
+    const supportsAutoPromptCacheKey =
+      provider === 'openai_responses' ||
+      (provider === 'openai' && (providerHost === 'openai.com' || providerHost === 'api.openai.com'))
+
+    if (baseRequestBody.prompt_cache_key === null) {
+      delete baseRequestBody.prompt_cache_key
+    } else if (
+      supportsAutoPromptCacheKey &&
+      baseRequestBody.prompt_cache_key === undefined &&
+      typeof params.session.id === 'number' &&
+      Number.isFinite(params.session.id) &&
+      params.session.id > 0
+    ) {
+      baseRequestBody.prompt_cache_key = `aichat:session:${params.session.id}`
+    }
 
     const providerRequest = await this.buildProviderRequest({
       session: params.session,
@@ -533,27 +557,20 @@ export class ChatRequestBuilder {
     }
   }
 
-  private prependUserContent(
+  private appendUserContent(
     payload: Array<{ role: string; content: unknown }>,
-    prefix: string,
+    suffix: string,
   ) {
-    if (!prefix) return
+    if (!suffix) return
     const lastMsg = payload[payload.length - 1]
     if (!lastMsg || lastMsg.role !== 'user') return
     if (typeof lastMsg.content === 'string') {
-      lastMsg.content = `${prefix}\n\n${lastMsg.content}`
+      lastMsg.content = lastMsg.content ? `${lastMsg.content}\n\n${suffix}` : suffix
     } else if (Array.isArray(lastMsg.content)) {
-      const textPart = (lastMsg.content as Array<{ type: string; text?: string }>).find(
-        (p) => p.type === 'text',
-      )
-      if (textPart) {
-        textPart.text = `${prefix}\n\n${textPart.text || ''}`
-      } else {
-        ;(lastMsg.content as Array<{ type: string; text?: string }>).unshift({
-          type: 'text',
-          text: prefix,
-        })
-      }
+      ;(lastMsg.content as Array<{ type: string; text?: string }>).push({
+        type: 'text',
+        text: suffix,
+      })
     }
   }
 
@@ -635,6 +652,30 @@ export class ChatRequestBuilder {
       result = result.replace(pattern, value)
     }
     return result
+  }
+
+  /**
+   * 移除动态时间占位符及其紧随的日期标签（{day time}/{localTime}），只处理模板本身。
+   * 当前时间只追加到最后一条用户消息，system prompt 不保留逐轮变化的日期；
+   * 用户手写的字面日期（含带 UTC 偏移的截止时间）保持原样，不按格式猜删。
+   */
+  private stripDynamicTimePlaceholders(template: string): string {
+    if (!template) return ''
+    let result = template
+    for (const placeholder of ['day\\s+time', 'localTime']) {
+      const placeholderPattern = `\\{\\s*${placeholder}\\s*\\}`
+      result = result
+        .replace(
+          new RegExp(
+            `(?:今天日期是|当前日期是|当前时间是|今天是|日期：|时间：)[：:]?\\s*${placeholderPattern}`,
+            'gi',
+          ),
+          '',
+        )
+        .replace(new RegExp(placeholderPattern, 'gi'), '')
+    }
+    if (result === template) return result
+    return result.replace(/^[，,。、；;：:\s]+/, '').trim()
   }
 
   private resolveReasoningOptions(params: {

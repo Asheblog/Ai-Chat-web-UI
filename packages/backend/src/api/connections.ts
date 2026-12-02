@@ -9,6 +9,10 @@ import {
   ConnectionServiceError,
   type ConnectionService,
 } from '../services/connections'
+import {
+  invalidateCompletionLimitCache as defaultInvalidateCompletionLimitCache,
+  invalidateContextWindowCache as defaultInvalidateContextWindowCache,
+} from '../services/context/legacy-utils'
 
 const capabilitySchema = z.object({
   vision: z.boolean().optional(),
@@ -86,13 +90,26 @@ const handleServiceError = (
 
 export interface ConnectionsApiDeps {
   connectionService: ConnectionService
+  invalidateContextWindowCache?: () => void
+  invalidateCompletionLimitCache?: () => void
 }
 
 export const createConnectionsApi = (deps: ConnectionsApiDeps) => {
   const service = deps.connectionService
+  const invalidateContextWindowCache =
+    deps.invalidateContextWindowCache ?? (() => defaultInvalidateContextWindowCache())
+  const invalidateCompletionLimitCache =
+    deps.invalidateCompletionLimitCache ?? (() => defaultInvalidateCompletionLimitCache())
   const router = new Hono()
 
   router.use('*', actorMiddleware)
+  router.use('/export', async (c, next) => {
+    c.header('Cache-Control', 'private, no-store')
+    await next()
+    if (!c.res.headers.has('Cache-Control')) {
+      c.header('Cache-Control', 'private, no-store')
+    }
+  })
 
   router.get('/', requireUserActor, adminOnlyMiddleware, async (c) => {
     try {
@@ -141,6 +158,8 @@ export const createConnectionsApi = (deps: ConnectionsApiDeps) => {
         const actor = c.get('actor')
         const userId = actor?.type === 'user' ? actor.id : null
         const data = await service.importSystemConnections(payload, { userId })
+        invalidateContextWindowCache()
+        invalidateCompletionLimitCache()
         return c.json<ApiResponse>({ success: true, data, message: 'Connections imported' })
       } catch (error) {
         return handleServiceError(c, error, 'Failed to import connections', 'Import connections error:')
@@ -161,6 +180,8 @@ export const createConnectionsApi = (deps: ConnectionsApiDeps) => {
         }
         const payload = c.req.valid('json')
         const row = await service.updateSystemConnection(id, payload)
+        invalidateContextWindowCache()
+        invalidateCompletionLimitCache()
         return c.json<ApiResponse>({ success: true, data: row, message: 'Connection updated' })
       } catch (error) {
         return handleServiceError(c, error, 'Failed to update connection', 'Update connection error:')
@@ -175,6 +196,8 @@ export const createConnectionsApi = (deps: ConnectionsApiDeps) => {
         return c.json<ApiResponse>({ success: false, error: 'Invalid connection id' }, 400)
       }
       await service.deleteSystemConnection(id)
+      invalidateContextWindowCache()
+      invalidateCompletionLimitCache()
       return c.json<ApiResponse>({ success: true, message: 'Connection deleted' })
     } catch (error) {
       return handleServiceError(c, error, 'Failed to delete connection', 'Delete connection error:')

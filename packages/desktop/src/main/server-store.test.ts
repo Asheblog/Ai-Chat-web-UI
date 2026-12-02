@@ -255,4 +255,24 @@ describe("server-store", () => {
     expect(readFileSpy).toHaveBeenCalledTimes(3);
     expect(loaded).toEqual(saved);
   });
+
+  it("persists every stored profile and keeps the active profile across save and load", async () => {
+    const dir = await makeTempDir();
+    const store = createDesktopStore({ userDataDir: dir });
+
+    const profiles = Array.from({ length: 55 }, (_, i) => ({
+      id: `p-${i}`,
+      name: `Server ${i}`,
+      endpoint: `https://s${i}.example.com`,
+      lastConnectedAt: "2026-01-01T00:00:00.000Z",
+    }));
+
+    const saved = await store.saveServerProfiles(profiles, "p-53");
+    expect(saved.profiles.map((p) => p.id)).toEqual(profiles.map((p) => p.id));
+    expect(saved.activeProfileId).toBe("p-53");
+
+    const loaded = await store.loadServerProfiles();
+    expect(loaded.profiles.map((p) => p.id)).toEqual(profiles.map((p) => p.id));
+    expect(loaded.activeProfileId).toBe("p-53");
+  });
 });

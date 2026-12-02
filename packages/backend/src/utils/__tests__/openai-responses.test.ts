@@ -82,4 +82,26 @@ describe('convertChatCompletionsRequestToResponses', () => {
     ])
     expect(result.tool_choice).toBe('auto')
   })
+
+  it('透传 prompt_cache_key、prompt_cache_retention 与 previous_response_id', () => {
+    const withCache = convertChatCompletionsRequestToResponses({
+      model: 'gpt-5',
+      messages: [{ role: 'user', content: 'hi' }],
+      prompt_cache_key: 'aichat:session:42',
+      prompt_cache_retention: '24h',
+      previous_response_id: 'resp_123',
+    })
+
+    expect(withCache.prompt_cache_key).toBe('aichat:session:42')
+    expect(withCache.prompt_cache_retention).toBe('24h')
+    expect(withCache.previous_response_id).toBe('resp_123')
+
+    const withoutCache = convertChatCompletionsRequestToResponses({
+      model: 'gpt-5',
+      messages: [{ role: 'user', content: 'hi' }],
+    })
+    expect('prompt_cache_key' in withoutCache).toBe(false)
+    expect('prompt_cache_retention' in withoutCache).toBe(false)
+    expect('previous_response_id' in withoutCache).toBe(false)
+  })
 })

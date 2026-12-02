@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { getAggregatedModels } from '@/features/system/api'
+import { registerAccountResetHandler } from '@/store/account-reset'
 
 export type ModelItem = {
   id: string
@@ -44,10 +45,12 @@ interface ModelsStoreState {
   error: string | null
   fetchAll: () => Promise<void>
   setOne: (item: ModelItem) => void
+  clear: () => void
 }
 
 export const useModelsStore = create<ModelsStoreState>((set) => {
   let fetchAllInFlight: Promise<void> | null = null
+  let resetEpoch = 0
 
   return {
     models: [],
@@ -55,18 +58,25 @@ export const useModelsStore = create<ModelsStoreState>((set) => {
     error: null,
     fetchAll: async () => {
       if (fetchAllInFlight) return fetchAllInFlight
+      const epochAtStart = resetEpoch
       set({ isLoading: true, error: null })
-      fetchAllInFlight = (async () => {
+      let task: Promise<void> | null = null
+      task = (async () => {
         try {
           const res = await getAggregatedModels()
+          if (epochAtStart !== resetEpoch) return
           set({ models: res?.data || [], isLoading: false })
         } catch (e: any) {
+          if (epochAtStart !== resetEpoch) return
           set({ error: e?.message || '加载模型失败', isLoading: false })
         } finally {
-          fetchAllInFlight = null
+          if (fetchAllInFlight === task) {
+            fetchAllInFlight = null
+          }
         }
       })()
-      return fetchAllInFlight
+      fetchAllInFlight = task
+      return task
     },
     setOne: (item) => {
       set((state) => ({
@@ -75,5 +85,14 @@ export const useModelsStore = create<ModelsStoreState>((set) => {
         )),
       }))
     },
+    clear: () => {
+      resetEpoch += 1
+      fetchAllInFlight = null
+      set({ models: [], isLoading: false, error: null })
+    },
   }
+})
+
+registerAccountResetHandler(() => {
+  useModelsStore.getState().clear()
 })

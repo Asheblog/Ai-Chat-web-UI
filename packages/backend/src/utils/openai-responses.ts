@@ -207,6 +207,18 @@ export function convertChatCompletionsRequestToResponses(requestBody: any): any 
     next.reasoning = { effort: reasoningEffort.trim() }
   }
 
+  if (typeof body.prompt_cache_key === 'string' && body.prompt_cache_key.trim()) {
+    next.prompt_cache_key = body.prompt_cache_key.trim()
+  }
+
+  if (typeof body.prompt_cache_retention === 'string' && body.prompt_cache_retention.trim()) {
+    next.prompt_cache_retention = body.prompt_cache_retention.trim()
+  }
+
+  if (typeof body.previous_response_id === 'string' && body.previous_response_id.trim()) {
+    next.previous_response_id = body.previous_response_id.trim()
+  }
+
   return next
 }
 

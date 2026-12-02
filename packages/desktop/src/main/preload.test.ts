@@ -38,12 +38,20 @@ describe("preload bridge", () => {
       `aichat-media://asset?profileId=p1&url=${encodeURIComponent("https://chat.example.com/sub/api/artifacts/1/download?exp=1&sig=2")}`,
     );
 
-    expect(resolve("p1", "https://cdn.example.com/pic.png", "https://chat.example.com")).toBe(
+    expect(
+      resolve("p1", "https://cdn.example.com/pic.png", "https://chat.example.com"),
+    ).toBe(
       `aichat-media://asset?profileId=p1&url=${encodeURIComponent("https://cdn.example.com/pic.png")}`,
+    );
+
+    expect(
+      resolve("p1", "/chat-images/avatar.png", "https://chat.example.com", "u2-e5"),
+    ).toBe(
+      `aichat-media://asset?profileId=p1&url=${encodeURIComponent("https://chat.example.com/chat-images/avatar.png")}&authEpoch=u2-e5`,
     );
   });
 
-  it("exposes auth.getCredentialStatus and auth.ensureFreshSession over IPC", async () => {
+  it("exposes auth.getCredentialStatus, auth.ensureFreshSession, and auth.clearSessionCache over IPC", async () => {
     await import("../preload/index");
     expect(exposedBridge).not.toBeNull();
 
@@ -52,5 +60,8 @@ describe("preload bridge", () => {
 
     await exposedBridge!.auth.ensureFreshSession("p1");
     expect(invokeMock).toHaveBeenCalledWith(IPC_CHANNELS.AUTH_ENSURE_FRESH_SESSION, "p1");
+
+    await exposedBridge!.auth.clearSessionCache?.();
+    expect(invokeMock).toHaveBeenCalledWith(IPC_CHANNELS.AUTH_CLEAR_SESSION_CACHE);
   });
 });

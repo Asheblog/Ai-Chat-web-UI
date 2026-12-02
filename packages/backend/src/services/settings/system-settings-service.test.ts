@@ -30,3 +30,42 @@ describe('SystemSettingsService.getReasoningMaxOutputTokensDefault', () => {
     expect(await service({ value: '0' }).getReasoningMaxOutputTokensDefault()).toBe(0)
   })
 })
+
+describe('SystemSettingsService siteBaseUrl & mcpGlobalEnabled caches', () => {
+  it('caches siteBaseUrl for 60s and clears on invalidateSiteBaseUrlCache', async () => {
+    const findUnique = jest
+      .fn()
+      .mockResolvedValueOnce({ value: 'https://one.example.com' })
+      .mockResolvedValueOnce({ value: 'https://two.example.com' })
+    const svc = new SystemSettingsService({
+      prisma: { systemSetting: { findUnique } } as any,
+    })
+
+    svc.invalidateSiteBaseUrlCache()
+    expect(await svc.getSiteBaseUrl()).toBe('https://one.example.com')
+    expect(await svc.getSiteBaseUrl()).toBe('https://one.example.com')
+    expect(findUnique).toHaveBeenCalledTimes(1)
+
+    svc.invalidateSiteBaseUrlCache()
+    expect(await svc.getSiteBaseUrl()).toBe('https://two.example.com')
+    expect(findUnique).toHaveBeenCalledTimes(2)
+  })
+
+  it('caches mcp_global_enabled for 30s and clears on invalidateMcpGlobalEnabledCache', async () => {
+    const findUnique = jest
+      .fn()
+      .mockResolvedValueOnce({ value: 'false' })
+      .mockResolvedValueOnce({ value: 'true' })
+    const svc = new SystemSettingsService({
+      prisma: { systemSetting: { findUnique } } as any,
+    })
+
+    expect(await svc.isMcpGlobalEnabled()).toBe(false)
+    expect(await svc.isMcpGlobalEnabled()).toBe(false)
+    expect(findUnique).toHaveBeenCalledTimes(1)
+
+    svc.invalidateMcpGlobalEnabledCache()
+    expect(await svc.isMcpGlobalEnabled()).toBe(true)
+    expect(findUnique).toHaveBeenCalledTimes(2)
+  })
+})

@@ -84,8 +84,15 @@ verify_workspace_docker_ready() {
   fi
 }
 
-configure_docker_socket_access
-verify_workspace_docker_ready
+IS_WORKER=0
+if [ "${1:-}" = "--worker" ] || [ "${APP_ROLE:-}" = "worker" ]; then
+  IS_WORKER=1
+fi
+
+if [ "$IS_WORKER" -eq 0 ]; then
+  configure_docker_socket_access
+  verify_workspace_docker_ready
+fi
 
 if [ -z "${CHAT_IMAGE_DIR:-}" ]; then
   export CHAT_IMAGE_DIR="$IMAGE_DIR_DEFAULT"
@@ -123,10 +130,12 @@ export TASK_TRACE_LOG_DIR="${TASK_TRACE_LOG_DIR:-$LOG_DIR/task-trace}"
 DB_DIR="$(dirname "$DB_FILE")"
 mkdir -p "$DATA_DIR" "$LOG_DIR" "$TASK_TRACE_LOG_DIR" "$DB_DIR" "$CHAT_IMAGE_DIR" || true
 
-# 修复卷权限（容器首次创建命名卷时可能为 root:root）
-chown -R 1001:1001 "$DATA_DIR" "$LOG_DIR" "$TASK_TRACE_LOG_DIR" "$CHAT_IMAGE_DIR" || true
-if [ "$DB_DIR" != "$DATA_DIR" ]; then
-  chown -R 1001:1001 "$DB_DIR" || true
+# 修复卷权限（容器首次创建命名卷时可能为 root:root）；worker 模式由已健康的 backend 负责，避免并发递归 chown
+if [ "$IS_WORKER" -eq 0 ]; then
+  chown -R 1001:1001 "$DATA_DIR" "$LOG_DIR" "$TASK_TRACE_LOG_DIR" "$CHAT_IMAGE_DIR" || true
+  if [ "$DB_DIR" != "$DATA_DIR" ]; then
+    chown -R 1001:1001 "$DB_DIR" || true
+  fi
 fi
 
 SHOULD_INIT_DB=0
@@ -153,6 +162,27 @@ run_prisma_command() {
 
 run_prisma_generate() {
   run_prisma_command "generate" --schema "$PRISMA_SCHEMA_PATH" || true
+}
+
+prisma_client_ready() {
+  node -e '
+    try {
+      const { PrismaClient } = require("@prisma/client");
+      // The installation stub resolves but throws until prisma generate succeeds.
+      new PrismaClient();
+    } catch {
+      process.exit(1);
+    }
+  ' >/dev/null 2>&1
+}
+
+ensure_prisma_client_generated() {
+  if [ "${FORCE_PRISMA_GENERATE:-0}" != "1" ] && prisma_client_ready; then
+    echo "[entrypoint] Prisma Client already generated; skipping prisma generate"
+    return 0
+  fi
+  echo "[entrypoint] Prisma Client missing; running prisma generate..."
+  run_prisma_generate
 }
 
 run_prisma_migrate_deploy() {
@@ -281,12 +311,28 @@ run_as_backend() {
   "$@"
 }
 
+exec_as_backend() {
+  if command -v su-exec >/dev/null 2>&1; then
+    exec su-exec backend "$@"
+  elif command -v gosu >/dev/null 2>&1; then
+    exec gosu backend "$@"
+  else
+    echo "[entrypoint] WARN: su-exec/gosu not found, running as root" >&2
+    exec "$@"
+  fi
+}
+
+ensure_prisma_client_generated
+
+if [ "$IS_WORKER" -eq 1 ]; then
+  echo "[entrypoint] Starting RAG document worker..."
+  exec_as_backend node dist/workers/document-worker.js
+fi
+
 if [ ! -f "$DB_FILE" ]; then
   echo "[entrypoint] Database not found. Will initialize schema and seed data..."
   SHOULD_INIT_DB=1
 fi
-
-run_prisma_generate
 
 if ! ensure_restore_user_profile_columns; then
   echo "[entrypoint] WARN: pre-migrate schema patch failed; continuing with migrate deploy" >&2
@@ -343,11 +389,4 @@ if [ "${1:-}" = "--init-only" ] || [ "${APP_INIT_ONLY:-0}" = "1" ]; then
 fi
 
 echo "[entrypoint] Starting backend service..."
-if command -v su-exec >/dev/null 2>&1; then
-  exec su-exec backend node dist/index.js
-elif command -v gosu >/dev/null 2>&1; then
-  exec gosu backend node dist/index.js
-else
-  echo "[entrypoint] WARN: su-exec/gosu not found, running as root" >&2
-  exec node dist/index.js
-fi
+exec_as_backend node dist/index.js

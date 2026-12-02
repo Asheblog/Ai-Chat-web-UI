@@ -29,7 +29,7 @@ const ENV_LABELS: Record<string, string> = {
 
 /**
  * 任务追踪卡：总开关走卡头，生效环境/权限/默认追踪组成一个策略组（四道闸门一起读），
- * 保留天数只服务「立即清理」；事件数与心跳告警收进「高级参数」。
+ * 保留天数用于自动和手动清理；事件数与心跳告警收进「高级参数」。
  */
 export function TaskTraceCard({ settings, update, refresh, isLoading }: TaskTraceCardProps) {
   const { toast } = useToast()
@@ -255,7 +255,7 @@ export function TaskTraceCard({ settings, update, refresh, isLoading }: TaskTrac
 
         <SettingRow
           title="保留天数"
-          description="仅作为「立即清理」的删除阈值，系统不会按时间自动清理（范围 1-365 天）"
+          description="后端启动时及之后每 6 小时自动清理超期记录，无论是否记录新追踪。范围 1–365 天。"
           align="start"
         >
           <div className="flex w-full flex-wrap items-center justify-end gap-2">

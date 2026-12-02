@@ -10,6 +10,7 @@ import { SettingsLocationBanner } from "./components/settings-location-banner"
 import { requestFlash, setDialogOpen } from "./settings-flash-bus"
 import { useAuthStore } from "@/store/auth-store"
 import { useToast } from "@/components/ui/use-toast"
+import { safeStorageGet, safeStorageSet } from "@/lib/safe-storage"
 // import { PersonalModelsPage } from "./pages/PersonalModels"
 import { DEFAULT_SYSTEM_LEAF, renderSystemLeaf } from "./system-settings-registry"
 import { resolveExtensionLeaf } from "./extensions-navigation"
@@ -173,11 +174,11 @@ export function SettingsDialog({ open, onOpenChange, defaultTab = "personal" }: 
     if (!open || filteredTree.length === 0) return
     const urlMain = searchParams?.get('main')
     const urlSub = searchParams?.get('sub')
-    const memMain = isAuthenticated && typeof window !== 'undefined'
-      ? localStorage.getItem('settings:lastMain') || undefined
+    const memMain = isAuthenticated
+      ? safeStorageGet('local', 'settings:lastMain') || undefined
       : undefined
-    const memSub = isAuthenticated && typeof window !== 'undefined'
-      ? localStorage.getItem('settings:lastSub') || undefined
+    const memSub = isAuthenticated
+      ? safeStorageGet('local', 'settings:lastSub') || undefined
       : undefined
     const roleDefaultMain = isAdmin ? (defaultTab || 'system') : 'personal'
     let nextMain = (urlMain || memMain || roleDefaultMain) as string
@@ -276,9 +277,9 @@ export function SettingsDialog({ open, onOpenChange, defaultTab = "personal" }: 
   // 仅同步记忆；不在弹窗打开期间写 URL，避免动画期路由重渲染造成闪烁。
   useEffect(() => {
     if (!open || !activeMain) return
-    if (isAuthenticated && typeof window !== 'undefined') {
-      localStorage.setItem('settings:lastMain', activeMain)
-      localStorage.setItem('settings:lastSub', activeSub)
+    if (isAuthenticated) {
+      safeStorageSet('local', 'settings:lastMain', activeMain)
+      safeStorageSet('local', 'settings:lastSub', activeSub)
     }
   }, [open, activeMain, activeSub, isAuthenticated])
 

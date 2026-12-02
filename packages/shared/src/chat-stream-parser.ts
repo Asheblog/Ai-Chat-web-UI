@@ -14,6 +14,7 @@ import type {
   ToolCallSource,
   ToolCallStatus,
   ToolEventDetails,
+  UsageStats,
 } from './chat-stream-contract.js'
 
 const TOOL_CALL_PHASES = [
@@ -51,6 +52,56 @@ const asNumber = (value: unknown): number | null => {
     return Number.isFinite(parsed) ? parsed : null
   }
   return null
+}
+
+const asNonNegativeInt = (value: unknown): number | undefined => {
+  const num = asNumber(value)
+  if (num === null || num < 0 || !Number.isInteger(num)) {
+    return undefined
+  }
+  return num === 0 ? 0 : num
+}
+
+const USAGE_CACHE_METRIC_KEYS = [
+  'prompt_cache_hit_tokens',
+  'prompt_cache_miss_tokens',
+  'cached_tokens',
+  'cache_read_input_tokens',
+  'cache_creation_input_tokens',
+] as const
+
+/**
+ * 归一化 usage 载荷：保留现有兼容字段，并将各类缓存指标（含 OpenAI
+ * prompt_tokens_details.cached_tokens / input_tokens_details.cached_tokens）
+ * 归一为非负整数透传给三端调用方。
+ */
+export const normalizeUsageStats = (value: unknown): UsageStats | undefined => {
+  const raw = asRecord(value)
+  if (!raw) return undefined
+
+  const promptTokensDetails = asRecord(raw.prompt_tokens_details)
+  const inputTokensDetails = asRecord(raw.input_tokens_details)
+
+  const normalized: UsageStats & Record<string, unknown> = {
+    ...raw,
+  }
+
+  for (const key of USAGE_CACHE_METRIC_KEYS) {
+    const candidate =
+      key === 'cached_tokens'
+        ? asNonNegativeInt(raw.cached_tokens) ??
+          asNonNegativeInt(promptTokensDetails?.cached_tokens) ??
+          asNonNegativeInt(inputTokensDetails?.cached_tokens)
+        : asNonNegativeInt(raw[key])
+
+    if (candidate !== undefined) {
+      normalized[key] = candidate
+    } else if (key in normalized) {
+      delete normalized[key]
+    }
+  }
+
+  return normalized
 }
 
 const assistantIdFromStepId = (stepId: string | null): number | null => {
@@ -244,9 +295,9 @@ const normalizeExecutionEventChunk = (payload: any): ChatStreamChunk | null => {
   }
 
   if (eventType === 'run_metrics') {
-    const usage = asRecord(eventPayload.usage)
+    const usage = normalizeUsageStats(eventPayload.usage)
     if (usage) {
-      return { type: 'usage', usage: usage as ChatStreamChunk['usage'] }
+      return { type: 'usage', usage }
     }
   }
 
@@ -306,7 +357,10 @@ export const normalizeStreamChunk = (payload: any): ChatStreamChunk | null => {
     return { type: 'content', content: payload.content }
   }
   if (payload?.type === 'usage' && payload.usage) {
-    return { type: 'usage', usage: payload.usage }
+    const usage = normalizeUsageStats(payload.usage)
+    if (usage) {
+      return { type: 'usage', usage }
+    }
   }
   if (payload?.type === 'reasoning') {
     const chunk: ChatStreamChunk = {
@@ -400,6 +454,7 @@ export const normalizeStreamChunk = (payload: any): ChatStreamChunk | null => {
     return { type: 'end' }
   }
   if (payload?.type === 'complete') {
+    const usage = normalizeUsageStats(payload.usage)
     return {
       type: 'complete',
       content: typeof payload.content === 'string' ? payload.content : undefined,
@@ -409,6 +464,7 @@ export const normalizeStreamChunk = (payload: any): ChatStreamChunk | null => {
         payload.streamStatus === 'error'
           ? payload.streamStatus
           : undefined,
+      ...(usage ? { usage } : {}),
       ...(payload.stopReason === 'stop_tools' || payload.stopReason === 'budget_exhausted'
         ? { stopReason: payload.stopReason }
         : {}),

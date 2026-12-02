@@ -110,4 +110,47 @@ describe('buildToolRequest without tool definitions', () => {
     expect(Array.isArray(built.body.tools)).toBe(true)
     expect(built.body.tool_choice).toBe('auto')
   })
+
+  it('keeps tools and sets tool_choice=none on a tools-disabled closing turn', () => {
+    const built = buildToolRequest({
+      requestData: {},
+      messages: [{ role: 'user', content: 'hi' }],
+      toolDefinitions: [buildPythonToolDefinition()],
+      schema: 'tools',
+      provider: 'openai',
+      toolsEnabled: false,
+    })
+    expect(Array.isArray(built.body.tools)).toBe(true)
+    expect(built.body.tools).toHaveLength(1)
+    expect(built.body.tool_choice).toBe('none')
+
+    const legacy = buildToolRequest({
+      requestData: {},
+      messages: [{ role: 'user', content: 'hi' }],
+      toolDefinitions: [buildPythonToolDefinition()],
+      schema: 'functions',
+      provider: 'openai',
+      toolsEnabled: false,
+    })
+    expect(Array.isArray(legacy.body.functions)).toBe(true)
+    expect(legacy.body.function_call).toBe('none')
+
+    const firstText = buildToolRequest({
+      requestData: { tool_schema: 'text' },
+      messages: [{ role: 'user', content: '查一下' }],
+      toolDefinitions: [buildPythonToolDefinition()],
+      schema: 'text',
+      provider: 'anthropic',
+    })
+    const closingText = buildToolRequest({
+      requestData: { tool_schema: 'text' },
+      messages: firstText.messages,
+      toolDefinitions: [buildPythonToolDefinition()],
+      schema: 'text',
+      provider: 'anthropic',
+      toolsEnabled: false,
+    })
+    expect(closingText.textPromptAdded).toBe(true)
+    expect(closingText.messages.some((m: any) => String(m?.content).includes('没有可用工具'))).toBe(true)
+  })
 })

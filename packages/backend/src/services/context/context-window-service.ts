@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@prisma/client'
+import { createTtlCache } from '@aichat/shared'
 import { prisma as defaultPrisma } from '../../db'
 import {
   getReasoningMaxOutputTokensDefault as defaultGetReasoningMaxOutputTokensDefault,
@@ -56,25 +57,41 @@ export interface ContextWindowServiceDeps {
   getReasoningMaxOutputTokensDefault?: typeof defaultGetReasoningMaxOutputTokensDefault
   getSystemContextTokenLimit?: typeof defaultGetSystemContextTokenLimit
   cacheTtlMs?: number
+  maxCacheEntries?: number
   now?: () => number
 }
+
+const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000
+const DEFAULT_MAX_CACHE_ENTRIES = 512
 
 export class ContextWindowService {
   private prisma: PrismaClient
   private getReasoningMaxOutputTokensDefault: typeof defaultGetReasoningMaxOutputTokensDefault
   private getSystemContextTokenLimit: typeof defaultGetSystemContextTokenLimit
   private cacheTtlMs: number
+  private maxCacheEntries: number
   private now: () => number
-  private contextCache = new Map<CacheKey, { value: number; expiresAt: number }>()
-  private completionCache = new Map<CacheKey, { value: number; expiresAt: number }>()
+  private contextCache: ReturnType<typeof createTtlCache<CacheKey, number>>
+  private completionCache: ReturnType<typeof createTtlCache<CacheKey, number>>
 
   constructor(deps: ContextWindowServiceDeps = {}) {
     this.prisma = deps.prisma ?? defaultPrisma
     this.getReasoningMaxOutputTokensDefault =
       deps.getReasoningMaxOutputTokensDefault ?? defaultGetReasoningMaxOutputTokensDefault
     this.getSystemContextTokenLimit = deps.getSystemContextTokenLimit ?? defaultGetSystemContextTokenLimit
-    this.cacheTtlMs = deps.cacheTtlMs ?? 5 * 60 * 1000
+    this.cacheTtlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
+    this.maxCacheEntries = deps.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES
     this.now = deps.now ?? (() => Date.now())
+    this.contextCache = createTtlCache<CacheKey, number>({
+      ttlMs: this.cacheTtlMs,
+      maxEntries: this.maxCacheEntries,
+      now: this.now,
+    })
+    this.completionCache = createTtlCache<CacheKey, number>({
+      ttlMs: this.cacheTtlMs,
+      maxEntries: this.maxCacheEntries,
+      now: this.now,
+    })
   }
 
   guessKnownContextWindow(provider: Provider, rawId: string | null | undefined): number | null {
@@ -111,10 +128,9 @@ export class ContextWindowService {
     const rawId = options.rawModelId ?? null
     const provider = options.provider ?? null
     const cacheKey: CacheKey = `${connectionId ?? 'none'}:${rawId ?? 'none'}`
-    const now = this.now()
     const cached = this.contextCache.get(cacheKey)
-    if (cached && cached.expiresAt > now) {
-      return cached.value
+    if (cached !== undefined) {
+      return cached
     }
 
     let contextWindow = 0
@@ -143,17 +159,35 @@ export class ContextWindowService {
       throw new Error('Context window is not configured for the selected model')
     }
 
-    this.contextCache.set(cacheKey, { value: contextWindow, expiresAt: now + this.cacheTtlMs })
+    this.contextCache.set(cacheKey, contextWindow)
     return contextWindow
   }
 
-  invalidateContextWindowCache(connectionId?: number | null, rawModelId?: string | null) {
+  private invalidateCache(
+    cache: ReturnType<typeof createTtlCache<CacheKey, number>>,
+    connectionId?: number | null,
+    rawModelId?: string | null,
+  ): void {
     if (connectionId === undefined && rawModelId === undefined) {
-      this.contextCache.clear()
+      cache.clear()
+      return
+    }
+    if (connectionId !== undefined && rawModelId === undefined) {
+      const prefix = `${connectionId ?? 'none'}:`
+      cache.invalidateWhere((key) => key.startsWith(prefix))
+      return
+    }
+    if (connectionId === undefined && rawModelId !== undefined) {
+      const suffix = `:${rawModelId ?? 'none'}`
+      cache.invalidateWhere((key) => key.endsWith(suffix))
       return
     }
     const key: CacheKey = `${connectionId ?? 'none'}:${rawModelId ?? 'none'}`
-    this.contextCache.delete(key)
+    cache.delete(key)
+  }
+
+  invalidateContextWindowCache(connectionId?: number | null, rawModelId?: string | null) {
+    this.invalidateCache(this.contextCache, connectionId, rawModelId)
   }
 
   /** 返回 null 表示「自动」：调用方按协议决定省略上限或使用协议必填默认值。 */
@@ -162,10 +196,9 @@ export class ContextWindowService {
     const rawId = options.rawModelId ?? null
     const provider = options.provider ?? null
     const cacheKey: CacheKey = `${connectionId ?? 'none'}:${rawId ?? 'none'}`
-    const now = this.now()
     const cached = this.completionCache.get(cacheKey)
-    if (cached && cached.expiresAt > now) {
-      return cached.value > 0 ? cached.value : null
+    if (cached !== undefined) {
+      return cached > 0 ? cached : null
     }
 
     let completionLimit = 0
@@ -190,16 +223,11 @@ export class ContextWindowService {
       completionLimit = coercePositive(await this.getReasoningMaxOutputTokensDefault())
     }
 
-    this.completionCache.set(cacheKey, { value: completionLimit, expiresAt: now + this.cacheTtlMs })
+    this.completionCache.set(cacheKey, completionLimit)
     return completionLimit > 0 ? completionLimit : null
   }
 
   invalidateCompletionLimitCache(connectionId?: number | null, rawModelId?: string | null) {
-    if (connectionId === undefined && rawModelId === undefined) {
-      this.completionCache.clear()
-      return
-    }
-    const key: CacheKey = `${connectionId ?? 'none'}:${rawModelId ?? 'none'}`
-    this.completionCache.delete(key)
+    this.invalidateCache(this.completionCache, connectionId, rawModelId)
   }
 }

@@ -11,6 +11,7 @@ import { ConnectionsTab } from "@/components/settings/system-mcp/connections-tab
 import { InstallationsTab } from "@/components/settings/system-mcp/installations-tab"
 import { SecretsTab } from "@/components/settings/system-mcp/secrets-tab"
 import { ToolsTab } from "@/components/settings/system-mcp/tools-tab"
+import { McpTabCacheProvider } from "@/components/settings/system-mcp/mcp-tab-cache"
 import { useSystemSettings } from "@/hooks/use-system-settings"
 import { EXTENSION_SEGMENTS } from "../extensions-sections"
 import { SectionHeader } from "./section-frame"
@@ -100,15 +101,17 @@ export function McpSection({
       )}
 
       {/* 段内容需要自己的承载面：表格与空态在页面底色上会显得悬空（Skills/工具段由 v2-panel 卡片自理） */}
-      <div
-        data-card-key={`extensions:mcp-${segment}`}
-        id={segmentPanelId(TAB_PREFIX, segment)}
-        role="tabpanel"
-        aria-labelledby={segmentTabId(TAB_PREFIX, segment)}
-        className="v2-panel p-4"
-      >
-        <ActiveContent />
-      </div>
+      <McpTabCacheProvider>
+        <div
+          data-card-key={`extensions:mcp-${segment}`}
+          id={segmentPanelId(TAB_PREFIX, segment)}
+          role="tabpanel"
+          aria-labelledby={segmentTabId(TAB_PREFIX, segment)}
+          className="v2-panel p-4"
+        >
+          <ActiveContent />
+        </div>
+      </McpTabCacheProvider>
     </div>
   )
 }

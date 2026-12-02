@@ -8,6 +8,7 @@ import {
   updateSystemSettings as updateSystemSettingsApi,
 } from '@/features/settings/api'
 import { normalizeAvatarUrl, preloadAvatarImage } from '@/lib/avatar-image-cache'
+import { registerAccountResetHandler } from '@/store/account-reset'
 
 type AvatarUploadPayload = { data: string; mime: string }
 type SystemSettingsUpdatePayload = Partial<SystemSettings> & {
@@ -24,6 +25,7 @@ interface SettingsStore extends SettingsState {
   // UI：侧边栏折叠
   sidebarCollapsed: boolean
   setSidebarCollapsed: (v: boolean) => void
+  resetAccountScoped: () => void
   clearError: () => void
 }
 
@@ -96,6 +98,7 @@ export const useSettingsStore = create<SettingsStore>()(
       }
       let systemSettingsInFlight: Promise<void> | null = null
       let publicBrandingInFlight: Promise<boolean> | null = null
+      let resetEpoch = 0
 
       return {
         sidebarCollapsed: false,
@@ -108,10 +111,13 @@ export const useSettingsStore = create<SettingsStore>()(
 
         fetchSystemSettings: async () => {
           if (systemSettingsInFlight) return systemSettingsInFlight
+          const epochAtStart = resetEpoch
           set({ isLoading: true, error: null })
-          systemSettingsInFlight = (async () => {
+          let task: Promise<void> | null = null
+          task = (async () => {
             try {
               const response = await fetchSystemSettingsApi()
+              if (epochAtStart !== resetEpoch) return
               const prevSettings = get().systemSettings
               const merged = mergeSystemSettings(prevSettings, response.data)
               const normalizedBrand = normalizeBrandText(merged.brandText)
@@ -124,15 +130,19 @@ export const useSettingsStore = create<SettingsStore>()(
               }))
               syncAssistantAvatar(merged.assistantAvatarUrl)
             } catch (error: any) {
+              if (epochAtStart !== resetEpoch) return
               set({
                 error: error.response?.data?.error || error.message || '获取系统设置失败',
                 isLoading: false,
               })
             } finally {
-              systemSettingsInFlight = null
+              if (systemSettingsInFlight === task) {
+                systemSettingsInFlight = null
+              }
             }
           })()
-          return systemSettingsInFlight
+          systemSettingsInFlight = task
+          return task
         },
 
         updateSystemSettings: async (settings: SystemSettingsUpdatePayload) => {
@@ -212,6 +222,17 @@ export const useSettingsStore = create<SettingsStore>()(
 
       setSidebarCollapsed: (v: boolean) => { set({ sidebarCollapsed: !!v }) },
 
+      resetAccountScoped: () => {
+        resetEpoch += 1
+        systemSettingsInFlight = null
+        set({
+          systemSettings: null,
+          reasoningEffortFallback: undefined,
+          isLoading: false,
+          error: null,
+        })
+      },
+
         clearError: () => {
           set({ error: null })
         },
@@ -237,3 +258,7 @@ export const useSettingsStore = create<SettingsStore>()(
     }
   )
 )
+
+registerAccountResetHandler(() => {
+  useSettingsStore.getState().resetAccountScoped()
+})

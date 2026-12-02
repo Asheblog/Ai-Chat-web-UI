@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import { registerAccountResetHandler } from '@/store/account-reset'
 
 interface DeepResearchPreferenceState {
   lastSelection: boolean | null
@@ -20,3 +21,12 @@ export const useDeepResearchPreferenceStore = create<DeepResearchPreferenceState
     },
   ),
 )
+
+registerAccountResetHandler(() => {
+  useDeepResearchPreferenceStore.getState().clear()
+  try {
+    useDeepResearchPreferenceStore.persist?.clearStorage?.()
+  } catch {
+    // ignore
+  }
+})

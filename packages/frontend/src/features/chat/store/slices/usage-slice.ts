@@ -9,8 +9,9 @@ export const createUsageSlice: ChatSliceCreator<
     usageTotals: import('@/types').UsageTotals | null
     sessionUsageTotalsMap: Record<number, import('@/types').UsageTotals>
   }
-> = (set) => {
+> = (set, _get, runtime) => {
   let fetchSessionsUsageInFlight: Promise<void> | null = null
+  let fetchSessionsUsageEpoch = -1
 
   return {
     usageCurrent: null,
@@ -19,10 +20,16 @@ export const createUsageSlice: ChatSliceCreator<
     sessionUsageTotalsMap: {},
 
     fetchSessionsUsage: async () => {
-      if (fetchSessionsUsageInFlight) return fetchSessionsUsageInFlight
-      fetchSessionsUsageInFlight = (async () => {
+      const epochAtStart = runtime.getResetEpoch()
+      if (fetchSessionsUsageInFlight && fetchSessionsUsageEpoch === epochAtStart) {
+        return fetchSessionsUsageInFlight
+      }
+      fetchSessionsUsageEpoch = epochAtStart
+      let task: Promise<void> | null = null
+      task = (async () => {
         try {
           const res = await getSessionsUsage()
+          if (epochAtStart !== runtime.getResetEpoch()) return
           const arr = res.data as Array<{ sessionId: number; totals: import('@/types').UsageTotals }>
           const map: Record<number, import('@/types').UsageTotals> = {}
           ;(arr || []).forEach((item) => {
@@ -35,15 +42,20 @@ export const createUsageSlice: ChatSliceCreator<
             console.debug('[fetchSessionsUsage] error', (error as any)?.message || error)
           }
         } finally {
-          fetchSessionsUsageInFlight = null
+          if (fetchSessionsUsageInFlight === task) {
+            fetchSessionsUsageInFlight = null
+          }
         }
       })()
-      return fetchSessionsUsageInFlight
+      fetchSessionsUsageInFlight = task
+      return task
     },
 
     fetchUsage: async (sessionId: number) => {
+      const epochAtStart = runtime.getResetEpoch()
       try {
         const res = await getUsage(sessionId)
+        if (epochAtStart !== runtime.getResetEpoch()) return
         const data = res.data || {}
         set({
           usageTotals: data.totals || null,

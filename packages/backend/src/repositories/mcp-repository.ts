@@ -88,9 +88,11 @@ export interface McpRepository {
   // Tool Cache
   upsertToolCache(data: McpToolCacheUpsertData): Promise<McpToolCache>
   findToolCache(connectionId: number, originalName: string): Promise<McpToolCache | null>
-  listToolCache(params: { connectionId?: number; pinned?: boolean }): Promise<McpToolCache[]>
+  listToolCache(params: { connectionId?: number; connectionIds?: number[]; pinned?: boolean }): Promise<McpToolCache[]>
   updateToolCachePin(id: number, pinned: boolean, pinnedBy?: number | null): Promise<McpToolCache>
   deleteToolCacheByConnection(connectionId: number): Promise<void>
+  deleteToolCacheBeforeRevision?(connectionId: number, minRevision: number): Promise<void>
+  runTransaction?<T>(fn: (repo: McpRepository) => Promise<T>): Promise<T>
 }
 
 export class PrismaMcpRepository implements McpRepository {
@@ -227,13 +229,20 @@ export class PrismaMcpRepository implements McpRepository {
     })
   }
 
-  listToolCache(params: { connectionId?: number; pinned?: boolean }) {
+  listToolCache(params: { connectionId?: number; connectionIds?: number[]; pinned?: boolean }) {
     const where: any = {}
-    if (params.connectionId != null) where.connectionId = params.connectionId
+    if (Array.isArray(params.connectionIds)) {
+      if (params.connectionIds.length === 0) {
+        return Promise.resolve([])
+      }
+      where.connectionId = { in: params.connectionIds }
+    } else if (params.connectionId != null) {
+      where.connectionId = params.connectionId
+    }
     if (params.pinned != null) where.pinned = params.pinned
     return this.prisma.mcpToolCache.findMany({
       where,
-      orderBy: { originalName: 'asc' },
+      orderBy: [{ connectionId: 'asc' }, { originalName: 'asc' }],
     })
   }
 
@@ -246,5 +255,20 @@ export class PrismaMcpRepository implements McpRepository {
 
   async deleteToolCacheByConnection(connectionId: number) {
     await this.prisma.mcpToolCache.deleteMany({ where: { connectionId } })
+  }
+
+  async deleteToolCacheBeforeRevision(connectionId: number, minRevision: number) {
+    await this.prisma.mcpToolCache.deleteMany({
+      where: {
+        connectionId,
+        toolSetRevision: { lt: minRevision },
+      },
+    })
+  }
+
+  runTransaction<T>(fn: (repo: McpRepository) => Promise<T>): Promise<T> {
+    return this.prisma.$transaction((tx) =>
+      fn(new PrismaMcpRepository(tx as unknown as PrismaClient)),
+    )
   }
 }

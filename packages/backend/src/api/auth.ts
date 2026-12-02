@@ -111,6 +111,14 @@ export const createAuthApi = (deps: AuthApiDeps) => {
   const actorMiddleware = deps.actorMiddleware ?? defaultActorMiddleware;
   const requireUserActor = deps.requireUserActor ?? defaultRequireUserActor;
 
+  router.use('*', async (c, next) => {
+    c.header('Cache-Control', 'private, no-store');
+    await next();
+    if (!c.res.headers.has('Cache-Control')) {
+      c.header('Cache-Control', 'private, no-store');
+    }
+  });
+
   // 用户注册
   router.post('/register', zValidator('json', registerSchema), async (c) => {
     try {

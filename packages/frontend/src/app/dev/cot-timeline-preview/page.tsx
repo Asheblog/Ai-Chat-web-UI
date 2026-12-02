@@ -3,6 +3,7 @@
 import { useMemo } from 'react'
 import { notFound } from 'next/navigation'
 import { CotTimeline } from '@/components/message-bubble/cot-timeline'
+import { safeStorageSet } from '@/lib/safe-storage'
 import { buildMockReasoning, buildMockToolEvents, createMockMeta } from './mock-data'
 
 /** 预览用的消息 key：?level=outline 时给这几条预置折叠级别，方便一屏对照三态 */
@@ -13,7 +14,8 @@ if (typeof window !== 'undefined') {
   const level = params.get('level')
   if (level === 'collapsed' || level === 'outline' || level === 'expanded') {
     for (const key of PREVIEW_ITEM_KEYS) {
-      window.sessionStorage.setItem(
+      safeStorageSet(
+        'session',
         `aichat.cot_timeline_level:${key}`,
         JSON.stringify({ level, updatedAt: Date.now() }),
       )

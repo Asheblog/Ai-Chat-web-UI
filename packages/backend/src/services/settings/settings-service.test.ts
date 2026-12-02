@@ -355,4 +355,94 @@ describe('SettingsService', () => {
       expect.objectContaining({ where: { key: 'image_transcription_enabled' } }),
     )
   })
+
+  it('invalidates the affected caches only after writes complete', async () => {
+    const events: string[] = []
+    const invalidateSiteBaseUrlCache = jest.fn(() => {
+      events.push('invalidate:site_base_url')
+    })
+    const invalidateCompletionLimitCache = jest.fn(() => {
+      events.push('invalidate:completion_limit')
+    })
+    const invalidateMcpGlobalEnabledCache = jest.fn(() => {
+      events.push('invalidate:mcp_global')
+    })
+    const invalidateTaskTraceConfig = jest.fn(() => {
+      events.push('invalidate:task_trace')
+    })
+    const invalidateQuotaPolicyCache = jest.fn(() => {
+      events.push('invalidate:quota')
+    })
+    const invalidateBattlePolicyCache = jest.fn(() => {
+      events.push('invalidate:battle')
+    })
+    const invalidateReasoningMaxOutputTokensDefaultCache = jest.fn(() => {
+      events.push('invalidate:reasoning_max_tokens')
+    })
+    const invalidateModelAccessDefaultsCache = jest.fn(() => {
+      events.push('invalidate:model_access')
+    })
+
+    const { service, prisma } = buildService({
+      invalidateSiteBaseUrlCache,
+      invalidateCompletionLimitCache,
+      invalidateMcpGlobalEnabledCache,
+      invalidateTaskTraceConfig,
+      invalidateQuotaPolicyCache,
+      invalidateBattlePolicyCache,
+      invalidateReasoningMaxOutputTokensDefaultCache,
+      invalidateModelAccessDefaultsCache,
+    })
+
+    prisma.systemSetting.upsert.mockImplementation(async ({ where }: any) => {
+      await Promise.resolve()
+      events.push(`write:${where.key}`)
+      return {}
+    })
+
+    await service.updateSystemSettings({
+      brand_text: 'RaceFree',
+      site_base_url: 'https://new.example.com',
+      mcp_global_enabled: false,
+      anonymous_daily_quota: 42,
+      battle_user_daily_quota: 88,
+      model_access_default_user: 'deny',
+      reasoning_max_output_tokens_default: 4096,
+      task_trace_retention_days: 14,
+    })
+
+    const lastWriteIdx = events.reduce((max, evt, idx) => (evt.startsWith('write:') ? idx : max), -1)
+    const firstInvalidateIdx = events.findIndex((evt) => evt.startsWith('invalidate:'))
+    expect(lastWriteIdx).toBeGreaterThan(-1)
+    expect(firstInvalidateIdx).toBeGreaterThan(lastWriteIdx)
+
+    expect(invalidateSiteBaseUrlCache).toHaveBeenCalledTimes(1)
+    expect(invalidateMcpGlobalEnabledCache).toHaveBeenCalledTimes(1)
+    expect(invalidateTaskTraceConfig).toHaveBeenCalledTimes(1)
+    expect(invalidateReasoningMaxOutputTokensDefaultCache).toHaveBeenCalledTimes(1)
+    expect(invalidateCompletionLimitCache).toHaveBeenCalledWith()
+    expect(invalidateQuotaPolicyCache).toHaveBeenCalledTimes(1)
+    expect(invalidateBattlePolicyCache).toHaveBeenCalledTimes(1)
+    expect(invalidateModelAccessDefaultsCache).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not invalidate caches if a DB write rejects', async () => {
+    const invalidateSiteBaseUrlCache = jest.fn()
+    const invalidateQuotaPolicyCache = jest.fn()
+    const { service, prisma } = buildService({
+      invalidateSiteBaseUrlCache,
+      invalidateQuotaPolicyCache,
+    })
+    prisma.systemSetting.upsert.mockRejectedValueOnce(new Error('SQLITE_BUSY'))
+
+    await expect(
+      service.updateSystemSettings({
+        site_base_url: 'https://fail.example.com',
+        anonymous_daily_quota: 99,
+      }),
+    ).rejects.toThrow('SQLITE_BUSY')
+
+    expect(invalidateSiteBaseUrlCache).not.toHaveBeenCalled()
+    expect(invalidateQuotaPolicyCache).not.toHaveBeenCalled()
+  })
 })

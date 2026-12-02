@@ -39,6 +39,11 @@ export interface UsageStats {
   total_tokens?: number
   context_limit?: number | null
   context_remaining?: number | null
+  prompt_cache_hit_tokens?: number
+  prompt_cache_miss_tokens?: number
+  cached_tokens?: number
+  cache_read_input_tokens?: number
+  cache_creation_input_tokens?: number
 }
 
 /** API 错误类型 */

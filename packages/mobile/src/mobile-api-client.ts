@@ -1,3 +1,9 @@
+import {
+  createInFlightDeduper,
+  createTtlCache,
+  type InFlightDeduper,
+  type TtlCache,
+} from "@aichat/shared/cache-utils";
 import { readSseStream } from "@aichat/shared/sse-reader";
 import type {
   ApiResponse,
@@ -43,6 +49,16 @@ const FOREGROUND_REFRESH_WINDOW_MS = 120_000;
 // 标题总结由后端调用 LLM（服务端上限 60s），不能被移动端通用请求超时截断。
 const SUMMARIZE_TITLE_TIMEOUT_MS = 65_000;
 const DEFAULT_DEVICE_NAME = "AIChat Mobile";
+const DEFAULT_READ_CACHE_TTL_MS = 30_000;
+const DEFAULT_READ_CACHE_MAX_ENTRIES = 64;
+
+const CACHE_KEYS = {
+  branding: "branding",
+  personalSettings: "personal-settings",
+  knowledgeBases: "knowledge-bases",
+  sessionSkills: (sessionId: number) => `session-skills:${sessionId}`,
+  sessionMcp: (sessionId: number) => `session-mcp:${sessionId}`,
+} as const;
 
 /**
  * 认证失败码分类（ADR-0054，与桌面端 api-proxy 保持同一套口径）。401/403 必须按 code 分类：
@@ -119,6 +135,8 @@ export type ApiClientOptions = {
   deviceName?: string;
   requestTimeoutMs?: number;
   authTimeoutMs?: number;
+  cacheTtlMs?: number;
+  cacheNow?: () => number;
   getToken?: () => string | null;
   getCredentials?: () => StoredAuthCredentials | null;
   /**
@@ -315,6 +333,13 @@ export class MobileApiClient {
   ) => void | Promise<void>;
   /** 单飞刷新按「发起时的 accessToken」分槽：换号后的新会话不能复用旧会话的在飞刷新。 */
   private readonly refreshInFlight = new Map<string, Promise<RefreshOutcome>>();
+  private readonly readCache: TtlCache<string, unknown>;
+  private readonly inFlight: InFlightDeduper<string, unknown>;
+  /**
+   * 缓存代际：清缓存与单 key 失效都会推进。变更前发起的在途读既不能回填旧值，
+   * 也不会被变更后的新读请求并入（去重键带代际）。只是个计数器，不随 key 增长。
+   */
+  private cacheEpoch = 0;
 
   constructor(options: ApiClientOptions) {
     this.endpoint = options.endpoint.replace(/\/+$/, "");
@@ -325,6 +350,12 @@ export class MobileApiClient {
     this.getCredentials = options.getCredentials;
     this.onCredentialsRefreshed = options.onCredentialsRefreshed;
     this.onUnauthorized = options.onUnauthorized;
+    this.readCache = createTtlCache<string, unknown>({
+      ttlMs: options.cacheTtlMs ?? DEFAULT_READ_CACHE_TTL_MS,
+      maxEntries: DEFAULT_READ_CACHE_MAX_ENTRIES,
+      now: options.cacheNow,
+    });
+    this.inFlight = createInFlightDeduper<string, unknown>();
   }
 
   getEndpoint() {
@@ -333,6 +364,76 @@ export class MobileApiClient {
 
   getAuthToken(): string | null {
     return this.getCurrentCredentials()?.accessToken ?? null;
+  }
+
+  clearCache(): void {
+    this.cacheEpoch += 1;
+    this.readCache.clear();
+    this.inFlight.clear();
+  }
+
+  invalidateBrandingCache(): void {
+    this.invalidateKey(CACHE_KEYS.branding);
+  }
+
+  invalidateKnowledgeBasesCache(): void {
+    this.invalidateKey(CACHE_KEYS.knowledgeBases);
+  }
+
+  invalidatePersonalSettingsCache(): void {
+    this.invalidateKey(CACHE_KEYS.personalSettings);
+  }
+
+  invalidateSessionCache(sessionId: number): void {
+    this.invalidateKey(CACHE_KEYS.sessionSkills(sessionId));
+    this.invalidateKey(CACHE_KEYS.sessionMcp(sessionId));
+  }
+
+  /**
+   * 让单个 key 失效：删除它的缓存并推进代际。
+   *
+   * 推进全局代际即可满足两件事——写入前发起的在途读不能把旧值写回、写入后的新读不会被并入旧请求；
+   * 代价只是失效瞬间其他 key 的在途读不再回填（下次读取重新拉取），因此不需要按 key 记录状态。
+   */
+  private invalidateKey(key: string): void {
+    this.readCache.delete(key);
+    this.cacheEpoch += 1;
+  }
+
+  private async readCached<T>(
+    key: string,
+    loader: () => Promise<T>,
+    forceRefresh = false,
+  ): Promise<T> {
+    if (forceRefresh) {
+      // 当前代际已有在途读时与它合并（同样是网络结果，绝不算读缓存，保留普通读取去重）；
+      // 否则推进代际，避免并入失效之前发起的旧读。
+      if (!this.inFlight.has(`${this.cacheEpoch}:${key}`)) {
+        this.invalidateKey(key);
+      }
+    } else {
+      const cached = this.readCache.get(key) as T | undefined;
+      if (cached !== undefined) {
+        return cached;
+      }
+    }
+
+    const capturedEpoch = this.cacheEpoch;
+    return (await this.inFlight.run(`${capturedEpoch}:${key}`, async () => {
+      const value = await loader();
+      if (this.cacheEpoch === capturedEpoch) {
+        this.readCache.set(key, value);
+      }
+      return value;
+    })) as T;
+  }
+
+  private async notifyUnauthorized(
+    failedToken: string,
+    info?: UnauthorizedInfo,
+  ): Promise<void> {
+    this.clearCache();
+    await this.onUnauthorized?.(failedToken, info);
   }
 
   private getCurrentCredentials(): StoredAuthCredentials | null {
@@ -443,7 +544,7 @@ export class MobileApiClient {
         };
       }
       const message = body.error ?? body.message ?? "登录状态已过期，请重新登录。";
-      await this.onUnauthorized?.(current.accessToken, {
+      await this.notifyUnauthorized(current.accessToken, {
         reason,
         message,
         failedRefreshToken: current.refreshToken ?? null,
@@ -474,6 +575,7 @@ export class MobileApiClient {
     const applied = await this.onCredentialsRefreshed?.(merged, current);
     if (applied === false) {
       // 发起刷新的源凭据已被同档案的新登录/登出替换：旧结果不得写盘，也不得返回给调用方重放。
+      this.clearCache();
       return { status: "superseded", message: "登录状态已更新，请重试。" };
     }
     return { status: "refreshed", credentials: merged };
@@ -556,7 +658,7 @@ export class MobileApiClient {
     // 未知结构码与无码（网关 / 代理）保留刚刷新成功的凭证。
     if (alreadyRetried) {
       if (code && (accessTokenFailure || isTerminalAuthErrorCode(code))) {
-        await this.onUnauthorized?.(used.token, {
+        await this.notifyUnauthorized(used.token, {
           reason: code,
           message,
           failedRefreshToken: liveRefreshToken,
@@ -572,7 +674,7 @@ export class MobileApiClient {
 
     // 首次已知终态：直接终止，不刷新（会话已撤销 / 刷新令牌已失效 / 账号已终态）。
     if (isTerminalAuthErrorCode(code)) {
-      await this.onUnauthorized?.(used.token, {
+      await this.notifyUnauthorized(used.token, {
         reason: code,
         message,
         failedRefreshToken: liveRefreshToken,
@@ -587,7 +689,7 @@ export class MobileApiClient {
 
     // 无刷新凭据：升级前的单 token 旧服务器。保留既有「401 即失效」兼容边界。
     if (skipRefresh || !liveRefreshToken) {
-      await this.onUnauthorized?.(used.token, {
+      await this.notifyUnauthorized(used.token, {
         reason: code,
         message,
       });
@@ -598,6 +700,7 @@ export class MobileApiClient {
     if (outcome.status === "refreshed") {
       if (isForeignSession(used.sessionId, outcome.credentials.sessionId)) {
         // 退出换号后凭据已属于另一个设备会话：不重放旧请求，也不销毁新会话。
+        this.clearCache();
         throw new MobileApiError(message ?? "登录状态已更新，请重试。", 401, code);
       }
       return {
@@ -613,10 +716,11 @@ export class MobileApiClient {
     }
     if (outcome.status === "superseded") {
       // 旧会话的刷新结果已被判为过期（同档案已换号/登出）：不重放、不销毁新会话。
+      this.clearCache();
       throw new MobileApiError(outcome.message, 401, code);
     }
     // no_refresh_token：并发清理后凭据已被移除，按旧服务器失效边界处理。
-    await this.onUnauthorized?.(used.token, {
+    await this.notifyUnauthorized(used.token, {
       reason: code,
       message,
     });
@@ -639,7 +743,7 @@ export class MobileApiClient {
     }
     const message = body?.error ?? body?.message;
     if (!skipUnauthorizedCallback) {
-      await this.onUnauthorized?.(usedToken, {
+      await this.notifyUnauthorized(usedToken, {
         reason: code,
         message,
         failedRefreshToken: this.getCurrentCredentials()?.refreshToken ?? null,
@@ -648,17 +752,25 @@ export class MobileApiClient {
     return new UnauthorizedApiError(message, code);
   }
 
-  async getBranding(): Promise<BrandingInfo> {
-    const branding = await this.request<BrandingInfo | null | undefined>("/api/settings/branding");
-    if (
-      !branding ||
-      typeof branding !== "object" ||
-      Array.isArray(branding) ||
-      (branding.brand_text != null && typeof branding.brand_text !== "string")
-    ) {
-      throw new MobileApiError("服务端返回了无效的品牌配置。");
-    }
-    return branding;
+  async getBranding(options?: { forceRefresh?: boolean }): Promise<BrandingInfo> {
+    return this.readCached(
+      CACHE_KEYS.branding,
+      async () => {
+        const branding = await this.request<BrandingInfo | null | undefined>(
+          "/api/settings/branding",
+        );
+        if (
+          !branding ||
+          typeof branding !== "object" ||
+          Array.isArray(branding) ||
+          (branding.brand_text != null && typeof branding.brand_text !== "string")
+        ) {
+          throw new MobileApiError("服务端返回了无效的品牌配置。");
+        }
+        return branding;
+      },
+      Boolean(options?.forceRefresh),
+    );
   }
 
   async getAppInfo(): Promise<AppInfo> {
@@ -687,6 +799,7 @@ export class MobileApiClient {
   }
 
   async login(username: string, password: string): Promise<AuthSession> {
+    this.clearCache();
     const payload = await this.request<AuthResponse>("/api/auth/login", {
       method: "POST",
       headers: this.buildClientIdentityHeaders(),
@@ -697,6 +810,7 @@ export class MobileApiClient {
       throw new MobileApiError("登录响应缺少认证信息，请稍后重试。");
     }
 
+    this.clearCache();
     return {
       user: payload.user,
       token: payload.token,
@@ -708,6 +822,7 @@ export class MobileApiClient {
   }
 
   async register(username: string, password: string): Promise<RegisterResult> {
+    this.clearCache();
     const payload = await this.request<RegisterResponse>("/api/auth/register", {
       method: "POST",
       headers: this.buildClientIdentityHeaders(),
@@ -719,6 +834,7 @@ export class MobileApiClient {
     }
 
     if (payload.token) {
+      this.clearCache();
       return {
         kind: "signed-in",
         session: {
@@ -755,14 +871,18 @@ export class MobileApiClient {
   async logout(): Promise<void> {
     const creds = this.getCurrentCredentials();
     const body = creds?.refreshToken ? { refreshToken: creds.refreshToken } : undefined;
-    await this.request<void>("/api/auth/logout", {
-      method: "POST",
-      authenticated: Boolean(creds?.accessToken),
-      body,
-      timeoutMs: this.authTimeoutMs,
-      skipRefresh: true,
-      skipUnauthorizedCallback: true,
-    });
+    try {
+      await this.request<void>("/api/auth/logout", {
+        method: "POST",
+        authenticated: Boolean(creds?.accessToken),
+        body,
+        timeoutMs: this.authTimeoutMs,
+        skipRefresh: true,
+        skipUnauthorizedCallback: true,
+      });
+    } finally {
+      this.clearCache();
+    }
   }
 
   async getSessions(page = 1, limit = 100): Promise<SessionListPayload> {
@@ -802,17 +922,25 @@ export class MobileApiClient {
   }
 
   async deleteSession(sessionId: number): Promise<void> {
-    await this.request<void>(`/api/sessions/${sessionId}`, {
-      method: "DELETE",
-      authenticated: true,
-    });
+    try {
+      await this.request<void>(`/api/sessions/${sessionId}`, {
+        method: "DELETE",
+        authenticated: true,
+      });
+    } finally {
+      this.invalidateSessionCache(sessionId);
+    }
   }
 
   async clearSessionMessages(sessionId: number): Promise<void> {
-    await this.request<void>(`/api/sessions/${sessionId}/messages`, {
-      method: "DELETE",
-      authenticated: true,
-    });
+    try {
+      await this.request<void>(`/api/sessions/${sessionId}/messages`, {
+        method: "DELETE",
+        authenticated: true,
+      });
+    } finally {
+      this.invalidateSessionCache(sessionId);
+    }
   }
 
   async getMessages(
@@ -1110,50 +1238,89 @@ export class MobileApiClient {
     });
   }
 
-  async getKnowledgeBases(): Promise<KnowledgeBaseItem[]> {
-    return this.request<KnowledgeBaseItem[]>("/api/knowledge-bases", {
-      authenticated: true,
-    });
+  async getKnowledgeBases(options?: { forceRefresh?: boolean }): Promise<KnowledgeBaseItem[]> {
+    return this.readCached(
+      CACHE_KEYS.knowledgeBases,
+      () =>
+        this.request<KnowledgeBaseItem[]>("/api/knowledge-bases", {
+          authenticated: true,
+        }),
+      Boolean(options?.forceRefresh),
+    );
   }
 
-  async getSessionSkillOptions(sessionId: number): Promise<SkillOptionItem[]> {
-    const data = await this.request<{ items?: SkillOptionItem[] }>(
-      `/api/skills/session-options?sessionId=${sessionId}`,
-      { authenticated: true },
+  async getSessionSkillOptions(
+    sessionId: number,
+    options?: { forceRefresh?: boolean },
+  ): Promise<SkillOptionItem[]> {
+    return this.readCached(
+      CACHE_KEYS.sessionSkills(sessionId),
+      async () => {
+        const data = await this.request<{ items?: SkillOptionItem[] }>(
+          `/api/skills/session-options?sessionId=${sessionId}`,
+          { authenticated: true },
+        );
+        return Array.isArray(data?.items) ? data.items : [];
+      },
+      Boolean(options?.forceRefresh),
     );
-    return Array.isArray(data?.items) ? data.items : [];
   }
 
   async updateSessionSkillBinding(
     sessionId: number,
     body: { skillId: number; versionId: number; enabled: boolean },
   ): Promise<void> {
-    await this.request<unknown>(`/api/skills/sessions/${sessionId}`, {
-      method: "PUT",
-      body,
-      authenticated: true,
-    });
+    const cacheKey = CACHE_KEYS.sessionSkills(sessionId);
+    this.invalidateKey(cacheKey);
+    try {
+      await this.request<unknown>(`/api/skills/sessions/${sessionId}`, {
+        method: "PUT",
+        body,
+        authenticated: true,
+      });
+    } finally {
+      this.invalidateKey(cacheKey);
+    }
   }
 
-  async getSessionMcpTools(sessionId: number): Promise<McpSessionTool[]> {
-    const data = await this.request<McpSessionTool[]>(`/api/mcp/sessions/${sessionId}/tools`, {
-      authenticated: true,
-    });
-    return Array.isArray(data) ? data : [];
+  async getSessionMcpTools(
+    sessionId: number,
+    options?: { forceRefresh?: boolean },
+  ): Promise<McpSessionTool[]> {
+    return this.readCached(
+      CACHE_KEYS.sessionMcp(sessionId),
+      async () => {
+        const data = await this.request<McpSessionTool[]>(`/api/mcp/sessions/${sessionId}/tools`, {
+          authenticated: true,
+        });
+        return Array.isArray(data) ? data : [];
+      },
+      Boolean(options?.forceRefresh),
+    );
   }
 
-  async getPersonalSettings(): Promise<PersonalSettings> {
-    return this.request<PersonalSettings>("/api/settings/personal", {
-      authenticated: true,
-    });
+  async getPersonalSettings(options?: { forceRefresh?: boolean }): Promise<PersonalSettings> {
+    return this.readCached(
+      CACHE_KEYS.personalSettings,
+      () =>
+        this.request<PersonalSettings>("/api/settings/personal", {
+          authenticated: true,
+        }),
+      Boolean(options?.forceRefresh),
+    );
   }
 
   async updatePersonalSettings(payload: PersonalSettingsUpdatePayload): Promise<PersonalSettings> {
-    return this.request<PersonalSettings>("/api/settings/personal", {
-      method: "PUT",
-      authenticated: true,
-      body: payload,
-    });
+    this.invalidatePersonalSettingsCache();
+    try {
+      return await this.request<PersonalSettings>("/api/settings/personal", {
+        method: "PUT",
+        authenticated: true,
+        body: payload,
+      });
+    } finally {
+      this.invalidatePersonalSettingsCache();
+    }
   }
 
   private async request<T>(path: string, options: RequestOptions = {}): Promise<T> {

@@ -13,6 +13,7 @@ import { SkillApprovalInbox } from '@/components/skills/skill-approval-inbox'
 import { useMainBootstrap } from '@/hooks/use-main-bootstrap'
 import { AppShell } from '@/components/app-shell'
 import { MOBILE_MODEL_SELECTOR_ID } from '@/components/chat/composer-layout'
+import { safeStorageGet, safeStorageSet } from '@/lib/safe-storage'
 
 // 首次安装向导只在管理员身份下加载；内部系统连接页再由向导自身分包。
 const SetupWizard = dynamic(
@@ -45,8 +46,8 @@ export default function MainLayout({
   // 迁移旧 Zustand 主题设置到 next-themes（仅执行一次）
   useEffect(() => {
     try {
-      if (localStorage.getItem('theme-migrated')) return
-      const raw = localStorage.getItem('settings-storage')
+      if (safeStorageGet('local', 'theme-migrated')) return
+      const raw = safeStorageGet('local', 'settings-storage')
       if (raw) {
         const parsed = JSON.parse(raw)
         if (parsed?.state?.theme) {
@@ -54,7 +55,7 @@ export default function MainLayout({
         }
       }
     } catch {}
-    localStorage.setItem('theme-migrated', '1')
+    safeStorageSet('local', 'theme-migrated', '1')
   }, [setTheme])
 
   const isActorReady = mounted && actorState !== 'loading'

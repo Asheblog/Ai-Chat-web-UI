@@ -8,6 +8,7 @@ import {
   register as registerApi,
 } from '@/features/auth/api'
 import { useModelPreferenceStore } from '@/store/model-preference-store'
+import { runAccountResetHandlers } from '@/store/account-reset'
 import { mergePersistedAuthState } from '@/store/auth-persistence'
 import {
   classifyAuthFailureCode,
@@ -98,6 +99,7 @@ export const useAuthStore = create<AuthStore>()(
           } catch {}
           if (generationAtStart !== getAuthSessionGeneration()) return
           useModelPreferenceStore.getState().clear()
+          runAccountResetHandlers()
           set({
             actor: null,
             user: null,
@@ -152,6 +154,7 @@ export const useAuthStore = create<AuthStore>()(
                 (error?.authRefreshOutcome === 'unauthorized' || terminalCode)
               if (confirmedUnauthorized) {
                 useModelPreferenceStore.getState().clear()
+                runAccountResetHandlers()
                 set({
                   actor: null,
                   user: null,
@@ -187,6 +190,7 @@ export const useAuthStore = create<AuthStore>()(
         setActorContext: (context: ActorContextDTO | null) => {
           if (!context) {
             useModelPreferenceStore.getState().clear()
+            runAccountResetHandlers()
             set({
               actor: null,
               user: null,
@@ -196,6 +200,20 @@ export const useAuthStore = create<AuthStore>()(
               error: null,
             })
             return
+          }
+          const currentState = get()
+          const prevUserId =
+            currentState.user?.id ??
+            (currentState.actor?.type === 'user' ? currentState.actor.id : null)
+          const nextUserId =
+            context.actor.type === 'user'
+              ? (context.user?.id ?? context.actor.id)
+              : null
+          // 只要账号身份发生变化就重置账号域状态。
+          // prevUserId 为 null 的路径（401 整页刷新后首次登录、清理 Cookie 后重登）同样要清扫，
+          // 否则上一个账号留在 localStorage/sessionStorage 的账号域键会带进新账号。
+          if (prevUserId !== nextUserId) {
+            runAccountResetHandlers()
           }
           const actorState = context.actor.type === 'user' ? 'authenticated' : 'anonymous'
           useModelPreferenceStore.getState().hydrateFromServer(context.preferredModel ?? null)

@@ -511,4 +511,76 @@ describe('workspace mount translation via /proc/self/mountinfo', () => {
       warnSpy.mockRestore()
     }
   })
+
+  it('does not negative-cache empty mounts when container mount probe fails', async () => {
+    const mountInfoPath = writeMountInfo([''])
+    const hostname = 'fd7a7f16bd65'
+    process.env.HOSTNAME = hostname
+    let inspectAttempts = 0
+    const spawnCalls: string[][] = []
+    const spawnFn = jest.fn((_cmd: string, args: string[]) => {
+      spawnCalls.push(args)
+      const child = createMockChild()
+      queueMicrotask(() => {
+        if (args[0] === 'version') {
+          child.stdout.emit('data', Buffer.from('24.0.0'))
+          child.emit('close', 0)
+        } else if (args[0] === 'inspect') {
+          inspectAttempts += 1
+          if (inspectAttempts === 1) {
+            child.stderr.emit('data', Buffer.from('transient inspect error'))
+            child.emit('close', 1)
+          } else {
+            child.stdout.emit(
+              'data',
+              Buffer.from(
+                JSON.stringify([
+                  {
+                    Source: '/host/volumes/aichat_data',
+                    Destination: '/app/data',
+                  },
+                ]),
+              ),
+            )
+            child.emit('close', 0)
+          }
+        } else {
+          child.emit('close', 0)
+        }
+      })
+      return child as unknown as ChildProcessWithoutNullStreams
+    })
+
+    const executor = new DockerExecutor({
+      workspaceConfig: baseConfig(),
+      spawnFn: spawnFn as any,
+      mountInfoPath,
+    })
+
+    // First run fails docker inspect -> returns [] without writing 30s negative cache
+    await executor.run({
+      workspaceRoot: '/app/data/workspaces/chat/23',
+      command: ['python', '-c', 'print(1)'],
+      timeoutMs: 5_000,
+      maxOutputChars: 1024,
+      networkMode: 'none',
+    })
+
+    // Second run retries inspect immediately and picks up the valid mount translation
+    await executor.run({
+      workspaceRoot: '/app/data/workspaces/chat/23',
+      command: ['python', '-c', 'print(2)'],
+      timeoutMs: 5_000,
+      maxOutputChars: 1024,
+      networkMode: 'none',
+    })
+
+    expect(inspectAttempts).toBe(2)
+    const runCalls = spawnCalls.filter((args) => args[0] === 'run')
+    expect(runCalls).toHaveLength(2)
+    const secondRunVolume = runCalls[1]![runCalls[1]!.indexOf('--volume') + 1]
+    expect(secondRunVolume).toBe(
+      `${path.resolve('/host/volumes/aichat_data', 'workspaces/chat/23')}:/workspace`,
+    )
+  })
 })

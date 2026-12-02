@@ -8,6 +8,7 @@
  */
 import type { UsageStats } from '@aichat/shared/chat-stream-contract'
 import { isWebSearchScope } from '@aichat/shared/web-search-contract'
+import { extractCacheMetrics, readUsageNumbers } from './usage-numbers'
 
 /** 规范化 scope：仅接受共享契约内取值，非法值返回 undefined（与适配层默认 'webpage' 策略相区分） */
 export const sanitizeScope = (scope?: string): string | undefined => {
@@ -33,18 +34,21 @@ export interface ExtractedUsageNumbers {
   prompt: number
   completion: number
   total: number
+  cacheHit: number
+  cacheMiss: number
+  cacheCreation?: number
 }
 
 /**
- * 从厂商 usage 载荷归一化 token 数。
- * 兼容 OpenAI（prompt_tokens/completion_tokens/total_tokens）、
- * 部分网关（input_tokens/output_tokens）。
+ * 从厂商 usage 载荷归一化 token 数与缓存命中指标。
+ * 兼容 OpenAI Chat/Responses、DeepSeek、Anthropic、Gemini。
  */
 export const extractUsageNumbers = (u: any): ExtractedUsageNumbers => {
-  const prompt = Number(u?.prompt_tokens ?? u?.input_tokens ?? 0) || 0
-  const completion = Number(u?.completion_tokens ?? u?.output_tokens ?? 0) || 0
-  const total = Number(u?.total_tokens ?? (prompt + completion)) || prompt + completion
-  return { prompt, completion, total }
+  const parsed = readUsageNumbers(u)
+  if (!parsed) {
+    return { prompt: 0, completion: 0, total: 0, cacheHit: 0, cacheMiss: 0 }
+  }
+  return parsed
 }
 
 export interface BuildUsageContext {
@@ -54,26 +58,31 @@ export interface BuildUsageContext {
 }
 
 /**
- * 将厂商 usage 载荷归一化为 UsageStats（含上下文统计）。
- * 供 battle 执行器与 chat 流式尾部统计共用。
+ * 将厂商 usage 载荷归一化为 UsageStats（含上下文与缓存命中统计）。
+ * 供 battle 执行器与 chat 流式/非流式尾部统计共用。
  */
 export const buildUsage = (
   json: any,
   context: BuildUsageContext,
 ): UsageStats => {
   const u = json?.usage || {}
+  const parsed = readUsageNumbers(u)
   const promptTokens =
-    Number(u?.prompt_tokens ?? u?.input_tokens ?? context.promptTokens) ||
-    context.promptTokens
-  const completionTokens =
-    Number(u?.completion_tokens ?? u?.output_tokens ?? 0) || 0
+    parsed && (parsed.prompt > 0 || u?.prompt_tokens != null || u?.input_tokens != null || u?.promptTokenCount != null)
+      ? parsed.prompt
+      : context.promptTokens
+  const completionTokens = parsed?.completion ?? 0
   const totalTokens =
-    Number(u?.total_tokens ?? 0) || promptTokens + (Number(u?.completion_tokens ?? 0) || 0)
+    parsed && parsed.total > 0
+      ? parsed.total
+      : promptTokens + completionTokens
+  const cacheMetrics = extractCacheMetrics(u)
   return {
     prompt_tokens: promptTokens,
     completion_tokens: completionTokens,
     total_tokens: totalTokens,
     context_limit: context.contextLimit,
     context_remaining: context.contextRemaining,
+    ...cacheMetrics,
   }
 }

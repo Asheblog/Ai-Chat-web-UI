@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { serve } from '@hono/node-server';
-import { serveStatic } from '@hono/node-server/serve-static';
+import { compressHttpResponses, createChatImageStaticApp } from './middleware/static-http';
 import { CHAT_IMAGE_PUBLIC_PATH, CHAT_IMAGE_STORAGE_ROOT } from './config/storage';
 import { createAppContainer } from './container/app-container';
 
@@ -35,6 +35,7 @@ import { createArtifactsApi } from './api/artifacts';
 import { createPromptTemplatesApi } from './api/prompt-templates';
 import { migrateSimplifiedSettings } from './services/settings/settings-migration';
 import { databaseReady } from './db';
+import { startLogRetentionCleanup } from './utils/logger';
 
 // 导入中间件
 import { errorHandler, notFoundHandler } from './middleware/error';
@@ -80,24 +81,8 @@ if (enableCors) {
   console.log('⚠️  CORS is disabled by ENABLE_CORS=false')
 }
 
-// 静态文件服务：仅提供聊天图片（/chat-images/*）；前端页面由 Next.js 独立服务
-const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-app.use(
-  `${CHAT_IMAGE_PUBLIC_PATH}/*`,
-  serveStatic({
-    root: CHAT_IMAGE_STORAGE_ROOT,
-    rewriteRequestPath: (path) =>
-      path.replace(new RegExp(`^${escapeRegex(CHAT_IMAGE_PUBLIC_PATH)}`), ''),
-    onFound: (servedPath, c) => {
-      // 头像文件名为时间戳+UUID，内容更新会更换路径，可安全使用 immutable 缓存。
-      const normalized = servedPath.replace(/\\/g, '/')
-      if (/(^|\/)profiles\//.test(normalized)) {
-        c.header('Cache-Control', 'public, max-age=604800, immutable')
-      }
-    },
-  }),
-);
+app.use('*', compressHttpResponses);
+app.route('/', createChatImageStaticApp(CHAT_IMAGE_STORAGE_ROOT, CHAT_IMAGE_PUBLIC_PATH));
 
 // API路由
 app.route('/api/auth', createAuthApi({ config: appContext.config, authService: container.authService }));
@@ -367,6 +352,13 @@ const stopCatalogRefresh = scheduleModelCatalogAutoRefresh({
   secretVault,
 });
 container.workspaceCleanupService.start();
+const stopTaskTraceCleanup = container.taskTraceService.startCleanupScheduler({
+  getRetentionDays: async () => (await container.taskTraceConfigService.getConfig()).retentionDays,
+  onError: (err) => {
+    console.warn('[TaskTrace] scheduled retention cleanup failed:', err instanceof Error ? err.message : err);
+  },
+});
+const stopLogRetentionCleanup = startLogRetentionCleanup();
 
 // 非阻塞：清理超时残留的 workspace Docker 容器，避免孤儿容器吃满宿主
 ;(async () => {
@@ -441,6 +433,8 @@ process.on('SIGINT', async () => {
   try { stopCatalogRefresh(); } catch {}
   try { getDocumentServices()?.cleanupScheduler.stop(); } catch {}
   try { container.workspaceCleanupService.stop(); } catch {}
+  try { stopTaskTraceCleanup(); } catch {}
+  try { stopLogRetentionCleanup(); } catch {}
   process.exit(0);
 });
 
@@ -449,6 +443,8 @@ process.on('SIGTERM', async () => {
   try { stopCatalogRefresh(); } catch {}
   try { getDocumentServices()?.cleanupScheduler.stop(); } catch {}
   try { container.workspaceCleanupService.stop(); } catch {}
+  try { stopTaskTraceCleanup(); } catch {}
+  try { stopLogRetentionCleanup(); } catch {}
   process.exit(0);
 });
 

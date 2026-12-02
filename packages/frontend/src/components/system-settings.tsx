@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react"
 import { DEFAULT_SYSTEM_LEAF, renderSystemLeaf } from "./settings/system-settings-registry"
 import { resolveExtensionLeaf } from "./settings/extensions-navigation"
 import { isDialogOpen } from "./settings/settings-flash-bus"
+import { safeStorageGet, safeStorageSet } from "@/lib/safe-storage"
 
 // 路由页宿主的叶子渲染 hostId（与 Dialog 的 "dialog" 区分，用于卡定位请求匹配）
 const LAYOUT_HOST_ID = "layout"
@@ -38,7 +39,7 @@ function SystemSettingsUncontrolled() {
 
   useEffect(() => {
     if (typeof window === "undefined") return
-    const saved = window.localStorage.getItem(MODULE_STORAGE_KEY)
+    const saved = safeStorageGet("local", MODULE_STORAGE_KEY)
     if (saved && !initialKeyRef.current && renderSystemLeaf(saved, LAYOUT_HOST_ID) !== null) {
       initialKeyRef.current = saved
       setActiveKey(saved)
@@ -51,7 +52,7 @@ function SystemSettingsUncontrolled() {
       const key = detail?.key ? resolveExtensionLeaf(detail.key, detail.cardKey) : undefined
       if (key && renderSystemLeaf(key, LAYOUT_HOST_ID) !== null) {
         setActiveKey(key)
-        window.localStorage.setItem(MODULE_STORAGE_KEY, key)
+        safeStorageSet("local", MODULE_STORAGE_KEY, key)
       }
     }
 

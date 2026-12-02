@@ -121,14 +121,15 @@ export async function guardToolLoopMessages(
 
   let changed = false
 
-  // Step 1: 优先压缩较早的 tool 结果
+  // Step 1: 优先压缩非受保护的较早 tool 结果
   for (let i = 0; i < mutable.length; i += 1) {
     const msg = mutable[i]
-    if (!msg) continue
+    if (!msg || preserved.has(msg)) continue
     if (msg.role !== 'tool') continue
     const raw = flattenForBudget(msg.content)
+    if (raw.length <= toolContentChars) continue
     const next = buildToolSummary(raw, toolContentChars)
-    if (next !== msg.content) {
+    if (next !== msg.content && next.length < raw.length) {
       msg.content = next
       changed = true
     }
@@ -139,17 +140,21 @@ export async function guardToolLoopMessages(
     return { messages: mutable, changed, beforeTokens, afterTokens, targetTokens }
   }
 
-  // Step 2: 压缩旧的 assistant tool_call 消息
+  // Step 2: 压缩非受保护的旧 assistant tool_call 消息（不触碰受保护尾部消息的 reasoning_content）
   for (let i = 0; i < mutable.length; i += 1) {
     const msg = mutable[i]
-    if (!msg) continue
+    if (!msg || preserved.has(msg)) continue
     if (!isToolCallAssistantMessage(msg)) continue
     const raw = flattenForBudget(msg.content)
-    msg.content = raw ? truncateText(raw, Math.max(80, Math.floor(genericContentChars / 2))) : '[工具调用记录已折叠]'
-    if (Object.prototype.hasOwnProperty.call(msg, 'reasoning_content')) {
-      delete msg.reasoning_content
+    const next = raw ? truncateText(raw, Math.max(80, Math.floor(genericContentChars / 2))) : '[工具调用记录已折叠]'
+    const hadReasoning = Object.prototype.hasOwnProperty.call(msg, 'reasoning_content')
+    if (next !== msg.content || hadReasoning) {
+      msg.content = next
+      if (hadReasoning) {
+        delete msg.reasoning_content
+      }
+      changed = true
     }
-    changed = true
   }
 
   afterTokens = await countTokens(mutable)
@@ -157,7 +162,7 @@ export async function guardToolLoopMessages(
     return { messages: mutable, changed, beforeTokens, afterTokens, targetTokens }
   }
 
-  // Step 3: 压缩其他早期消息
+  // Step 3: 压缩其他非受保护的早期消息
   for (let i = 0; i < mutable.length; i += 1) {
     const msg = mutable[i]
     if (!msg || preserved.has(msg)) continue
@@ -175,13 +180,32 @@ export async function guardToolLoopMessages(
     return { messages: mutable, changed, beforeTokens, afterTokens, targetTokens }
   }
 
-  // Step 4: 仍超限时删除最早的可移除消息（保留系统前缀 + 末尾关键轮次）
+  // Step 4: 仍超限时删除最早的可移除非受保护消息（保留系统前缀 + 末尾关键轮次）
   while (afterTokens > targetTokens) {
     const removableIndex = mutable.findIndex((msg) => !preserved.has(msg))
     if (removableIndex < 0) break
     mutable.splice(removableIndex, 1)
     changed = true
     afterTokens = await countTokens(mutable)
+  }
+
+  if (afterTokens <= targetTokens) {
+    return { messages: mutable, changed, beforeTokens, afterTokens, targetTokens }
+  }
+
+  // Step 5: 若所有非受保护消息已耗尽仍超限（例如尾部单条 tool 输出超大），
+  // 仅摘要超长 tool 结果以保护 system、末条 user 与尾部 assistant 及其 reasoning_content
+  for (let i = 0; i < mutable.length && afterTokens > targetTokens; i += 1) {
+    const msg = mutable[i]
+    if (!msg || msg.role !== 'tool') continue
+    const raw = flattenForBudget(msg.content)
+    if (raw.length <= toolContentChars) continue
+    const next = buildToolSummary(raw, toolContentChars)
+    if (next !== msg.content && next.length < raw.length) {
+      msg.content = next
+      changed = true
+      afterTokens = await countTokens(mutable)
+    }
   }
 
   return {

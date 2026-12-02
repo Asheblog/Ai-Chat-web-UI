@@ -47,15 +47,28 @@ const createService = (overrides?: {
     destroyWorkspace: jest.fn().mockResolvedValue(undefined),
   }
   const logger = { warn: jest.fn(), error: jest.fn() }
+  const deleteAttachmentsForSessions = jest.fn().mockResolvedValue(undefined)
+  const deleteGeneratedImagesForSessions = jest.fn().mockResolvedValue(undefined)
   const service = new SessionService({
     prisma: prisma as any,
     ensureAnonymousSession,
     modelResolverService: modelResolverService as any,
     artifactService: artifactService as any,
     workspaceService: workspaceService as any,
+    deleteAttachmentsForSessions,
+    deleteGeneratedImagesForSessions,
     logger,
   })
-  return { service, prisma, ensureAnonymousSession, modelResolverService, artifactService, workspaceService }
+  return {
+    service,
+    prisma,
+    ensureAnonymousSession,
+    modelResolverService,
+    artifactService,
+    workspaceService,
+    deleteAttachmentsForSessions,
+    deleteGeneratedImagesForSessions,
+  }
 }
 
 const baseDate = new Date('2024-01-01T00:00:00.000Z')
@@ -305,5 +318,59 @@ describe('SessionService', () => {
       service.createSession(actor, { modelId: 'missing-model' }),
     ).rejects.toBeInstanceOf(SessionServiceError)
     expect(modelResolverService.resolveModelForRequest).toHaveBeenCalled()
+  })
+
+  it('cleans attachments and generated images before deleteSession, deleteSessions, and clearSessionMessages', async () => {
+    const {
+      service,
+      prisma,
+      deleteAttachmentsForSessions,
+      deleteGeneratedImagesForSessions,
+    } = createService()
+    const actor: Actor = {
+      type: 'user',
+      id: 7,
+      username: 'tester',
+      role: 'USER',
+      status: 'ACTIVE',
+      identifier: 'user:7',
+    }
+    const order: string[] = []
+    deleteAttachmentsForSessions.mockImplementation(async (ids) => {
+      order.push(`attachments:${ids.join(',')}`)
+    })
+    deleteGeneratedImagesForSessions.mockImplementation(async (ids) => {
+      order.push(`generated:${ids.join(',')}`)
+    })
+    prisma.chatSession.findFirst.mockResolvedValue({ id: 101 })
+    prisma.chatSession.delete.mockImplementation(async ({ where }: any) => {
+      order.push(`deleteSession:${where.id}`)
+      return {}
+    })
+    prisma.message.deleteMany.mockImplementation(async ({ where }: any) => {
+      order.push(`clearMessages:${where.sessionId}`)
+      return { count: 1 }
+    })
+
+    await service.deleteSession(actor, 101)
+    expect(order).toEqual(
+      expect.arrayContaining(['attachments:101', 'generated:101', 'deleteSession:101']),
+    )
+    expect(order.indexOf('attachments:101')).toBeLessThan(order.indexOf('deleteSession:101'))
+    expect(order.indexOf('generated:101')).toBeLessThan(order.indexOf('deleteSession:101'))
+
+    order.length = 0
+    prisma.chatSession.findMany.mockResolvedValue([{ id: 201 }, { id: 202 }])
+    const batch = await service.deleteSessions(actor, false)
+    expect(batch).toEqual({ deletedCount: 2, failedCount: 0 })
+    expect(deleteAttachmentsForSessions).toHaveBeenCalledWith([201])
+    expect(deleteAttachmentsForSessions).toHaveBeenCalledWith([202])
+    expect(deleteGeneratedImagesForSessions).toHaveBeenCalledWith([201])
+    expect(deleteGeneratedImagesForSessions).toHaveBeenCalledWith([202])
+
+    order.length = 0
+    await service.clearSessionMessages(actor, 101)
+    expect(order.indexOf('attachments:101')).toBeLessThan(order.indexOf('clearMessages:101'))
+    expect(order.indexOf('generated:101')).toBeLessThan(order.indexOf('clearMessages:101'))
   })
 })

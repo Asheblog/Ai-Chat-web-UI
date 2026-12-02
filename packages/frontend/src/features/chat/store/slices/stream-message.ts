@@ -15,6 +15,7 @@ import {
   generateLocalStableKey,
   messageKey,
 } from '../utils'
+import { upsertBoundedImageCache } from '../utils/session-memory'
 import { recoverStreamError } from './stream-error'
 import { handleStreamEvent } from './stream-events'
 import { finalizeStream } from './stream-finalize'
@@ -150,13 +151,14 @@ export const createStreamMessageAction = (
     })
   }
 
+  runtime.touchSessionLru(sessionId)
   set((state) => {
     const nextCache =
       !isRegenerate &&
       userMessage?.clientMessageId &&
       userMessage.images &&
       userMessage.images.length > 0
-        ? { ...state.messageImageCache, [userMessage.clientMessageId]: userMessage.images }
+        ? upsertBoundedImageCache(state.messageImageCache, [[userMessage.clientMessageId, userMessage.images]])
         : state.messageImageCache
     const metas = [
       ...state.messageMetas,

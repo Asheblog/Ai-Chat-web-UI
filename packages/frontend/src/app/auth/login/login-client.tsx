@@ -21,7 +21,6 @@ export function LoginPageClient({ initialBrandText }: LoginPageClientProps) {
   const [password, setPassword] = useState('')
   const [isLoading, setIsLoading] = useState(false)
   const [rememberLogin, setRememberLogin] = useState(true)
-  const [savePassword, setSavePassword] = useState(false)
   const [passwordVisible, setPasswordVisible] = useState(false)
 
   const router = useRouter()
@@ -61,21 +60,21 @@ export function LoginPageClient({ initialBrandText }: LoginPageClientProps) {
 
   useEffect(() => {
     clearError()
-    // 从本地偏好加载设置与可能保存的账号
+    // 清理历史版本遗留的明文密码存储；仅保留非敏感用户名记忆，密码交由浏览器表单自动填充。
     try {
+      localStorage.removeItem('auth_saved')
+      let shouldRemember = true
       const prefRaw = localStorage.getItem('auth_pref')
       if (prefRaw) {
-        const pref = JSON.parse(prefRaw) as { rememberLogin?: boolean; savePassword?: boolean }
-        if (typeof pref.rememberLogin === 'boolean') setRememberLogin(pref.rememberLogin)
-        if (typeof pref.savePassword === 'boolean') setSavePassword(pref.savePassword)
-      }
-      const savedRaw = localStorage.getItem('auth_saved')
-      if (savedRaw) {
-        const saved = JSON.parse(savedRaw) as { username?: string; password?: string }
-        if (saved.username) setUsername(saved.username)
-        if (saved.password && (prefRaw ? JSON.parse(prefRaw).savePassword : false)) {
-          setPassword(saved.password)
+        const pref = JSON.parse(prefRaw) as { rememberLogin?: boolean }
+        if (typeof pref.rememberLogin === 'boolean') {
+          shouldRemember = pref.rememberLogin
+          setRememberLogin(pref.rememberLogin)
         }
+      }
+      if (shouldRemember) {
+        const savedUsername = localStorage.getItem('auth_username')
+        if (savedUsername) setUsername(savedUsername)
       }
     } catch { }
   }, [clearError])
@@ -88,13 +87,13 @@ export function LoginPageClient({ initialBrandText }: LoginPageClientProps) {
     clearError()
 
     try {
-      // 保存偏好
       try {
-        localStorage.setItem('auth_pref', JSON.stringify({ rememberLogin, savePassword }))
-        if (savePassword) {
-          localStorage.setItem('auth_saved', JSON.stringify({ username, password }))
+        localStorage.removeItem('auth_saved')
+        localStorage.setItem('auth_pref', JSON.stringify({ rememberLogin }))
+        if (rememberLogin) {
+          localStorage.setItem('auth_username', username)
         } else {
-          localStorage.removeItem('auth_saved')
+          localStorage.removeItem('auth_username')
         }
       } catch { }
 
@@ -135,6 +134,7 @@ export function LoginPageClient({ initialBrandText }: LoginPageClientProps) {
             <User className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground" />
             <Input
               id="username"
+              name="username"
               autoComplete="username"
               type="text"
               placeholder="请输入用户名"
@@ -152,6 +152,7 @@ export function LoginPageClient({ initialBrandText }: LoginPageClientProps) {
             <Lock className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground" />
             <Input
               id="password"
+              name="password"
               autoComplete="current-password"
               type={passwordVisible ? 'text' : 'password'}
               placeholder="请输入密码"
@@ -175,11 +176,7 @@ export function LoginPageClient({ initialBrandText }: LoginPageClientProps) {
         <div className="flex items-center justify-between">
           <label className="flex min-h-11 items-center gap-2 text-sm cursor-pointer select-none">
             <Checkbox id="rememberLogin" checked={rememberLogin} onChange={(e) => setRememberLogin(e.currentTarget.checked)} />
-            <span>记住登录</span>
-          </label>
-          <label className="flex min-h-11 items-center gap-2 text-sm cursor-pointer select-none">
-            <Checkbox id="savePassword" checked={savePassword} onChange={(e) => setSavePassword(e.currentTarget.checked)} />
-            <span>保存密码</span>
+            <span>记住用户名</span>
           </label>
         </div>
         <Button

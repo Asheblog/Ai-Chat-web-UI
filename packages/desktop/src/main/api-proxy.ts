@@ -118,6 +118,8 @@ export type MediaFetchResult =
       unauthorized?: boolean;
     };
 
+export type MediaHeadersInit = ConstructorParameters<typeof Headers>[0];
+
 export interface ApiProxy {
   request<T = unknown>(req: ProxyRequest): Promise<ProxyResponse<T>>;
   uploadMultipart<T = unknown>(req: ProxyUploadRequest): Promise<ProxyResponse<T>>;
@@ -135,9 +137,15 @@ export interface ApiProxy {
     endpoint?: string;
     rawUrl: string;
     method?: string;
+    headers?: MediaHeadersInit;
     signal?: AbortSignal;
   }): Promise<MediaFetchResult>;
-  handleMediaProtocol(request: { url: string; method?: string; signal?: AbortSignal }): Promise<Response>;
+  handleMediaProtocol(request: {
+    url: string;
+    method?: string;
+    headers?: MediaHeadersInit;
+    signal?: AbortSignal;
+  }): Promise<Response>;
   activeStreamCount(): number;
 }
 
@@ -533,8 +541,28 @@ function buildSafeMediaResponseHeaders(upstreamHeaders: Headers): Headers {
   return headers;
 }
 
+function extractConditionalMediaHeaders(headersInit?: MediaHeadersInit): Record<string, string> | undefined {
+  if (!headersInit) return undefined;
+  const source = new Headers(headersInit);
+  const extracted: Record<string, string> = {};
+  const ifNoneMatch = source.get("if-none-match");
+  if (ifNoneMatch) {
+    extracted["If-None-Match"] = ifNoneMatch;
+  }
+  const ifModifiedSince = source.get("if-modified-since");
+  if (ifModifiedSince) {
+    extracted["If-Modified-Since"] = ifModifiedSince;
+  }
+  return Object.keys(extracted).length > 0 ? extracted : undefined;
+}
+
 export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
   const fetchFn = deps.fetch ?? globalThis.fetch;
+  const fetchNoStore = (
+    input: string,
+    init: NonNullable<Parameters<typeof fetchFn>[1]> & { cache?: "no-store" },
+  ): Promise<Response> =>
+    fetchFn(input, { ...init, cache: "no-store" } as Parameters<typeof fetchFn>[1]);
   const nowFn = deps.now ?? Date.now;
   const deviceName = deps.deviceName ? sanitizeHeaderValue(deps.deviceName) : buildDesktopDeviceName();
   const activeStreams = new Map<string, AbortController>();
@@ -732,7 +760,7 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
 
     let response: Response;
     try {
-      response = await fetchFn(refreshUrl, {
+      response = await fetchNoStore(refreshUrl, {
         method: "POST",
         headers,
         body: JSON.stringify({ refreshToken: creds.refreshToken }),
@@ -1077,7 +1105,7 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
       }
 
       try {
-        response = await fetchFn(target.targetUrl, {
+        response = await fetchNoStore(target.targetUrl, {
           method,
           headers,
           body: serializedBody,
@@ -1329,7 +1357,7 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
       }
 
       try {
-        response = await fetchFn(target.targetUrl, {
+        response = await fetchNoStore(target.targetUrl, {
           method: "POST",
           headers,
           body: buildFormData(),
@@ -1573,7 +1601,7 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        response = await fetchFn(target.targetUrl, {
+        response = await fetchNoStore(target.targetUrl, {
           method: "POST",
           headers: {
             Accept: "text/event-stream",
@@ -1748,12 +1776,15 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
     endpoint?: string;
     rawUrl: string;
     method?: string;
+    headers?: MediaHeadersInit;
     signal?: AbortSignal;
   }): Promise<MediaFetchResult> {
     const rawUrl = typeof params.rawUrl === "string" ? params.rawUrl.trim() : "";
     if (!rawUrl || rawUrl.startsWith("//") || /[\x00-\x1f\x7f\\]/.test(rawUrl)) {
       return { ok: false, status: 400, message: "无效的媒体资源地址。" };
     }
+
+    const conditionalHeaders = extractConditionalMediaHeaders(params.headers);
 
     let profile: ServerProfile | null = null;
     if (params.profileId && deps.getProfile) {
@@ -1829,12 +1860,17 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
       let upstream: Response | null = null;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const headers = new Headers();
+        if (redirectCount === 0 && conditionalHeaders) {
+          for (const [key, value] of Object.entries(conditionalHeaders)) {
+            headers.set(key, value);
+          }
+        }
         if (isSameOrigin && usedToken) {
           headers.set("Authorization", `Bearer ${usedToken}`);
         }
 
         try {
-          upstream = await fetchFn(currentUrl.toString(), {
+          upstream = await fetchNoStore(currentUrl.toString(), {
             method: params.method === "HEAD" ? "HEAD" : "GET",
             headers,
             credentials: "omit",
@@ -1919,6 +1955,7 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
   async function handleMediaProtocol(request: {
     url: string;
     method?: string;
+    headers?: MediaHeadersInit;
     signal?: AbortSignal;
   }): Promise<Response> {
     let parsedReq: URL;
@@ -1942,6 +1979,7 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
       profileId,
       rawUrl,
       method: request.method,
+      headers: extractConditionalMediaHeaders(request.headers),
       signal: request.signal,
     });
 
@@ -1950,7 +1988,12 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
     }
 
     const upstream = result.response;
-    return new Response(upstream.body, {
+    const isNullBodyStatus =
+      upstream.status === 204 || upstream.status === 205 || upstream.status === 304;
+    if (isNullBodyStatus && upstream.body) {
+      await upstream.body.cancel().catch(() => {});
+    }
+    return new Response(isNullBodyStatus ? null : upstream.body, {
       status: upstream.status,
       statusText: upstream.statusText,
       headers: buildSafeMediaResponseHeaders(upstream.headers),

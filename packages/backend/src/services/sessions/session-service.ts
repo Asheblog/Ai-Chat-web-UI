@@ -5,6 +5,8 @@ import { ensureAnonymousSession as defaultEnsureAnonymousSession } from '../../u
 import type { ModelResolverService } from '../catalog/model-resolver-service'
 import type { ArtifactService } from '../workspace/artifact-service'
 import type { WorkspaceService } from '../workspace/workspace-service'
+import { ChatImageService } from '../attachment/chat-image-service'
+import { GeneratedImageStorage } from '../image-generation/generated-image-storage'
 import { cancelAllStreamsForSession } from '../stream/stream-state'
 
 export class SessionServiceError extends Error {
@@ -23,6 +25,8 @@ export interface SessionServiceDeps {
   modelResolverService: ModelResolverService
   artifactService: ArtifactService
   workspaceService: WorkspaceService
+  deleteAttachmentsForSessions?: (sessionIds: number[]) => Promise<void>
+  deleteGeneratedImagesForSessions?: (sessionIds: number[]) => Promise<void>
   logger?: Pick<typeof console, 'error' | 'warn'>
 }
 
@@ -139,6 +143,8 @@ export class SessionService {
   private modelResolverService: ModelResolverService
   private artifactService: ArtifactService
   private workspaceService: WorkspaceService
+  private deleteAttachmentsForSessions: (sessionIds: number[]) => Promise<void>
+  private deleteGeneratedImagesForSessions: (sessionIds: number[]) => Promise<void>
   private logger: Pick<typeof console, 'error' | 'warn'>
 
   constructor(deps: SessionServiceDeps) {
@@ -147,6 +153,18 @@ export class SessionService {
     this.modelResolverService = deps.modelResolverService
     this.artifactService = deps.artifactService
     this.workspaceService = deps.workspaceService
+    const defaultAttachmentService = deps.deleteAttachmentsForSessions
+      ? null
+      : new ChatImageService({ prisma: this.prisma })
+    const defaultGeneratedImageStorage = deps.deleteGeneratedImagesForSessions
+      ? null
+      : new GeneratedImageStorage({ prisma: this.prisma })
+    this.deleteAttachmentsForSessions =
+      deps.deleteAttachmentsForSessions ??
+      ((sessionIds) => defaultAttachmentService!.deleteForSessions(sessionIds))
+    this.deleteGeneratedImagesForSessions =
+      deps.deleteGeneratedImagesForSessions ??
+      ((sessionIds) => defaultGeneratedImageStorage!.deleteForSessions(sessionIds))
     this.logger = deps.logger ?? console
   }
 
@@ -369,6 +387,7 @@ export class SessionService {
       })
       throw new SessionServiceError('Failed to cleanup workspace', 500)
     }
+    await this.cleanupSessionMedia([sessionId])
     await this.prisma.chatSession.delete({ where: { id: sessionId } })
   }
 
@@ -398,6 +417,7 @@ export class SessionService {
             error: error instanceof Error ? error.message : error,
           })
         }
+        await this.cleanupSessionMedia([id])
         await this.prisma.chatSession.delete({ where: { id } })
         deletedCount++
       } catch (error) {
@@ -419,7 +439,24 @@ export class SessionService {
     if (!existing) {
       throw new SessionServiceError('Chat session not found', 404)
     }
+    await this.cleanupSessionMedia([sessionId])
     await this.prisma.message.deleteMany({ where: { sessionId } })
+  }
+
+  private async cleanupSessionMedia(sessionIds: number[]) {
+    if (!sessionIds.length) return
+    const results = await Promise.allSettled([
+      this.deleteAttachmentsForSessions(sessionIds),
+      this.deleteGeneratedImagesForSessions(sessionIds),
+    ])
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        this.logger.warn?.('Failed to cleanup session media files', {
+          sessionIds,
+          error: result.reason instanceof Error ? result.reason.message : result.reason,
+        })
+      }
+    }
   }
 
   private normalizePagination(pagination: PaginationParams): PaginationParams {

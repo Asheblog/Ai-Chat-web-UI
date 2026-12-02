@@ -86,4 +86,46 @@ describe('BattleExecutor', () => {
     const providerBody = requestWithBackoff.mock.calls[0][0].request.body
     expect(providerBody.messages[1].content).toBe('你好，求解这个题目')
   })
+
+  it('extracts cache metrics from provider usage in executeModel', async () => {
+    const messages = [{ role: 'user', content: 'hi' }]
+    const prepared = buildPreparedRequest(messages)
+    const executor = new BattleExecutor({
+      requestBuilder: { prepare: jest.fn(async () => prepared) } as any,
+      requester: {
+        requestWithBackoff: jest.fn(async () =>
+          new Response(
+            JSON.stringify({
+              choices: [{ message: { content: 'cached answer' } }],
+              usage: {
+                prompt_tokens: 150,
+                completion_tokens: 30,
+                total_tokens: 180,
+                prompt_tokens_details: { cached_tokens: 100 },
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+        ),
+      } as any,
+    })
+
+    const result = await executor.executeModel({
+      prompt: 'hi',
+      promptImages: [],
+      modelConfig: { modelId: 'glm-5', skills: { builtin: [] } },
+      resolved: { connection: { id: 1 } as any, rawModelId: 'glm-5' },
+      systemSettings: {},
+      context: buildContext(),
+    })
+
+    expect(result.usage).toMatchObject({
+      prompt_tokens: 150,
+      completion_tokens: 30,
+      total_tokens: 180,
+      prompt_cache_hit_tokens: 100,
+      prompt_cache_miss_tokens: 50,
+      cached_tokens: 100,
+    })
+  })
 })

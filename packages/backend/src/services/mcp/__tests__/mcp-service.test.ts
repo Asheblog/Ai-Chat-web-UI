@@ -570,4 +570,160 @@ describe('McpService', () => {
       expect(conn).toBeTruthy()
     })
   })
+
+  describe('cache consistency, revision filtering, batching & global gate cache', () => {
+    it('deletes stale revisions inside transaction during refreshToolCache', async () => {
+      const repository: any = {
+        findConnectionById: jest.fn().mockResolvedValue(buildConnection({ toolSetRevision: 2 })),
+        upsertToolCache: jest.fn().mockResolvedValue({}),
+        deleteToolCacheBeforeRevision: jest.fn().mockResolvedValue(undefined),
+        updateConnection: jest.fn().mockResolvedValue(buildConnection({ toolSetRevision: 3 })),
+        runTransaction: jest.fn(async (fn: any) => fn(repository)),
+      }
+      const runtimeClient: any = {
+        listTools: jest.fn().mockResolvedValue([
+          { name: 'fresh_tool', description: 'Fresh', inputSchema: { type: 'object' } },
+        ]),
+      }
+      const svc = new McpService({ repository, runtimeClient })
+
+      const rev = await svc.refreshToolCache(10)
+
+      expect(rev).toBe(3)
+      expect(repository.runTransaction).toHaveBeenCalledTimes(1)
+      expect(repository.deleteToolCacheBeforeRevision).toHaveBeenCalledWith(10, 3)
+      expect(repository.updateConnection).toHaveBeenCalledWith(10, { toolSetRevision: 3 })
+    })
+
+    it('batch queries pinned tools, filters stale revisions, and sorts deterministically by connectionId and originalName', async () => {
+      const { svc, repository } = buildService()
+      repository.listBindings.mockResolvedValue([
+        {
+          id: 1,
+          connectionId: 20,
+          scopeType: 'session',
+          scopeId: '42',
+          enabled: true,
+          toolSetRevision: 2,
+          createdBy: null,
+          createdAt: now,
+          updatedAt: now,
+          connection: buildConnection({ id: 20, enabled: true, toolSetRevision: 2 }),
+        },
+        {
+          id: 2,
+          connectionId: 10,
+          scopeType: 'session',
+          scopeId: '42',
+          enabled: true,
+          toolSetRevision: 3,
+          createdBy: null,
+          createdAt: now,
+          updatedAt: now,
+          connection: buildConnection({ id: 10, enabled: true, toolSetRevision: 3 }),
+        },
+      ] as any)
+
+      repository.listToolCache.mockResolvedValue([
+        {
+          id: 1,
+          connectionId: 20,
+          originalName: 'zeta',
+          description: null,
+          inputSchemaJson: '{}',
+          pinned: true,
+          toolSetRevision: 2,
+        },
+        {
+          id: 2,
+          connectionId: 10,
+          originalName: 'stale_tool',
+          description: null,
+          inputSchemaJson: '{}',
+          pinned: true,
+          toolSetRevision: 2, // stale revision!
+        },
+        {
+          id: 3,
+          connectionId: 10,
+          originalName: 'beta',
+          description: null,
+          inputSchemaJson: '{}',
+          pinned: true,
+          toolSetRevision: 3,
+        },
+        {
+          id: 4,
+          connectionId: 10,
+          originalName: 'alpha',
+          description: null,
+          inputSchemaJson: '{}',
+          pinned: true,
+          toolSetRevision: 3,
+        },
+      ] as any)
+
+      const tools = await svc.listToolsForSession(42)
+
+      expect(repository.listToolCache).toHaveBeenCalledTimes(1)
+      expect(repository.listToolCache).toHaveBeenCalledWith({
+        connectionIds: [10, 20],
+        pinned: true,
+      })
+      expect(tools.map((t) => t.name)).toEqual(['mcp_10_alpha', 'mcp_10_beta', 'mcp_20_zeta'])
+    })
+
+    it('filters stale revisions and batches query in searchToolsForSession', async () => {
+      const { svc, repository } = buildService()
+      repository.listBindings.mockResolvedValue([
+        {
+          id: 1,
+          connectionId: 10,
+          scopeType: 'session',
+          scopeId: '42',
+          enabled: true,
+          toolSetRevision: 2,
+          createdBy: null,
+          createdAt: now,
+          updatedAt: now,
+          connection: buildConnection({ id: 10, enabled: true, toolSetRevision: 2 }),
+        },
+      ] as any)
+      repository.listToolCache.mockResolvedValue([
+        {
+          id: 1,
+          connectionId: 10,
+          originalName: 'search_old',
+          description: 'Search old',
+          inputSchemaJson: '{}',
+          pinned: false,
+          toolSetRevision: 1,
+        },
+        {
+          id: 2,
+          connectionId: 10,
+          originalName: 'search_new',
+          description: 'Search new',
+          inputSchemaJson: '{}',
+          pinned: false,
+          toolSetRevision: 2,
+        },
+      ] as any)
+
+      const results = await svc.searchToolsForSession(42, 'search')
+      expect(repository.listToolCache).toHaveBeenCalledWith({ connectionIds: [10] })
+      expect(results.map((r) => r.originalName)).toEqual(['search_new'])
+    })
+
+    it('uses isMcpGlobalEnabled delegate when provided for global gate', async () => {
+      const isMcpGlobalEnabled = jest.fn().mockResolvedValue(false)
+      const svc = new McpService({
+        repository: { listInstallations: jest.fn() } as any,
+        isMcpGlobalEnabled,
+      })
+
+      await expect(svc.listInstallations()).rejects.toThrow(/全局总闸/)
+      expect(isMcpGlobalEnabled).toHaveBeenCalledTimes(1)
+    })
+  })
 })

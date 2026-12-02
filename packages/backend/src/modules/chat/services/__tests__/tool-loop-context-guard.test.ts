@@ -88,4 +88,101 @@ describe('tool-loop-context-guard', () => {
 
     expect(aggressive.afterTokens).toBeLessThanOrEqual(normal.afterTokens)
   })
+
+  it('never overwrites protected tail messages or strips their reasoning_content when older messages can be trimmed', async () => {
+    const oldHugeTool = Array.from({ length: 1200 }, (_, idx) => `old_chunk_${idx}`).join(' ')
+    const tailTool = Array.from({ length: 220 }, (_, idx) => `recent_chunk_${idx}`).join(' ')
+    const messages = [
+      { role: 'system', content: '你是助手' },
+      { role: 'user', content: '首轮问题' },
+      {
+        role: 'assistant',
+        content: '早期思考前输出',
+        reasoning_content: 'old reasoning to fold',
+        tool_calls: [{ id: 'call_old', type: 'function', function: { name: 'web_search', arguments: '{}' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_old', name: 'web_search', content: oldHugeTool },
+      // 末尾 6 条（normal tailProtect = 6）应受保护
+      { role: 'user', content: '第二轮追问' },
+      {
+        role: 'assistant',
+        content: '正在检索最新进展',
+        reasoning_content: 'protected tail reasoning 1',
+        tool_calls: [{ id: 'call_tail_1', type: 'function', function: { name: 'read_url', arguments: '{}' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_tail_1', name: 'read_url', content: tailTool },
+      {
+        role: 'assistant',
+        content: '继续分析',
+        reasoning_content: 'protected tail reasoning 2',
+        tool_calls: [{ id: 'call_tail_2', type: 'function', function: { name: 'read_url', arguments: '{}' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_tail_2', name: 'read_url', content: 'short recent result' },
+      { role: 'user', content: '请给出最终总结' },
+    ]
+
+    const result = await guardToolLoopMessages({
+      messages,
+      contextLimit: 2400,
+      mode: 'normal',
+    })
+
+    expect(result.changed).toBe(true)
+    const oldTool = result.messages.find((m) => m.tool_call_id === 'call_old')
+    expect(String(oldTool?.content)).toContain('工具结果已压缩')
+
+    const tailAssistant1 = result.messages.find(
+      (m) => m.role === 'assistant' && m.tool_calls?.[0]?.id === 'call_tail_1',
+    )
+    const tailAssistant2 = result.messages.find(
+      (m) => m.role === 'assistant' && m.tool_calls?.[0]?.id === 'call_tail_2',
+    )
+    const tailTool1 = result.messages.find((m) => m.tool_call_id === 'call_tail_1')
+    expect(tailAssistant1?.content).toBe('正在检索最新进展')
+    expect(tailAssistant1?.reasoning_content).toBe('protected tail reasoning 1')
+    expect(tailAssistant2?.content).toBe('继续分析')
+    expect(tailAssistant2?.reasoning_content).toBe('protected tail reasoning 2')
+    expect(tailTool1?.content).toBe(tailTool)
+  })
+
+  it('folds non-protected assistant reasoning before ever touching protected tail reasoning_content', async () => {
+    const oldReasoning = Array.from({ length: 100 }, (_, i) => `step_${i}`).join(' ')
+    const oldAssistantText = Array.from({ length: 800 }, (_, i) => `word_${i}`).join(' ')
+    const messages = [
+      { role: 'system', content: '你是助手' },
+      { role: 'user', content: '首轮问题' },
+      {
+        role: 'assistant',
+        content: oldAssistantText,
+        reasoning_content: oldReasoning,
+        tool_calls: [{ id: 'call_old', type: 'function', function: { name: 'web_search', arguments: '{}' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_old', name: 'web_search', content: 'ok' },
+      // 末尾 6 条受保护
+      { role: 'user', content: '第二轮' },
+      {
+        role: 'assistant',
+        content: '尾部思考前输出',
+        reasoning_content: 'tail reasoning intact',
+        tool_calls: [{ id: 'call_tail', type: 'function', function: { name: 'read_url', arguments: '{}' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_tail', name: 'read_url', content: 'short result' },
+      { role: 'assistant', content: '中间回复' },
+      { role: 'user', content: '第三轮' },
+      { role: 'assistant', content: '准备总结' },
+    ]
+
+    const result = await guardToolLoopMessages({
+      messages,
+      contextLimit: 1000,
+      mode: 'normal',
+    })
+
+    expect(result.changed).toBe(true)
+    const oldAssistant = result.messages.find((m) => m.tool_calls?.[0]?.id === 'call_old')
+    expect(oldAssistant?.reasoning_content).toBeUndefined()
+    const tailAssistant = result.messages.find((m) => m.tool_calls?.[0]?.id === 'call_tail')
+    expect(tailAssistant?.content).toBe('尾部思考前输出')
+    expect(tailAssistant?.reasoning_content).toBe('tail reasoning intact')
+  })
 })

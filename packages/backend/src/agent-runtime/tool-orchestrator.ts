@@ -41,8 +41,8 @@ export type ToolTurnRequestParams = {
   iteration: number
   stream: boolean
   /**
-   * 本轮是否允许携带工具定义。
-   * false 用于「停止工具 / 预算耗尽」的无工具收尾轮：请求体不得包含 tools/functions。
+   * 本轮是否允许模型继续调用工具。
+   * false 用于「停止工具 / 预算耗尽」的收尾轮：保留 tools 稳定前缀并设 tool_choice: 'none'（text 协议切换无工具提示）。
    */
   toolsEnabled: boolean
 }

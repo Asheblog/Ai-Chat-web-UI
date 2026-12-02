@@ -1,11 +1,21 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { notifyMcpCacheChanged } from '@/api/mcp-cache-invalidation'
 import * as mcpApi from '@/features/mcp/api'
 import { useAuthStore } from '@/store/auth-store'
-import type { McpToolView } from '@/types'
+import type { McpBinding, McpConnection, McpToolView } from '@/types'
+import {
+  dropSessionMcpCache,
+  mergeCachedSessionBinding,
+  mergeSessionBindingCache,
+  readMcpSessionCache,
+  readMcpSessionData,
+  subscribeMcpSessionBindingsReset,
+} from './mcp-session-bindings-cache'
 
 export type { McpToolView }
+export { resetMcpSessionBindingsCache } from './mcp-session-bindings-cache'
 
 export interface McpConnectionOption {
   connectionId: number
@@ -26,6 +36,20 @@ export interface UseMcpSessionBindingsResult {
   toggleBinding: (connectionId: number, enabled: boolean) => Promise<void>
 }
 
+const buildConnectionOptions = (
+  connections: McpConnection[],
+  bindings: McpBinding[],
+): McpConnectionOption[] => {
+  const bindMap = new Map(bindings.map((b) => [b.connectionId, b]))
+  return connections.map((c) => ({
+    connectionId: c.id,
+    connectionName: c.name,
+    installationLabel: c.installation?.namespaceKey ?? String(c.installationId),
+    enabled: bindMap.get(c.id)?.enabled ?? false,
+    bindingId: bindMap.get(c.id)?.id,
+  }))
+}
+
 export const useMcpSessionBindings = (
   sessionId?: number | null,
   systemSettings?: { mcpGlobalEnabled?: boolean } | null,
@@ -37,72 +61,81 @@ export const useMcpSessionBindings = (
   const [loadRequested, setLoadRequested] = useState(false)
 
   const actorState = useAuthStore((state) => state.actorState)
+  const actorUserId = useAuthStore((state) => state?.user?.id ?? null)
   const isAuthenticated = actorState === 'authenticated'
   const hasSession = Boolean(sessionId)
   const mcpGlobalEnabled = systemSettings?.mcpGlobalEnabled ?? true
+  const actorScope = actorUserId != null ? `user:${actorUserId}` : 'auth'
+  // 未登录时没有可用的会话缓存键：登出后迟到的 toggle 回调据此跳过状态回填。
+  const sessionCacheKey = sessionId && isAuthenticated ? `${actorScope}:session:${sessionId}` : null
 
   const optionsRef = useRef(connectionOptions)
   optionsRef.current = connectionOptions
-  const inFlightRef = useRef<Promise<void> | null>(null)
-  const loadedSessionRef = useRef<number | null>(null)
+  const loadedKeyRef = useRef<string | null>(null)
+  const currentSessionKeyRef = useRef<string | null>(sessionCacheKey)
+  currentSessionKeyRef.current = sessionCacheKey
 
-  useEffect(() => {
+  useEffect(() => subscribeMcpSessionBindingsReset(() => {
+    loadedKeyRef.current = null
     setLoadRequested(false)
-    loadedSessionRef.current = null
     setConnectionOptions([])
     setSessionTools([])
     setError(null)
-  }, [sessionId])
+  }), [])
 
-  const load = useCallback(async () => {
-    if (!isAuthenticated || !hasSession || !mcpGlobalEnabled || !sessionId) {
+  useEffect(() => {
+    setLoadRequested(false)
+    setError(null)
+    if (!isAuthenticated || !hasSession || !mcpGlobalEnabled || !sessionCacheKey) {
+      loadedKeyRef.current = null
       setConnectionOptions([])
       setSessionTools([])
       return
     }
-    if (loadedSessionRef.current === sessionId && !inFlightRef.current) {
+    const cached = readMcpSessionCache(actorScope, sessionCacheKey)
+    if (cached.connections && cached.session) {
+      setConnectionOptions(buildConnectionOptions(cached.connections, cached.session.bindings))
+      setSessionTools(cached.session.tools)
+      loadedKeyRef.current = sessionCacheKey
+    } else {
+      loadedKeyRef.current = null
+      setConnectionOptions([])
+      setSessionTools([])
+    }
+  }, [actorScope, hasSession, isAuthenticated, mcpGlobalEnabled, sessionCacheKey])
+
+  const load = useCallback(async () => {
+    if (!isAuthenticated || !hasSession || !mcpGlobalEnabled || !sessionId || !sessionCacheKey) {
+      setConnectionOptions([])
+      setSessionTools([])
       return
     }
-    if (inFlightRef.current) {
-      await inFlightRef.current
+    const cached = readMcpSessionCache(actorScope, sessionCacheKey)
+    if (cached.connections && cached.session) {
+      setConnectionOptions(buildConnectionOptions(cached.connections, cached.session.bindings))
+      setSessionTools(cached.session.tools)
+      loadedKeyRef.current = sessionCacheKey
       return
     }
 
     setLoading(true)
     setError(null)
-    const task = (async () => {
-      try {
-        const [connRes, bindRes, toolsRes] = await Promise.all([
-          mcpApi.listConnections({ mine: true }),
-          mcpApi.listBindings({ scopeType: 'session', scopeId: String(sessionId) }),
-          mcpApi.listSessionTools(sessionId),
-        ])
-
-        const connections = connRes.data ?? []
-        const bindings = bindRes.data ?? []
-        const bindMap = new Map(bindings.map((b) => [b.connectionId, b]))
-
-        setConnectionOptions(
-          connections.map((c) => ({
-            connectionId: c.id,
-            connectionName: c.name,
-            installationLabel: c.installation?.namespaceKey ?? String(c.installationId),
-            enabled: bindMap.get(c.id)?.enabled ?? false,
-            bindingId: bindMap.get(c.id)?.id,
-          })),
-        )
-        setSessionTools(toolsRes.data ?? [])
-        loadedSessionRef.current = sessionId
-      } catch (err: any) {
-        setError(err?.response?.data?.error || err?.message || '加载 MCP 数据失败')
-      } finally {
-        setLoading(false)
-        inFlightRef.current = null
+    try {
+      const result = await readMcpSessionData({ actorScope, sessionId, sessionCacheKey })
+      if (result.current && currentSessionKeyRef.current === sessionCacheKey) {
+        setConnectionOptions(buildConnectionOptions(result.connections, result.session.bindings))
+        setSessionTools(result.session.tools)
+        loadedKeyRef.current = sessionCacheKey
       }
-    })()
-    inFlightRef.current = task
-    await task
-  }, [hasSession, isAuthenticated, mcpGlobalEnabled, sessionId])
+    } catch (err: any) {
+      if (currentSessionKeyRef.current === sessionCacheKey) {
+        loadedKeyRef.current = null
+        setError(err?.response?.data?.error || err?.message || '加载 MCP 数据失败')
+      }
+    } finally {
+      setLoading(false)
+    }
+  }, [actorScope, hasSession, isAuthenticated, mcpGlobalEnabled, sessionCacheKey, sessionId])
 
   useEffect(() => {
     if (!loadRequested) return
@@ -125,19 +158,11 @@ export const useMcpSessionBindings = (
       current.map((o) => (o.connectionId === connectionId ? { ...o, enabled, updating: true } : o)),
     )
 
+    let nextBindingId = option.bindingId
     try {
       if (option.bindingId) {
         const res = await mcpApi.updateBinding(option.bindingId, { enabled })
-        const toolsRes = await mcpApi.listSessionTools(sessionId)
-        setSessionTools(toolsRes.data ?? [])
-        const updatedBinding = res.data
-        setConnectionOptions((current) =>
-          current.map((o) =>
-            o.connectionId === connectionId
-              ? { ...o, enabled, updating: false, bindingId: updatedBinding?.id ?? o.bindingId }
-              : o,
-          ),
-        )
+        nextBindingId = res.data?.id ?? option.bindingId
       } else {
         const res = await mcpApi.createBinding({
           connectionId,
@@ -145,24 +170,64 @@ export const useMcpSessionBindings = (
           scopeId: String(sessionId),
           enabled,
         })
-        const toolsRes = await mcpApi.listSessionTools(sessionId)
-        setSessionTools(toolsRes.data ?? [])
-        setConnectionOptions((current) =>
-          current.map((o) =>
-            o.connectionId === connectionId
-              ? { ...o, enabled, updating: false, bindingId: res.data?.id }
-              : o,
+        nextBindingId = res.data?.id
+      }
+    } catch {
+      if (currentSessionKeyRef.current === sessionCacheKey) {
+        setConnectionOptions(
+          prev.map((o) =>
+            o.connectionId === connectionId ? { ...o, updating: false, enabled: !enabled } : o,
           ),
         )
       }
-    } catch {
-      setConnectionOptions(
-        prev.map((o) =>
-          o.connectionId === connectionId ? { ...o, updating: false, enabled: !enabled } : o,
+      return
+    }
+
+    // 绑定已持久化：先就地更新缓存与状态，再广播；后续派生失败不回滚绑定。
+    if (sessionCacheKey) {
+      mergeCachedSessionBinding({
+        sessionCacheKey,
+        sessionId,
+        connectionId,
+        enabled,
+        bindingId: nextBindingId,
+      })
+    }
+    notifyMcpCacheChanged({ domains: ['bindings'], source: 'session-bindings' })
+    if (currentSessionKeyRef.current === sessionCacheKey) {
+      setConnectionOptions((current) =>
+        current.map((o) =>
+          o.connectionId === connectionId
+            ? { ...o, enabled, updating: false, bindingId: nextBindingId }
+            : o,
         ),
       )
     }
-  }, [sessionId, isAuthenticated])
+
+    try {
+      const toolsRes = await mcpApi.listSessionTools(sessionId)
+      const nextTools = toolsRes.data ?? []
+      if (sessionCacheKey) {
+        mergeSessionBindingCache({
+          sessionCacheKey,
+          sessionId,
+          connectionId,
+          enabled,
+          bindingId: nextBindingId,
+          tools: nextTools,
+        })
+      }
+      // 会话已切换时，迟到的结果只回写旧会话缓存，不污染当前视图。
+      if (currentSessionKeyRef.current === sessionCacheKey) {
+        setSessionTools(nextTools)
+      }
+    } catch {
+      // 工具派生失败：保留已成功的绑定，只让本会话缓存失效，下一次加载重拉。
+      if (sessionCacheKey) {
+        dropSessionMcpCache(sessionCacheKey)
+      }
+    }
+  }, [isAuthenticated, sessionCacheKey, sessionId])
 
   return {
     mcpGlobalEnabled,

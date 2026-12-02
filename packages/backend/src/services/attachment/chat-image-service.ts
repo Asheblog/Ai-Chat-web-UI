@@ -94,6 +94,9 @@ function isMessageAttachmentTableMissing(error: unknown): boolean {
 export interface ChatImageServiceDeps {
   prisma: PrismaClient
   storageRoot?: string
+  generatedImageStorage?: {
+    cleanupExpired: (retentionDays: number) => Promise<void>
+  }
 }
 
 export interface PersistOptions {
@@ -107,13 +110,23 @@ export interface PersistOptions {
 export class ChatImageService {
   private prisma: PrismaClient
   private storageRoot: string
+  private generatedImageStorage?: ChatImageServiceDeps['generatedImageStorage']
   private lastCleanupAt = 0
+  private cleanupInFlight: Promise<void> | null = null
   private attachmentUnavailable = false
   private warningPrinted = false
 
   constructor(deps: ChatImageServiceDeps) {
     this.prisma = deps.prisma
     this.storageRoot = deps.storageRoot ?? CHAT_IMAGE_STORAGE_ROOT
+    this.generatedImageStorage = deps.generatedImageStorage
+  }
+
+  private async deleteStoredAttachment(relativePath: string): Promise<void> {
+    const absolute = path.join(this.storageRoot, relativePath)
+    const containedPath = path.relative(this.storageRoot, absolute)
+    if (containedPath === '' || containedPath === '..' || containedPath.startsWith(`..${path.sep}`) || path.isAbsolute(containedPath)) return
+    await deleteFileQuietly(absolute)
   }
 
   private handleTableMissing(context: string, error: unknown): boolean {
@@ -242,39 +255,57 @@ export class ChatImageService {
 
     if (effectiveDays === 0) return
 
-    const now = Date.now()
-    if (now - this.lastCleanupAt < CLEANUP_INTERVAL_MS) return
-    this.lastCleanupAt = now
-
-    if (this.attachmentUnavailable) {
-      return
+    if (this.cleanupInFlight) {
+      return this.cleanupInFlight
     }
 
-    const cutoff = new Date(now - effectiveDays * 24 * 60 * 60 * 1000)
+    const now = Date.now()
+    if (now - this.lastCleanupAt < CLEANUP_INTERVAL_MS) return
 
-    try {
-      const expiredAttachments = await this.prisma.messageAttachment.findMany({
-        where: {
-          message: {
-            createdAt: { lt: cutoff },
-          },
-        },
-        select: { id: true, relativePath: true },
-      })
+    const run = (async () => {
+      this.lastCleanupAt = now
+      const cutoff = new Date(now - effectiveDays * 24 * 60 * 60 * 1000)
 
-      if (expiredAttachments.length === 0) return
+      if (!this.attachmentUnavailable) {
+        try {
+          const expiredAttachments = await this.prisma.messageAttachment.findMany({
+            where: {
+              message: {
+                createdAt: { lt: cutoff },
+              },
+            },
+            select: { id: true, relativePath: true },
+          })
 
-      for (const attachment of expiredAttachments) {
-        const absolute = path.join(this.storageRoot, attachment.relativePath)
-        await deleteFileQuietly(absolute)
+          if (expiredAttachments.length > 0) {
+            for (const attachment of expiredAttachments) {
+              await this.deleteStoredAttachment(attachment.relativePath)
+            }
+
+            await this.prisma.messageAttachment.deleteMany({
+              where: { id: { in: expiredAttachments.map((a) => a.id) } },
+            })
+          }
+        } catch (error) {
+          if (!this.handleTableMissing('cleanupExpired', error)) {
+            log.warn('[chat-image-service] failed to remove expired metadata', error)
+          }
+        }
       }
 
-      await this.prisma.messageAttachment.deleteMany({
-        where: { id: { in: expiredAttachments.map((a) => a.id) } },
-      })
-    } catch (error) {
-      if (!this.handleTableMissing('cleanupExpired', error)) {
-        log.warn('[chat-image-service] failed to remove expired metadata', error)
+      if (this.generatedImageStorage) {
+        await this.generatedImageStorage.cleanupExpired(effectiveDays).catch((error) => {
+          log.warn('[chat-image-service] failed to cleanup expired generated images', error)
+        })
+      }
+    })()
+
+    this.cleanupInFlight = run
+    try {
+      await run
+    } finally {
+      if (this.cleanupInFlight === run) {
+        this.cleanupInFlight = null
       }
     }
   }
@@ -299,8 +330,7 @@ export class ChatImageService {
       if (attachments.length === 0) return
 
       for (const attachment of attachments) {
-        const absolute = path.join(this.storageRoot, attachment.relativePath)
-        await deleteFileQuietly(absolute)
+        await this.deleteStoredAttachment(attachment.relativePath)
       }
 
       await this.prisma.messageAttachment.deleteMany({

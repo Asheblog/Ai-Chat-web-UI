@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
-import { useSkillsSelection } from '@/hooks/use-skills-selection'
+import { useSkillsSelection, resetSkillsSelectionCache } from '@/hooks/use-skills-selection'
 
 const mockListSkillCatalog = vi.fn()
 const mockListSessionSkillOptions = vi.fn()
@@ -69,6 +69,7 @@ const noDefaultVersionSkill = {
 describe('useSkillsSelection', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetSkillsSelectionCache()
     mockListSkillCatalog.mockReset()
     mockListSessionSkillOptions.mockReset()
     mockUpdateSessionSkillBinding.mockReset()

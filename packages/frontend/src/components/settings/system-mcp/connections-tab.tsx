@@ -13,14 +13,17 @@ import {
 } from '@/components/ui/alert-dialog'
 import { McpListHeader, McpEmptyState, McpFormPanel, McpField } from './mcp-ui'
 import { ConnectionCredentialBadge, ConnectionCredentials, parseRequiredEnv } from './connection-credentials'
+import { QuickSecretPanel } from './quick-secret-panel'
+import { useMcpTabCache } from './mcp-tab-cache'
+import { notifyMcpCacheChanged } from '@/api/mcp-cache-invalidation'
 import * as mcpApi from '@/features/mcp/api'
-import * as secretVaultApi from '@/features/secret-vault/api'
 import type { McpInstallation, McpConnection, SecretView } from '@/types'
 import { Cable, Plus, Pencil, RefreshCw, Trash2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 export function ConnectionsTab() {
   const { toast } = useToast()
+  const tabCache = useMcpTabCache()
   const [items, setItems] = useState<McpConnection[]>([])
   const [installations, setInstallations] = useState<McpInstallation[]>([])
   const [secrets, setSecrets] = useState<SecretView[]>([])
@@ -32,9 +35,6 @@ export function ConnectionsTab() {
   const [deleteId, setDeleteId] = useState<number | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [showSecretCreate, setShowSecretCreate] = useState(false)
-  const [secretLabel, setSecretLabel] = useState('')
-  const [secretValue, setSecretValue] = useState('')
-  const [secretCreating, setSecretCreating] = useState(false)
 
   const [formInstId, setFormInstId] = useState('')
   const [formName, setFormName] = useState('')
@@ -44,13 +44,13 @@ export function ConnectionsTab() {
   const [credentialValues, setCredentialValues] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     setLoading(true); setError(null)
     try {
       const [connRes, instRes, secretRes] = await Promise.all([
-        mcpApi.listConnections(),
-        mcpApi.listInstallations(),
-        secretVaultApi.listSecrets({ scope: 'system', kind: 'mcp_credential' }),
+        tabCache.listConnections({ force }),
+        tabCache.listInstallations({ force }),
+        tabCache.listSecrets({ scope: 'system', kind: 'mcp_credential' }, { force }),
       ])
       setItems(connRes.data ?? [])
       setInstallations(instRes.data ?? [])
@@ -58,7 +58,7 @@ export function ConnectionsTab() {
     } catch (err: any) {
       setError(err?.response?.data?.error || err?.message || '加载失败')
     } finally { setLoading(false) }
-  }, [])
+  }, [tabCache])
 
   useEffect(() => { load() }, [load])
 
@@ -114,6 +114,7 @@ export function ConnectionsTab() {
         targetId = created.data?.id ?? null
         toast({ title: '连接已创建' })
       }
+      notifyMcpCacheChanged({ domains: ['connections'], source: 'settings-tabs' })
 
       // 填了凭据才写密钥库；写完后顺手刷新一次工具清单，让用户马上知道能不能用
       const envEntries = Object.entries(credentialValues).filter(([, value]) => value.trim().length > 0)
@@ -130,9 +131,11 @@ export function ConnectionsTab() {
             variant: 'destructive',
           })
         }
+        notifyMcpCacheChanged({ domains: ['connections'], source: 'settings-tabs' })
       }
       setCredentialValues({})
-      setShowForm(false); load()
+      tabCache.invalidate('secrets')
+      setShowForm(false); load(true)
     } catch (err: any) {
       toast({ title: editId ? '更新失败' : '创建失败', description: err?.response?.data?.error || err.message, variant: 'destructive' })
     } finally { setSaving(false) }
@@ -143,7 +146,9 @@ export function ConnectionsTab() {
     setDeleting(true)
     try {
       await mcpApi.deleteConnection(deleteId)
-      toast({ title: '已删除' }); setDeleteId(null); load()
+      tabCache.invalidate('bindings')
+      notifyMcpCacheChanged({ domains: ['connections'], source: 'settings-tabs' })
+      toast({ title: '已删除' }); setDeleteId(null); load(true)
     } catch (err: any) {
       toast({ title: '删除失败', description: err?.response?.data?.error || err.message, variant: 'destructive' })
     } finally { setDeleting(false) }
@@ -152,25 +157,20 @@ export function ConnectionsTab() {
   const handleToggle = async (id: number, enabled: boolean) => {
     try {
       await mcpApi.updateConnection(id, { enabled })
+      tabCache.invalidate('connections')
+      notifyMcpCacheChanged({ domains: ['connections'], source: 'settings-tabs' })
       setItems((prev) => prev.map((c) => (c.id === id ? { ...c, enabled } : c)))
     } catch (err: any) {
       toast({ title: '操作失败', description: err?.response?.data?.error || err.message, variant: 'destructive' })
     }
   }
 
-  const handleQuickCreateSecret = async () => {
-    if (!secretLabel || !secretValue) { toast({ title: 'label 和 value 必填', variant: 'destructive' }); return }
-    setSecretCreating(true)
-    try {
-      const res = await secretVaultApi.createSecret({ scope: 'system', kind: 'mcp_credential', label: secretLabel, value: secretValue })
-      toast({ title: '凭据已创建' })
-      setFormSecretVaultId(String(res.data?.id))
-      setShowSecretCreate(false); setSecretLabel(''); setSecretValue('')
-      const secretRes = await secretVaultApi.listSecrets({ scope: 'system', kind: 'mcp_credential' })
-      setSecrets(secretRes.data ?? [])
-    } catch (err: any) {
-      toast({ title: '创建凭据失败', description: err?.response?.data?.error || err.message, variant: 'destructive' })
-    } finally { setSecretCreating(false) }
+  const handleSecretCreated = async (secretId: number) => {
+    setFormSecretVaultId(String(secretId))
+    setShowSecretCreate(false)
+    tabCache.invalidate('secrets')
+    const secretRes = await tabCache.listSecrets({ scope: 'system', kind: 'mcp_credential' }, { force: true })
+    setSecrets(secretRes.data ?? [])
   }
 
   if (loading) return <div className="space-y-2">{Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-12 w-full" />)}</div>
@@ -228,16 +228,7 @@ export function ConnectionsTab() {
           </div>
 
           {showSecretCreate && (
-            <div className="rounded-md border p-3 space-y-3">
-              <p className="text-xs font-medium text-muted-foreground">快速创建 MCP 凭据</p>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                <Input placeholder="标签（如 My API Key）" value={secretLabel} onChange={(e) => setSecretLabel(e.target.value)} />
-                <Input type="password" placeholder="凭据值" value={secretValue} onChange={(e) => setSecretValue(e.target.value)} />
-              </div>
-              <Button size="sm" onClick={handleQuickCreateSecret} disabled={secretCreating}>
-                {secretCreating ? '创建中...' : '创建并选择'}
-              </Button>
-            </div>
+            <QuickSecretPanel onCreated={handleSecretCreated} />
           )}
         </McpFormPanel>
       )}

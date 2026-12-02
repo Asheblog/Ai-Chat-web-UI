@@ -1,5 +1,6 @@
 import type { Message } from '../../types'
 import { randomUUID } from 'node:crypto'
+import { createTtlCache, type TtlCache } from '@aichat/shared/cache-utils'
 
 export type AgentStreamMeta = {
   sessionId: number
@@ -67,10 +68,27 @@ export interface StreamMetaStore {
   deletePendingStreamCancelKey(key: string | null | undefined): void
 }
 
+const PENDING_CANCEL_TTL_MS = 5 * 60 * 1000
+const PENDING_CANCEL_MAX_ENTRIES = 1000
+
+export interface MemoryStreamMetaStoreOptions {
+  pendingCancelTtlMs?: number
+  pendingCancelMaxEntries?: number
+  now?: () => number
+}
+
 export class MemoryStreamMetaStore implements StreamMetaStore {
   private agentStreamControllers = new Map<string, AgentStreamMeta>()
-  private pendingStreamCancels = new Set<string>()
+  private pendingStreamCancels: TtlCache<string, true>
   private activeStreamsByActor = new Map<string, Set<string>>()
+
+  constructor(options: MemoryStreamMetaStoreOptions = {}) {
+    this.pendingStreamCancels = createTtlCache<string, true>({
+      ttlMs: options.pendingCancelTtlMs ?? PENDING_CANCEL_TTL_MS,
+      maxEntries: options.pendingCancelMaxEntries ?? PENDING_CANCEL_MAX_ENTRIES,
+      now: options.now,
+    })
+  }
 
   buildAgentStreamKey(sessionId: number, clientMessageId?: string | null, messageId?: number | string | null) {
     if (clientMessageId && clientMessageId.trim()) {
@@ -290,24 +308,24 @@ export class MemoryStreamMetaStore implements StreamMetaStore {
     let registered = false
     const keyByMessage = this.buildPendingCancelKeyByMessageId(sessionId, messageId)
     if (keyByMessage) {
-      this.pendingStreamCancels.add(keyByMessage)
+      this.pendingStreamCancels.set(keyByMessage, true)
       registered = true
     }
     const rawClientKey = this.buildPendingCancelKeyByClientId(sessionId, clientMessageId)
     if (rawClientKey) {
-      this.pendingStreamCancels.add(rawClientKey)
+      this.pendingStreamCancels.set(rawClientKey, true)
       registered = true
     }
     const assistantKey = this.buildPendingCancelKeyByClientId(sessionId, assistantClientMessageId)
     if (assistantKey) {
-      this.pendingStreamCancels.add(assistantKey)
+      this.pendingStreamCancels.set(assistantKey, true)
       registered = true
     } else if (clientMessageId) {
       const derivedAssistant = this.resolveAssistantClientIdFromRequest(clientMessageId)
       if (derivedAssistant) {
         const derivedKey = this.buildPendingCancelKeyByClientId(sessionId, derivedAssistant)
         if (derivedKey) {
-          this.pendingStreamCancels.add(derivedKey)
+          this.pendingStreamCancels.set(derivedKey, true)
           registered = true
         }
       }
@@ -334,7 +352,7 @@ export class MemoryStreamMetaStore implements StreamMetaStore {
 
   hasPendingStreamCancelKey(key: string | null | undefined) {
     if (!key) return false
-    return this.pendingStreamCancels.has(key)
+    return this.pendingStreamCancels.get(key) === true
   }
 
   deletePendingStreamCancelKey(key: string | null | undefined) {

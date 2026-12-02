@@ -208,11 +208,12 @@ describe('markdown-worker-client lifecycle', () => {
 
   it('resets the failure budget after a successful render', async () => {
     for (let cycle = 0; cycle < 4; cycle += 1) {
-      const failed = requestMarkdownRender(payload)
+      const cyclePayload = { ...payload, content: `# title ${cycle}` }
+      const failed = requestMarkdownRender(cyclePayload)
       MockWorker.instances.at(-1)!.emit('error')
       await failed
       await vi.advanceTimersByTimeAsync(10000)
-      const success = requestMarkdownRender(payload)
+      const success = requestMarkdownRender(cyclePayload)
       const worker = MockWorker.instances.at(-1)!
       worker.ready()
       worker.reply()

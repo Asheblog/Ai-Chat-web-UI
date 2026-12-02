@@ -14,9 +14,12 @@ import {
   shouldEnableWebSearchForSession,
 } from '../utils'
 import { resolveOutcomeFields } from '../utils/outcome-fields'
+import {
+  enforceRenderCacheLimit,
+  pruneSessionsFromChatState,
+  upsertBoundedImageCache,
+} from '../utils/session-memory'
 
-// 用于取消消息加载请求的 AbortController
-let messagesAbortController: AbortController | null = null
 // 切换会话优先保证首屏响应，默认仅拉取较小分页，历史消息按需上滑加载。
 const DEFAULT_MESSAGE_PAGE_LIMIT = 20
 
@@ -83,11 +86,8 @@ export const createMessageSlice: ChatSliceCreator<
     }
 
     // 取消之前的消息加载请求
-    if (messagesAbortController) {
-      messagesAbortController.abort()
-    }
-    messagesAbortController = new AbortController()
-    const currentController = messagesAbortController
+    const epochAtStart = runtime.getResetEpoch()
+    const currentController = runtime.beginMessagesFetchAbortController()
 
     set((state) => ({
       isMessagesLoading: isPrependMode ? state.isMessagesLoading : true,
@@ -116,26 +116,31 @@ export const createMessageSlice: ChatSliceCreator<
         limit,
       })
 
-      // 如果请求被取消，直接返回
-      if (currentController.signal.aborted) {
+      // 如果请求被取消或账号已重置，直接返回
+      if (currentController.signal.aborted || epochAtStart !== runtime.getResetEpoch()) {
         return
       }
 
       const cache = get().messageImageCache
       const rawMessages = Array.isArray(response.data) ? response.data : []
-      const artifactsPromise = getSessionArtifacts(sessionId).catch(() => [])
+      const artifactsPromise = getSessionArtifacts(
+        sessionId,
+        undefined,
+        currentController.signal,
+      ).catch(() => [])
 
       const normalized = rawMessages.map((msg) => {
         const merged = mergeImages(msg, cache)
         return merged
       })
 
-      const nextCache = { ...cache }
+      const imageEntries: Array<[string, string[]]> = []
       normalized.forEach((msg) => {
         if (msg.clientMessageId && msg.images && msg.images.length > 0) {
-          nextCache[msg.clientMessageId] = msg.images
+          imageEntries.push([msg.clientMessageId, msg.images])
         }
       })
+      const nextCache = upsertBoundedImageCache(cache, imageEntries)
 
       const pagination = response.pagination
       const resolvedPageRaw =
@@ -303,20 +308,52 @@ export const createMessageSlice: ChatSliceCreator<
           isLoadingOlder: false,
         }
 
-        return {
+        runtime.touchSessionLru(sessionId)
+        const nextHydrated = { ...state.messagesHydrated, [sessionId]: true }
+        const nextPagingBySession = {
+          ...state.messagePaginationBySession,
+          [sessionId]: nextPaging,
+        }
+        const nextVariantSelections = buildVariantSelections(nextMetas)
+        const nextToolEvents = state.toolEvents.filter((event) => event.sessionId !== sessionId)
+
+        const protectedIds = new Set<number>([sessionId])
+        if (state.currentSession?.id != null) protectedIds.add(state.currentSession.id)
+        if (state.activeStreamSessionId != null) protectedIds.add(state.activeStreamSessionId)
+        for (const [sidKey, count] of Object.entries(state.streamingSessions || {})) {
+          const sid = Number(sidKey)
+          if (Number.isFinite(sid) && count > 0) protectedIds.add(sid)
+        }
+        for (const stream of runtime.activeStreams.values()) {
+          if (Number.isFinite(stream.sessionId)) protectedIds.add(stream.sessionId)
+        }
+
+        const evictIds = runtime.collectEvictableSessions(nextHydrated, protectedIds)
+        const baseUpdate = {
           messageMetas: nextMetas,
-          assistantVariantSelections: buildVariantSelections(nextMetas),
+          assistantVariantSelections: nextVariantSelections,
           messageBodies: nextBodies,
           messageRenderCache: nextRenderCache,
           messageMetrics: nextMetrics,
           messageImageCache: nextCache,
-          messagesHydrated: { ...state.messagesHydrated, [sessionId]: true },
+          messagesHydrated: nextHydrated,
           isMessagesLoading: false,
-          messagePaginationBySession: {
-            ...state.messagePaginationBySession,
-            [sessionId]: nextPaging,
-          },
-          toolEvents: state.toolEvents.filter((event) => event.sessionId !== sessionId),
+          messagePaginationBySession: nextPagingBySession,
+          toolEvents: nextToolEvents,
+        }
+        if (evictIds.length === 0) {
+          return baseUpdate
+        }
+        return {
+          ...baseUpdate,
+          ...pruneSessionsFromChatState(
+            {
+              ...baseUpdate,
+              sessionUsageTotalsMap: state.sessionUsageTotalsMap,
+            },
+            evictIds,
+            { removeImages: false, removeUsageTotals: false },
+          ),
         }
       })
       normalized.forEach((msg) => {
@@ -346,7 +383,7 @@ export const createMessageSlice: ChatSliceCreator<
       // 异步补齐附件，避免切会话时被额外请求阻塞首屏消息渲染。
       void artifactsPromise
         .then((artifacts) => {
-          if (currentController.signal.aborted) return
+          if (currentController.signal.aborted || epochAtStart !== runtime.getResetEpoch()) return
           if (!Array.isArray(artifacts) || artifacts.length === 0) return
 
           const byMessageId = new Map<number, import('@/types').WorkspaceArtifact[]>()
@@ -480,11 +517,12 @@ export const createMessageSlice: ChatSliceCreator<
   },
 
   addMessage: (message: Message) => {
+    runtime.touchSessionLru(message.sessionId)
     set((state) => {
       const key = messageKey(message.id)
       const nextCache =
         message.clientMessageId && message.images && message.images.length > 0
-          ? { ...state.messageImageCache, [message.clientMessageId]: message.images }
+          ? upsertBoundedImageCache(state.messageImageCache, [[message.clientMessageId, message.images]])
           : state.messageImageCache
       const renderCache = { ...state.messageRenderCache }
       delete renderCache[key]
@@ -523,6 +561,11 @@ export const createMessageSlice: ChatSliceCreator<
       if (previous && (previous.contentVersion > contentVersion ||
           (previous.contentVersion === contentVersion && previous.isStreaming === false && isStreaming))) return state
 
+      const resolvedSource = sourceContent ?? body.content
+      const keepSourceContent =
+        Boolean(isStreaming) ||
+        contentVersion !== body.version ||
+        resolvedSource !== body.content
       const entry = buildRenderCacheEntry(body, {
         contentHtml,
         reasoningHtml,
@@ -530,14 +573,16 @@ export const createMessageSlice: ChatSliceCreator<
         reasoningVersion,
         isStreaming,
       })
-      entry.sourceContent = sourceContent ?? body.content
+      if (keepSourceContent) {
+        entry.sourceContent = resolvedSource
+      }
       entry.sourceStableKey = sourceStableKey ?? body.stableKey
 
       return {
-        messageRenderCache: {
+        messageRenderCache: enforceRenderCacheLimit({
           ...state.messageRenderCache,
           [key]: entry,
-        },
+        }),
       }
     })
   },

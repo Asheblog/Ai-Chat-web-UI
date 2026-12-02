@@ -68,7 +68,9 @@ describe('convertChatCompletionsRequestToAnthropic', () => {
     })
 
     expect(body.model).toBe('claude-opus-5-5')
-    expect(body.system).toBe('S1\n\nS2')
+    expect(body.system).toEqual([
+      { type: 'text', text: 'S1\n\nS2', cache_control: { type: 'ephemeral' } },
+    ])
     expect(body.stream).toBe(true)
     expect(body.temperature).toBe(1)
     expect(body.max_tokens).toBe(2000)
@@ -89,14 +91,14 @@ describe('convertChatCompletionsRequestToAnthropic', () => {
       role: 'assistant',
       content: [
         { type: 'text', text: 'calling' },
-        { type: 'tool_use', id: 'call_1', name: 'search', input: { q: 'x' } },
+        { type: 'tool_use', id: 'call_1', name: 'search', input: { q: 'x' }, cache_control: { type: 'ephemeral' } },
       ],
     })
     expect(body.messages[2]).toEqual({
       role: 'user',
       content: [
         { type: 'tool_result', tool_use_id: 'call_1', content: 'result-1' },
-        { type: 'tool_result', tool_use_id: 'call_2', content: 'result-2' },
+        { type: 'tool_result', tool_use_id: 'call_2', content: 'result-2', cache_control: { type: 'ephemeral' } },
       ],
     })
     expect(body.tools).toEqual([
@@ -108,6 +110,7 @@ describe('convertChatCompletionsRequestToAnthropic', () => {
           properties: { q: { type: 'string' } },
           required: ['q'],
         },
+        cache_control: { type: 'ephemeral' },
       },
     ])
     expect(body.tool_choice).toEqual({ type: 'auto' })
@@ -142,6 +145,7 @@ describe('convertChatCompletionsRequestToAnthropic', () => {
           { type: 'text', text: expect.stringContaining('标题：A news story\n来源 URL：' + sourceUrl + '\n图片地址：' + imageUrl) },
           { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'YQ==' } },
         ],
+        cache_control: { type: 'ephemeral' },
       }],
     })
   })
@@ -250,6 +254,29 @@ describe('convertAnthropicMessageToChatCompletion', () => {
       completion_tokens: 5,
       total_tokens: 18,
       prompt_tokens_details: { cached_tokens: 3 },
+      cache_read_input_tokens: 3,
+    })
+  })
+
+  it('preserves cache_creation_input_tokens alongside cache_read_input_tokens', () => {
+    const json = convertAnthropicMessageToChatCompletion({
+      type: 'message',
+      content: [{ type: 'text', text: 'ok' }],
+      stop_reason: 'end_turn',
+      usage: {
+        input_tokens: 10,
+        output_tokens: 4,
+        cache_read_input_tokens: 30,
+        cache_creation_input_tokens: 60,
+      },
+    })
+    expect(json.usage).toEqual({
+      prompt_tokens: 100,
+      completion_tokens: 4,
+      total_tokens: 104,
+      prompt_tokens_details: { cached_tokens: 30 },
+      cache_read_input_tokens: 30,
+      cache_creation_input_tokens: 60,
     })
   })
 
@@ -337,6 +364,37 @@ describe('anthropic SSE to OpenAI chunks', () => {
     expect(final.choices[0].finish_reason).toBe('tool_calls')
     expect(final.usage).toEqual({ prompt_tokens: 12, completion_tokens: 9, total_tokens: 21 })
   })
+
+  it('merges cache_read_input_tokens and cache_creation_input_tokens across message_start and message_delta', () => {
+    const state = createAnthropicSseState()
+    let output = ''
+    output += convertAnthropicSseChunk(
+      [
+        'event: message_start',
+        'data: {"type":"message_start","message":{"id":"msg_2","model":"claude-sonnet-4-5","usage":{"input_tokens":10,"output_tokens":1,"cache_creation_input_tokens":120}}}',
+        '',
+        'event: message_delta',
+        'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":8,"cache_read_input_tokens":80}}',
+        '',
+        'event: message_stop',
+        'data: {"type":"message_stop"}',
+        '',
+        '',
+      ].join('\n'),
+      state,
+    )
+    output += finishAnthropicSse(state)
+    const frames = dataFrames(output)
+    const final = frames[frames.length - 1]
+    expect(final.usage).toEqual({
+      prompt_tokens: 210,
+      completion_tokens: 8,
+      total_tokens: 218,
+      prompt_tokens_details: { cached_tokens: 80 },
+      cache_read_input_tokens: 80,
+      cache_creation_input_tokens: 120,
+    })
+  })
 })
 
 describe('adaptProviderResponse', () => {
@@ -385,8 +443,85 @@ describe('Anthropic thinking blocks', () => {
     expect(body.messages[0].content).toEqual([
       { type: 'thinking', thinking: 'thought', signature: 'sig-1' },
       { type: 'text', text: 'answer' },
-      { type: 'tool_use', id: 'call_1', name: 'search', input: { q: 'x' } },
+      { type: 'tool_use', id: 'call_1', name: 'search', input: { q: 'x' }, cache_control: { type: 'ephemeral' } },
     ])
+  })
+
+  it('never places cache_control on thinking/redacted_thinking or empty blocks and limits total <= 4', () => {
+    const body = convertChatCompletionsRequestToAnthropic({
+      model: 'claude-sonnet-4-5',
+      messages: [
+        { role: 'system', content: 'System prompt' },
+        { role: 'user', content: 'First question' },
+        {
+          role: 'assistant',
+          content: '',
+          thinking_blocks: [
+            { type: 'thinking', thinking: 'internal', signature: 'sig-2' },
+            { type: 'redacted_thinking', data: 'enc' },
+          ],
+        },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Follow up question' },
+            { type: 'text', text: '[当前时间: 2026-12-02 21:00 (UTC+08:00)]' },
+          ],
+        },
+      ],
+      tools: [
+        { type: 'function', function: { name: 'tool_a', parameters: { type: 'object', properties: {} } } },
+        { type: 'function', function: { name: 'tool_b', parameters: { type: 'object', properties: {} } } },
+      ],
+    })
+
+    // thinking-only assistant message must not receive cache_control
+    expect(body.messages[1].content[0].cache_control).toBeUndefined()
+    expect(body.messages[1].content[1].cache_control).toBeUndefined()
+    // earlier cacheable message (messages[0]) receives prior breakpoint
+    expect(body.messages[0].content[0].cache_control).toEqual({ type: 'ephemeral' })
+    // last user message marks block before [当前时间: ...]
+    expect(body.messages[2].content[0].cache_control).toEqual({ type: 'ephemeral' })
+    expect(body.messages[2].content[1].cache_control).toBeUndefined()
+    // tools only marks last tool
+    expect(body.tools[0].cache_control).toBeUndefined()
+    expect(body.tools[1].cache_control).toEqual({ type: 'ephemeral' })
+    // total cache_control count <= 4
+    const count = JSON.stringify(body).match(/"cache_control":/g)?.length ?? 0
+    expect(count).toBeLessThanOrEqual(4)
+  })
+
+  it('skips all cache_control annotations when prompt_cache is false', () => {
+    const body = convertChatCompletionsRequestToAnthropic({
+      model: 'claude-sonnet-4-5',
+      prompt_cache: false,
+      messages: [
+        { role: 'system', content: 'Sys' },
+        { role: 'user', content: 'U1' },
+        { role: 'assistant', content: 'A1' },
+        { role: 'user', content: [{ type: 'text', text: 'U2' }, { type: 'text', text: '[当前时间: 2026-12-02 21:00 (UTC+08:00)]' }] },
+      ],
+      tools: [
+        { type: 'function', function: { name: 'search', parameters: { type: 'object', properties: {} } } },
+      ],
+    })
+
+    expect(body.system).toEqual([{ type: 'text', text: 'Sys' }])
+    expect(JSON.stringify(body)).not.toContain('cache_control')
+  })
+
+  it('keeps tools and sets tool_choice={type:none} when tool_choice is none', () => {
+    const body = convertChatCompletionsRequestToAnthropic({
+      model: 'claude-sonnet-4-5',
+      messages: [{ role: 'user', content: 'summarize' }],
+      tools: [
+        { type: 'function', function: { name: 'search', parameters: { type: 'object', properties: {} } } },
+      ],
+      tool_choice: 'none',
+    })
+
+    expect(body.tools).toHaveLength(1)
+    expect(body.tool_choice).toEqual({ type: 'none' })
   })
 
   it('keeps signed thinking blocks from a non-stream response', () => {

@@ -12,12 +12,14 @@ import crypto from 'node:crypto'
 import {
   CHAT_IMAGE_STORAGE_ROOT,
   CHAT_IMAGE_PUBLIC_PATH,
+  CHAT_IMAGE_DEFAULT_RETENTION_DAYS,
 } from '../../config/storage'
 import { BackendLogger as log } from '../../utils/logger'
 import type { GeneratedImage } from './types'
 
 /** 生成图片存储子目录 */
 const GENERATED_IMAGES_SUBDIR = 'generated'
+const CLEANUP_INTERVAL_MS = 60 * 60 * 1000
 
 const MIME_EXT: Record<string, string> = {
   'image/png': 'png',
@@ -41,6 +43,64 @@ async function ensureDir(dir: string) {
   await fs.mkdir(dir, { recursive: true })
 }
 
+function isPathWithinRoot(rootDir: string, targetPath: string): boolean {
+  const root = path.resolve(rootDir)
+  const target = path.resolve(targetPath)
+  const relative = path.relative(root, target)
+  return relative.length > 0 && !relative.startsWith('..') && !path.isAbsolute(relative)
+}
+
+async function deleteFileQuietly(filePath: string) {
+  try {
+    await fs.unlink(filePath)
+  } catch (error: any) {
+    if (error?.code !== 'ENOENT') {
+      log.warn('[GeneratedImageStorage] failed to delete file', { filePath, error })
+    }
+  }
+}
+
+async function sweepExpiredFilesInDir(dirPath: string, cutoffMs: number, removeEmptyDir: boolean): Promise<void> {
+  let entries: Array<{ name: string; isDirectory: () => boolean; isFile: () => boolean }>
+  try {
+    entries = await fs.readdir(dirPath, { withFileTypes: true })
+  } catch (error: any) {
+    if (error?.code !== 'ENOENT') {
+      log.warn('[GeneratedImageStorage] failed to read directory during cleanup', { dirPath, error })
+    }
+    return
+  }
+
+  for (const entry of entries) {
+    const fullPath = path.join(dirPath, entry.name)
+    if (entry.isDirectory()) {
+      await sweepExpiredFilesInDir(fullPath, cutoffMs, true)
+    } else if (entry.isFile()) {
+      try {
+        const stats = await fs.stat(fullPath)
+        if (stats.mtimeMs < cutoffMs) {
+          await deleteFileQuietly(fullPath)
+        }
+      } catch (error: any) {
+        if (error?.code !== 'ENOENT') {
+          log.warn('[GeneratedImageStorage] failed to stat file during cleanup', { fullPath, error })
+        }
+      }
+    }
+  }
+
+  if (removeEmptyDir) {
+    try {
+      const remaining = await fs.readdir(dirPath)
+      if (remaining.length === 0) {
+        await fs.rmdir(dirPath)
+      }
+    } catch {
+      // ignore non-empty / missing dir errors
+    }
+  }
+}
+
 export interface GeneratedImageStorageDeps {
   prisma: PrismaClient
   storageRoot?: string
@@ -61,6 +121,8 @@ export interface SavedGeneratedImage extends GeneratedImage {
 export class GeneratedImageStorage {
   private prisma: PrismaClient
   private storageRoot: string
+  private lastCleanupAt = 0
+  private cleanupInFlight: Promise<void> | null = null
 
   constructor(deps: GeneratedImageStorageDeps) {
     this.prisma = deps.prisma
@@ -215,5 +277,105 @@ export class GeneratedImageStorage {
         revisedPrompt: img.revisedPrompt,
       }
     })
+  }
+
+  /**
+   * 清理过期 AI 生成图片（数据库记录 + generated/ 磁盘文件）。
+   * 保留天数契约与 ChatImageService 一致：0 表示永久保留（跳过清理）。
+   */
+  async cleanupExpired(retentionDays: number): Promise<void> {
+    const effectiveDays =
+      Number.isFinite(retentionDays) && retentionDays >= 0
+        ? retentionDays
+        : CHAT_IMAGE_DEFAULT_RETENTION_DAYS
+
+    if (effectiveDays === 0) return
+
+    if (this.cleanupInFlight) {
+      return this.cleanupInFlight
+    }
+
+    const now = Date.now()
+    if (now - this.lastCleanupAt < CLEANUP_INTERVAL_MS) return
+
+    const run = (async () => {
+      this.lastCleanupAt = now
+      const cutoffMs = now - effectiveDays * 24 * 60 * 60 * 1000
+      const cutoff = new Date(cutoffMs)
+
+      try {
+        const expired = await this.prisma.generatedImage.findMany({
+          where: {
+            createdAt: { lt: cutoff },
+            storagePath: { not: null },
+          },
+          select: { id: true, storagePath: true },
+        })
+
+        if (expired.length > 0) {
+          for (const row of expired) {
+            if (!row.storagePath) continue
+            const abs = path.join(this.storageRoot, row.storagePath)
+            if (isPathWithinRoot(this.storageRoot, abs)) {
+              await deleteFileQuietly(abs)
+            }
+          }
+          await this.prisma.generatedImage.deleteMany({
+            where: { id: { in: expired.map((row) => row.id) } },
+          })
+        }
+      } catch (error) {
+        log.warn('[GeneratedImageStorage] failed to remove expired metadata', error)
+      }
+
+      const generatedDir = path.join(this.storageRoot, GENERATED_IMAGES_SUBDIR)
+      await sweepExpiredFilesInDir(generatedDir, cutoffMs, false)
+    })()
+
+    this.cleanupInFlight = run
+    try {
+      await run
+    } finally {
+      if (this.cleanupInFlight === run) {
+        this.cleanupInFlight = null
+      }
+    }
+  }
+
+  async deleteForSessions(sessionIds: number[]): Promise<void> {
+    const uniqueIds = Array.from(new Set(sessionIds.filter((id) => Number.isInteger(id))))
+    if (uniqueIds.length === 0) return
+
+    try {
+      const rows = await this.prisma.generatedImage.findMany({
+        where: {
+          message: {
+            sessionId: { in: uniqueIds },
+          },
+          storagePath: { not: null },
+        },
+        select: { id: true, storagePath: true },
+      })
+
+      if (rows.length === 0) return
+
+      for (const row of rows) {
+        if (!row.storagePath) continue
+        const abs = path.join(this.storageRoot, row.storagePath)
+        if (isPathWithinRoot(this.storageRoot, abs)) {
+          await deleteFileQuietly(abs)
+        }
+      }
+
+      await this.prisma.generatedImage.deleteMany({
+        where: { id: { in: rows.map((row) => row.id) } },
+      })
+    } catch (error) {
+      log.warn('[GeneratedImageStorage] failed to delete session generated images', error)
+    }
+  }
+
+  resetCleanupInterval(): void {
+    this.lastCleanupAt = 0
   }
 }

@@ -101,6 +101,8 @@ export function App() {
 
   const [session, setSession] = useState<AuthedSession | null>(null);
   const sessionRef = useRef<AuthedSession | null>(null);
+  const apiClientRef = useRef<DesktopApiClient | null>(null);
+  const authEpochRef = useRef(0);
   const [restoredProfileId, setRestoredProfileId] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoreNonce, setRestoreNonce] = useState(0);
@@ -180,6 +182,12 @@ export function App() {
 
   const applySession = useCallback((next: AuthedSession | null) => {
     sessionRef.current = next;
+    authEpochRef.current += 1;
+    const client = apiClientRef.current;
+    if (client) {
+      client.clearCache();
+      client.setMediaScope(next ? `u${next.user.id}-e${authEpochRef.current}` : null);
+    }
     setSession(next);
   }, []);
 
@@ -202,12 +210,19 @@ export function App() {
 
   const apiClient = useMemo(() => {
     if (!activeEndpoint || !activeProfileId) return null;
+    const currentSession = sessionRef.current;
+    const initialScope =
+      currentSession && currentSession.profileId === activeProfileId
+        ? `u${currentSession.user.id}-e${authEpochRef.current}`
+        : undefined;
     return new DesktopApiClient({
       profileId: activeProfileId,
       endpoint: activeEndpoint,
       allowInsecure: activeAllowInsecure,
+      mediaScope: initialScope,
     });
   }, [activeAllowInsecure, activeEndpoint, activeProfileId]);
+  apiClientRef.current = apiClient;
 
   const saveProfiles = useCallback(
     (update: (current: ProfileSelection) => ProfileSelection | null) => {
@@ -549,6 +564,8 @@ export function App() {
       setSettingsOpen(false);
       setErrorMessage(null);
       setSuccessMessage(null);
+      apiClientRef.current?.clearCache();
+      void window.aichatDesktop?.auth?.clearSessionCache?.()?.catch?.(() => undefined);
     },
     [applyEndpointDraft, replaceEndpointDraft, saveProfiles],
   );
@@ -568,7 +585,9 @@ export function App() {
         }
         setErrorMessage(null);
         setSuccessMessage(null);
+        apiClientRef.current?.clearCache();
         await window.aichatDesktop?.auth?.clearToken?.(profileId).catch(() => undefined);
+        await window.aichatDesktop?.auth?.clearSessionCache?.()?.catch?.(() => undefined);
       } catch {
         setErrorMessage("无法移除服务器：写入本地配置失败，请重试。");
       }
@@ -583,6 +602,7 @@ export function App() {
       if (activeProfileIdRef.current !== profileId) return;
 
       // 凭据只保存在主进程 safeStorage；渲染进程仅持有用户信息。
+      void window.aichatDesktop?.auth?.clearSessionCache?.()?.catch?.(() => undefined);
       applySession({ profileId, user: authSession.user });
       setRestoredProfileId(profileId);
       setRestoreError(null);
@@ -604,9 +624,11 @@ export function App() {
     } catch {
       // clear local token first
     } finally {
+      apiClient?.clearCache();
       if (profileId) {
         await window.aichatDesktop?.auth?.clearToken?.(profileId).catch(() => undefined);
       }
+      await window.aichatDesktop?.auth?.clearSessionCache?.()?.catch?.(() => undefined);
       if (activeProfileIdRef.current === profileId) {
         applySession(null);
         setRestoreError(null);
@@ -680,6 +702,7 @@ export function App() {
               if (profileId) {
                 void window.aichatDesktop?.auth?.clearToken?.(profileId).catch(() => undefined);
               }
+              void window.aichatDesktop?.auth?.clearSessionCache?.()?.catch?.(() => undefined);
               applySession(null);
               setRestoreError(null);
               setAuthNotice(null);

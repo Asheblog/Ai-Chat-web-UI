@@ -26,7 +26,12 @@ import {
   type ResearchPlanDecision,
 } from "../mobile-api-client";
 import { lightTap, successTap, warningTap } from "../native/haptics";
-import { pickDocumentFile, pickImagesFromLibrary, takePhotoWithCamera } from "../native/media";
+import {
+  cleanupPickedCacheFile,
+  pickDocumentFile,
+  pickImagesFromLibrary,
+  takePhotoWithCamera,
+} from "../native/media";
 import { useIncomingSharedText } from "../native/share-intent";
 import { useVoiceInput } from "../native/voice-input";
 import type { ChatSession, ModelItem } from "../session-types";
@@ -1304,6 +1309,7 @@ export function ChatScreen({
     } catch (error) {
       showError(error instanceof Error ? error.message : "上传文档失败。");
     } finally {
+      cleanupPickedCacheFile(picked.file.uri);
       setIsUploadingDoc(false);
     }
   }, [
@@ -1927,6 +1933,8 @@ export function ChatScreen({
       />
 
       <ImagePreviewModal
+        authToken={apiClient.getAuthToken()}
+        endpoint={apiClient.getEndpoint()}
         imageUri={previewImageUri}
         onClose={() => setPreviewImageUri(null)}
         theme={theme}

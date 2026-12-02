@@ -1042,4 +1042,97 @@ describe('readUrlContent DeepSeek Fetch fallback', () => {
     expect(result.errorCode).toBe('CANCELLED')
     expect(fetchMock).not.toHaveBeenCalled()
   })
+
+  test('bypasses cache when freshness is current without disturbing default cache', async () => {
+    let fetchCount = 0
+    global.fetch = jest.fn(async () => {
+      fetchCount += 1
+      return new Response(
+        `<html><body><article><p>版本 ${fetchCount}：这是一个用于验证 freshness 缓存键与缓存命中行为的完整正文段落，包含充足信息。</p>` +
+          `<p>第二段继续提供足够的可读正文，确保通过页面正文提取质量门禁并进入结果缓存。</p></article></body></html>`,
+        { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+      )
+    }) as typeof fetch
+
+    const first = await readUrlContent('https://example.com/freshness-check', {
+      enableBrowser: false,
+      cacheTtlMs: 60_000,
+      freshness: 'default',
+    })
+    const cached = await readUrlContent('https://example.com/freshness-check', {
+      enableBrowser: false,
+      cacheTtlMs: 60_000,
+      freshness: 'default',
+    })
+    const fresh = await readUrlContent('https://example.com/freshness-check', {
+      enableBrowser: false,
+      cacheTtlMs: 60_000,
+      freshness: 'current',
+    })
+
+    expect(first.textContent).toContain('版本 1')
+    expect(cached.textContent).toContain('版本 1')
+    expect(fresh.textContent).toContain('版本 2')
+    expect(fetchCount).toBe(2)
+  })
+
+  test('sizes cache entries from serialized result bytes (caching images and rejecting oversized raw content)', async () => {
+    let imageFetchCount = 0
+    global.fetch = jest.fn(async (input: any) => {
+      const target = String(input)
+      if (target.includes('img.png')) {
+        imageFetchCount += 1
+        return new Response(new Uint8Array([1, 2, 3, 4]), {
+          status: 200,
+          headers: { 'content-type': 'image/png', 'content-length': '4' },
+        })
+      }
+      // Oversized raw XML/text entry (>512KB serialized) should not pollute bounded cache
+      const largeBody = 'A'.repeat(600 * 1024)
+      return new Response(largeBody, {
+        status: 200,
+        headers: { 'content-type': 'text/plain; charset=utf-8' },
+      })
+    }) as typeof fetch
+
+    const img1 = await readUrlContent('https://example.com/img.png', { cacheTtlMs: 60_000 })
+    const img2 = await readUrlContent('https://example.com/img.png', { cacheTtlMs: 60_000 })
+    expect(img1.resourceType).toBe('image')
+    expect(img2.resourceType).toBe('image')
+    expect(imageFetchCount).toBe(1)
+
+    const large1 = await readUrlContent('https://example.com/huge.txt', {
+      enableBrowser: false,
+      cacheTtlMs: 60_000,
+      maxContentLength: 700 * 1024,
+    })
+    expect(large1.textContent.length).toBeGreaterThan(550 * 1024)
+    const callsBeforeSecond = (global.fetch as jest.Mock).mock.calls.length
+    await readUrlContent('https://example.com/huge.txt', {
+      enableBrowser: false,
+      cacheTtlMs: 60_000,
+      maxContentLength: 700 * 1024,
+    })
+    expect((global.fetch as jest.Mock).mock.calls.length).toBe(callsBeforeSecond + 1)
+  })
+
+  test('reuses providedContent with kind structured without downgrading contentKind to article', async () => {
+    const fetchMock = jest.fn() as jest.MockedFunction<typeof fetch>
+    global.fetch = fetchMock
+
+    const result = await readUrlContent('https://example.com/table', {
+      providedContent: {
+        content: '{"rows":[[1,2]]}',
+        kind: 'structured',
+        source: 'tavily',
+      },
+    })
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(result.error).toBeUndefined()
+    expect(result.engine).toBe('provided')
+    expect(result.fallbackUsed).toBe('provided')
+    expect(result.contentKind).toBe('structured')
+    expect(result.textContent).toBe('{"rows":[[1,2]]}')
+  })
 })

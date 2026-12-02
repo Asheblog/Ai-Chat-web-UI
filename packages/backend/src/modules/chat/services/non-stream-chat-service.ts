@@ -10,6 +10,8 @@ import { parseApiError } from '../../../utils/api-error-parser'
 import type { ProviderChatCompletionResponse } from '../chat-common'
 import { sendMessageSchema } from '../chat-common'
 import { extractReasoningFromResponsesResponse, extractTextFromResponsesResponse } from '../../../utils/openai-responses'
+import type { UsageStats } from '@aichat/shared/chat-stream-contract'
+import { buildUsage as buildSharedUsage } from '../../../agent-runtime/stream-utils'
 import {
   type ChatRequestBuilder,
   type PreparedChatRequest,
@@ -43,7 +45,7 @@ interface NonStreamChatRequest {
 
 export interface NonStreamChatResult {
   content: string
-  usage: {
+  usage: UsageStats & {
     prompt_tokens: number
     completion_tokens: number
     total_tokens: number
@@ -230,20 +232,13 @@ export class NonStreamChatService {
   private buildUsage(
     json: any,
     context: { promptTokens: number; contextLimit: number; contextRemaining: number },
-  ) {
-    const u = json?.usage || {}
-    const promptTokens =
-      Number(u?.prompt_tokens ?? u?.input_tokens ?? context.promptTokens) ||
-      context.promptTokens
-    const completionTokens =
-      Number(u?.completion_tokens ?? u?.output_tokens ?? 0) || 0
-    const totalTokens =
-      Number(u?.total_tokens ?? 0) || promptTokens + (Number(u?.completion_tokens ?? 0) || 0)
-
+  ): NonStreamChatResult['usage'] {
+    const built = buildSharedUsage(json, context)
     return {
-      prompt_tokens: promptTokens,
-      completion_tokens: completionTokens,
-      total_tokens: totalTokens,
+      ...built,
+      prompt_tokens: built.prompt_tokens ?? context.promptTokens,
+      completion_tokens: built.completion_tokens ?? 0,
+      total_tokens: built.total_tokens ?? context.promptTokens,
       context_limit: context.contextLimit,
       context_remaining: context.contextRemaining,
     }

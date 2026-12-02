@@ -17,15 +17,20 @@ import { successTap } from "../../native/haptics";
 import { saveImageToLibrary, shareImageFile } from "../../native/media";
 import type { AppTheme } from "../../theme/tokens";
 import { radii, spacing } from "../../theme/tokens";
+import { shouldAttachImageAuthHeader } from "../../utils/image-auth";
 
 export function ImagePreviewModal({
   visible,
   imageUri,
+  authToken,
+  endpoint,
   onClose,
   theme,
 }: {
   visible: boolean;
   imageUri: string | null;
+  authToken?: string | null;
+  endpoint?: string;
   onClose: () => void;
   theme: AppTheme;
 }) {
@@ -48,10 +53,15 @@ export function ImagePreviewModal({
     return null;
   }
 
+  const authHeaders =
+    authToken && shouldAttachImageAuthHeader(imageUri, endpoint)
+      ? { Authorization: `Bearer ${authToken}` }
+      : undefined;
+
   const handleSave = async () => {
     setBusy("save");
     setStatusMessage(null);
-    const result = await saveImageToLibrary(imageUri);
+    const result = await saveImageToLibrary(imageUri, { authToken, endpoint });
     setBusy(null);
     if (result.ok) {
       await successTap();
@@ -64,7 +74,7 @@ export function ImagePreviewModal({
   const handleShare = async () => {
     setBusy("share");
     setStatusMessage(null);
-    const result = await shareImageFile(imageUri);
+    const result = await shareImageFile(imageUri, { authToken, endpoint });
     setBusy(null);
     if (!result.ok) {
       setStatusMessage(result.message);
@@ -169,7 +179,7 @@ export function ImagePreviewModal({
                 onLoad={() => setImageState("loaded")}
                 onLoadStart={() => setImageState("loading")}
                 resizeMode="contain"
-                source={{ uri: imageUri }}
+                source={authHeaders ? { uri: imageUri, headers: authHeaders } : { uri: imageUri }}
                 style={styles.fullImage}
               />
               {imageState === "loading" ? (

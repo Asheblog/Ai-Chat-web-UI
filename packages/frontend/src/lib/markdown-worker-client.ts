@@ -1,5 +1,11 @@
 'use client'
 
+import {
+  clearMarkdownHtmlCache,
+  getCachedMarkdownHtml,
+  setCachedMarkdownHtml,
+} from './markdown-render-cache'
+
 export interface RenderRequest {
   messageId: number | string
   content: string
@@ -110,6 +116,7 @@ const settle = (jobId: string, response: RenderResponse) => {
   if (!job) return
   clearTimeout(job.timer)
   pendingJobs.delete(jobId)
+  setCachedMarkdownHtml(job.request, response)
   job.resolve(response)
 }
 
@@ -228,6 +235,8 @@ export const requestMarkdownRender = async (request: RenderRequest): Promise<Ren
     return { contentHtml: '', contentVersion: request.contentVersion, reasoningVersion: request.reasoningVersion }
   }
   if (typeof window === 'undefined') return fallback(request, 'server-render')
+  const cached = getCachedMarkdownHtml(request)
+  if (cached) return cached
   installOnlineListener()
   const worker = ensureWorker()
   if (!worker) return fallback(request, 'worker-unavailable', Math.max(0, retryAt - Date.now()))
@@ -263,7 +272,12 @@ export const prewarmMarkdownWorker = () => {
   ensureWorker()
 }
 
+export const clearMarkdownRenderCache = () => {
+  clearMarkdownHtmlCache()
+}
+
 export const shutdownMarkdownWorker = () => {
   dispose('cancelled')
   resetBudget()
+  clearMarkdownHtmlCache()
 }

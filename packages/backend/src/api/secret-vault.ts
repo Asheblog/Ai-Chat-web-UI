@@ -43,6 +43,14 @@ const handleServiceError = (c: any, error: unknown, fallback: string, label: str
 export const createSecretVaultApi = (secretVault: SecretVaultService) => {
   const router = new Hono()
 
+  router.use('*', async (c, next) => {
+    c.header('Cache-Control', 'private, no-store')
+    await next()
+    if (!c.res.headers.has('Cache-Control')) {
+      c.header('Cache-Control', 'private, no-store')
+    }
+  })
+
   // ─── GET /secrets ─────────────────────────────────────────────────────────
 
   router.get('/', actorMiddleware, zValidator('query', listQuerySchema), async (c) => {

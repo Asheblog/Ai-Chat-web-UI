@@ -61,7 +61,10 @@ describe("MobileApiClient", () => {
     vi.stubGlobal("fetch", fetchMock);
     const client = new MobileApiClient({ endpoint: "https://chat.example.com", getToken: () => "private" });
 
-    for (const data of responses) await expect(client.getBranding()).resolves.toEqual(data);
+    for (const data of responses) {
+      client.clearCache();
+      await expect(client.getBranding()).resolves.toEqual(data);
+    }
     expect(fetchMock).toHaveBeenCalledWith(
       "https://chat.example.com/api/settings/branding",
       expect.objectContaining({ headers: { Accept: "application/json" } }),
@@ -1473,6 +1476,245 @@ describe("MobileApiClient", () => {
         ),
       );
       await oldRefresh;
+    });
+
+    it("caches metadata reads with 30s TTL + in-flight dedup and invalidates on writes/auth boundaries", async () => {
+      let nowMs = 5_000;
+      const kbGate = Promise.withResolvers<Response>();
+      const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.endsWith("/api/knowledge-bases")) {
+          return kbGate.promise;
+        }
+        if (url.includes("/api/skills/session-options")) {
+          return new Response(JSON.stringify({ success: true, data: { items: [{ id: 1, slug: "skill-1" }] } }));
+        }
+        if (url.includes("/api/mcp/sessions/")) {
+          return new Response(JSON.stringify({ success: true, data: [{ name: "mcp-1" }] }));
+        }
+        if (url.endsWith("/api/settings/personal") && method === "PUT") {
+          return new Response(JSON.stringify({ success: true, data: { personal_prompt: "new", context_enabled: true } }));
+        }
+        if (url.endsWith("/api/settings/personal")) {
+          return new Response(JSON.stringify({ success: true, data: { personal_prompt: "old", context_enabled: true } }));
+        }
+        if (url.endsWith("/api/settings/branding")) {
+          return new Response(JSON.stringify({ success: true, data: { brand_text: "MobileBrand" } }));
+        }
+        return new Response(JSON.stringify({ success: true, data: {} }));
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getToken: () => "token-1",
+        cacheTtlMs: 30_000,
+        cacheNow: () => nowMs,
+      });
+
+      const p1 = client.getKnowledgeBases();
+      const p2 = client.getKnowledgeBases();
+      kbGate.resolve(new Response(JSON.stringify({ success: true, data: [{ id: 1, name: "KB" }] })));
+      await expect(Promise.all([p1, p2])).resolves.toEqual([
+        [{ id: 1, name: "KB" }],
+        [{ id: 1, name: "KB" }],
+      ]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await client.getKnowledgeBases();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      nowMs += 30_000;
+      await client.getKnowledgeBases();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      await client.getSessionSkillOptions(9);
+      await client.getSessionSkillOptions(9);
+      await client.getSessionMcpTools(9);
+      await client.getSessionMcpTools(9);
+      await client.getPersonalSettings();
+      await client.getPersonalSettings();
+      await client.getBranding();
+      await client.getBranding();
+      expect(fetchMock).toHaveBeenCalledTimes(6);
+
+      await client.updateSessionSkillBinding(9, { skillId: 1, versionId: 1, enabled: true });
+      await client.getSessionSkillOptions(9);
+      expect(fetchMock).toHaveBeenCalledTimes(8);
+
+      await client.updatePersonalSettings({ personal_prompt: "new" });
+      await client.getPersonalSettings();
+      expect(fetchMock).toHaveBeenCalledTimes(10);
+
+      await client.logout();
+      await client.getBranding();
+      expect(fetchMock).toHaveBeenCalledTimes(12);
+    });
+
+    it("已失效 key 的在途读请求不得把旧值写回缓存", async () => {
+      const staleReadGate = Promise.withResolvers<Response>();
+      let skillCalls = 0;
+      const fetchMock = vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        if (url.includes("/api/skills/session-options")) {
+          skillCalls += 1;
+          if (skillCalls === 1) return staleReadGate.promise;
+          return new Response(
+            JSON.stringify({
+              success: true,
+              data: { items: [{ id: 1, sessionBinding: { enabled: true } }] },
+            }),
+          );
+        }
+        if (url.includes("/api/skills/sessions/")) {
+          return new Response(JSON.stringify({ success: true, data: {} }));
+        }
+        return new Response(JSON.stringify({ success: true, data: [] }));
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getToken: () => "token-1",
+        cacheTtlMs: 30_000,
+      });
+
+      const staleRead = client.getSessionSkillOptions(9);
+      await client.updateSessionSkillBinding(9, { skillId: 1, versionId: 1, enabled: true });
+      staleReadGate.resolve(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { items: [{ id: 1, sessionBinding: { enabled: false } }] },
+          }),
+        ),
+      );
+      await staleRead;
+
+      // 写入成功后必须重新读取，不能被写入前发起的在途读回填成旧值。
+      await expect(client.getSessionSkillOptions(9)).resolves.toEqual([
+        { id: 1, sessionBinding: { enabled: true } },
+      ]);
+      expect(skillCalls).toBe(2);
+    });
+
+    it("forceRefresh 与同代际的在途读合并，普通读取去重不被打破", async () => {
+      const flight = Promise.withResolvers<Response>();
+      const fetchMock = vi.fn(async () => flight.promise);
+      vi.stubGlobal("fetch", fetchMock);
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getToken: () => "token-1",
+        cacheTtlMs: 30_000,
+      });
+
+      const ordinaryRead = client.getBranding();
+      const forcedRead = client.getBranding({ forceRefresh: true });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      flight.resolve(
+        new Response(JSON.stringify({ success: true, data: { brand_text: "only-fetch" } })),
+      );
+      await expect(ordinaryRead).resolves.toEqual({ brand_text: "only-fetch" });
+      await expect(forcedRead).resolves.toEqual({ brand_text: "only-fetch" });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("forceRefresh 不并入失效前发起的在途读，也不被它回填", async () => {
+      const staleGate = Promise.withResolvers<Response>();
+      let brandingCalls = 0;
+      let settingsCalls = 0;
+      const fetchMock = vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/settings/personal")) {
+          settingsCalls += 1;
+          return new Response(
+            JSON.stringify({ success: true, data: { personal_prompt: "x", context_enabled: true } }),
+          );
+        }
+        brandingCalls += 1;
+        if (brandingCalls === 1) return staleGate.promise;
+        return new Response(JSON.stringify({ success: true, data: { brand_text: "fresh" } }));
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getToken: () => "token-1",
+        cacheTtlMs: 30_000,
+      });
+
+      const staleRead = client.getBranding();
+      // 一次写入让上面这次读变成「失效前发起的旧读」。
+      await client.updatePersonalSettings({ personal_prompt: "x" });
+      expect(settingsCalls).toBe(1);
+
+      await expect(client.getBranding({ forceRefresh: true })).resolves.toEqual({
+        brand_text: "fresh",
+      });
+      expect(brandingCalls).toBe(2);
+
+      staleGate.resolve(
+        new Response(JSON.stringify({ success: true, data: { brand_text: "stale" } })),
+      );
+      await expect(staleRead).resolves.toEqual({ brand_text: "stale" });
+      // 旧读不得覆盖强制刷新的新值。
+      await expect(client.getBranding()).resolves.toEqual({ brand_text: "fresh" });
+      expect(brandingCalls).toBe(2);
+    });
+
+    it("单 key 失效只清目标 key，其他 key 的缓存与并发去重保持不变", async () => {
+      let brandingCalls = 0;
+      let kbCalls = 0;
+      let skillsCalls = 0;
+      const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/settings/branding")) {
+          brandingCalls += 1;
+          return new Response(JSON.stringify({ success: true, data: { brand_text: "brand" } }));
+        }
+        if (url.endsWith("/api/knowledge-bases")) {
+          kbCalls += 1;
+          return new Response(JSON.stringify({ success: true, data: [{ id: 1, name: "KB" }] }));
+        }
+        if (url.includes("/api/skills/session-options")) {
+          skillsCalls += 1;
+          return new Response(
+            JSON.stringify({ success: true, data: { items: [{ id: 1, slug: "skill-1" }] } }),
+          );
+        }
+        if (url.endsWith("/api/settings/personal") && init?.method === "PUT") {
+          return new Response(
+            JSON.stringify({ success: true, data: { personal_prompt: "x", context_enabled: true } }),
+          );
+        }
+        throw new Error(`未预期的请求：${url} ${init?.method ?? "GET"}`);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getToken: () => "token-1",
+        cacheTtlMs: 30_000,
+      });
+
+      await client.getBranding();
+      await client.getKnowledgeBases();
+      expect([brandingCalls, kbCalls]).toEqual([1, 1]);
+
+      // 写个人设置只失效它自己：其他 key 的缓存值仍然命中。
+      await expect(client.updatePersonalSettings({ personal_prompt: "x" })).resolves.toMatchObject({
+        personal_prompt: "x",
+      });
+      await client.getBranding();
+      await client.getKnowledgeBases();
+      expect([brandingCalls, kbCalls]).toEqual([1, 1]);
+
+      // 代际推进后并发读仍然单飞去重。
+      await Promise.all([client.getSessionSkillOptions(9), client.getSessionSkillOptions(9)]);
+      expect(skillsCalls).toBe(1);
     });
   });
 });

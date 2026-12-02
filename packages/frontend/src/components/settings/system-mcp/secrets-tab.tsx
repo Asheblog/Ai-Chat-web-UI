@@ -11,12 +11,14 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { McpListHeader, McpEmptyState, McpFormPanel, McpField, McpSelectField } from './mcp-ui'
+import { useMcpTabCache } from './mcp-tab-cache'
 import * as secretVaultApi from '@/features/secret-vault/api'
 import type { SecretView } from '@/types'
 import { KeyRound, Pencil, Trash2 } from 'lucide-react'
 
 export function SecretsTab() {
   const { toast } = useToast()
+  const tabCache = useMcpTabCache()
   const [items, setItems] = useState<SecretView[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -31,15 +33,15 @@ export function SecretsTab() {
   const [formValue, setFormValue] = useState('')
   const [saving, setSaving] = useState(false)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     setLoading(true); setError(null)
     try {
-      const res = await secretVaultApi.listSecrets({ kind: 'mcp_credential' })
+      const res = await tabCache.listSecrets({ kind: 'mcp_credential' }, { force })
       setItems(res.data ?? [])
     } catch (err: any) {
       setError(err?.response?.data?.error || err?.message || '加载失败')
     } finally { setLoading(false) }
-  }, [])
+  }, [tabCache])
 
   useEffect(() => { load() }, [load])
 
@@ -60,7 +62,8 @@ export function SecretsTab() {
         await secretVaultApi.createSecret({ scope: formScope, kind: formKind, label: formLabel, value: formValue })
         toast({ title: '凭据已创建' })
       }
-      setShowForm(false); load()
+      tabCache.invalidate('secrets')
+      setShowForm(false); load(true)
     } catch (err: any) {
       toast({ title: editId ? '更新失败' : '创建失败', description: err?.response?.data?.error || err.message, variant: 'destructive' })
     } finally { setSaving(false) }
@@ -71,7 +74,8 @@ export function SecretsTab() {
     setDeleting(true)
     try {
       await secretVaultApi.deleteSecret(deleteId)
-      toast({ title: '已删除' }); setDeleteId(null); load()
+      tabCache.invalidate('secrets')
+      toast({ title: '已删除' }); setDeleteId(null); load(true)
     } catch (err: any) {
       toast({ title: '删除失败', description: err?.response?.data?.error || err.message, variant: 'destructive' })
     } finally { setDeleting(false) }

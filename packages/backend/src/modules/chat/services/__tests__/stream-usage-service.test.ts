@@ -157,4 +157,32 @@ describe('StreamUsageService', () => {
       }),
     )
   })
+
+  it('extracts cache hit/miss fallback from providerUsageSnapshot across providers', async () => {
+    const { service, persistAssistantFinalResponse } = build()
+    const result = await service.finalize({
+      ...baseParams(),
+      providerUsageSeen: true,
+      providerUsageSnapshot: {
+        input_tokens: 20,
+        output_tokens: 10,
+        cache_read_input_tokens: 60,
+        cache_creation_input_tokens: 20,
+      },
+      promptCacheHitTokens: 0,
+      promptCacheMissTokens: 0,
+    })
+    expect(result.finalUsage).toMatchObject({ prompt: 100, completion: 10, total: 110 })
+    expect(persistAssistantFinalResponse).toHaveBeenCalledWith(
+      expect.objectContaining({
+        usage: expect.objectContaining({
+          promptTokens: 100,
+          completionTokens: 10,
+          totalTokens: 110,
+          promptCacheHitTokens: 60,
+          promptCacheMissTokens: 40,
+        }),
+      }),
+    )
+  })
 })

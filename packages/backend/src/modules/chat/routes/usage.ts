@@ -32,7 +32,7 @@ export const registerChatUsageRoutes = (router: Hono, deps: ChatUsageRoutesDeps)
         return c.json<ApiResponse>({
           success: true,
           data: {
-            totals: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+            totals: aggregateUsageMetricTotals(null),
             last_round: null,
             current: { prompt_tokens: 0, context_limit: null, context_remaining: null },
           },
@@ -46,6 +46,8 @@ export const registerChatUsageRoutes = (router: Hono, deps: ChatUsageRoutesDeps)
             promptTokens: true,
             completionTokens: true,
             totalTokens: true,
+            promptCacheHitTokens: true,
+            promptCacheMissTokens: true,
           },
         }),
         (prisma as any).usageMetric.findFirst({ where: { sessionId }, orderBy: { createdAt: 'desc' } }),
@@ -95,6 +97,8 @@ export const registerChatUsageRoutes = (router: Hono, deps: ChatUsageRoutesDeps)
                 prompt_tokens: Number((last as any).promptTokens || 0),
                 completion_tokens: Number((last as any).completionTokens || 0),
                 total_tokens: Number((last as any).totalTokens || 0),
+                prompt_cache_hit_tokens: Number((last as any).promptCacheHitTokens || 0),
+                prompt_cache_miss_tokens: Number((last as any).promptCacheMissTokens || 0),
                 context_limit: (last as any).contextLimit ?? null,
                 createdAt: (last as any).createdAt,
                 model: (last as any).model,
@@ -137,16 +141,14 @@ export const registerChatUsageRoutes = (router: Hono, deps: ChatUsageRoutesDeps)
           promptTokens: true,
           completionTokens: true,
           totalTokens: true,
+          promptCacheHitTokens: true,
+          promptCacheMissTokens: true,
         },
       });
 
       const result = grouped.map((g: any) => ({
         sessionId: g.sessionId,
-        totals: {
-          prompt_tokens: Number(g._sum?.promptTokens || 0),
-          completion_tokens: Number(g._sum?.completionTokens || 0),
-          total_tokens: Number(g._sum?.totalTokens || 0),
-        },
+        totals: aggregateUsageMetricTotals(g._sum),
       }));
 
       return c.json<ApiResponse>({ success: true, data: result });
@@ -213,20 +215,44 @@ export const registerChatUsageRoutes = (router: Hono, deps: ChatUsageRoutesDeps)
           ...sessionFilter,
           createdAt: { gte: fromDate, lte: toDate },
         },
-        select: { createdAt: true, promptTokens: true, completionTokens: true, totalTokens: true },
+        select: {
+          createdAt: true,
+          promptTokens: true,
+          completionTokens: true,
+          totalTokens: true,
+          promptCacheHitTokens: true,
+          promptCacheMissTokens: true,
+        },
         orderBy: { createdAt: 'asc' },
       });
 
       const pad2 = (n: number) => (n < 10 ? `0${n}` : `${n}`);
       const dayKey = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 
-      const byDay = new Map<string, { prompt_tokens: number; completion_tokens: number; total_tokens: number }>();
+      const byDay = new Map<
+        string,
+        {
+          prompt_tokens: number;
+          completion_tokens: number;
+          total_tokens: number;
+          prompt_cache_hit_tokens: number;
+          prompt_cache_miss_tokens: number;
+        }
+      >();
       for (const m of metrics) {
         const k = dayKey(new Date(m.createdAt));
-        const cur = byDay.get(k) || { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+        const cur = byDay.get(k) || {
+          prompt_tokens: 0,
+          completion_tokens: 0,
+          total_tokens: 0,
+          prompt_cache_hit_tokens: 0,
+          prompt_cache_miss_tokens: 0,
+        };
         cur.prompt_tokens += Number(m.promptTokens || 0);
         cur.completion_tokens += Number(m.completionTokens || 0);
         cur.total_tokens += Number(m.totalTokens || 0);
+        cur.prompt_cache_hit_tokens += Number(m.promptCacheHitTokens || 0);
+        cur.prompt_cache_miss_tokens += Number(m.promptCacheMissTokens || 0);
         byDay.set(k, cur);
       }
 
