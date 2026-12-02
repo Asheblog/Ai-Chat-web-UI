@@ -17,6 +17,7 @@ export const SERVICE_KEYS = {
   userService: 'userService',
   authService: 'authService',
   authContextService: 'authContextService',
+  authSessionService: 'authSessionService',
   quotaService: 'quotaService',
   tokenizerService: 'tokenizerService',
   contextWindowService: 'contextWindowService',

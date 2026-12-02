@@ -2,11 +2,18 @@ import { describe, expect, it, vi } from "vitest";
 import {
   captureAuthCredential,
   isAuthCredentialRequest,
+  resolveAuthRoute,
   type AuthCredentialStore,
 } from "./auth-credential";
 
-function createStore(): AuthCredentialStore & { setToken: ReturnType<typeof vi.fn> } {
-  return { setToken: vi.fn().mockResolvedValue(undefined) } as never;
+function createStore(): AuthCredentialStore & {
+  setToken: ReturnType<typeof vi.fn>;
+  setCredentials: ReturnType<typeof vi.fn>;
+} {
+  return {
+    setToken: vi.fn().mockResolvedValue(undefined),
+    setCredentials: vi.fn().mockResolvedValue(undefined),
+  } as never;
 }
 
 describe("auth-credential boundary", () => {
@@ -29,6 +36,30 @@ describe("auth-credential boundary", () => {
         targetUrl: "https://chat.example.test/API/Auth/Register/",
       }),
     ).toBe(true);
+    expect(
+      isAuthCredentialRequest({
+        endpoint: "https://chat.example.test",
+        targetUrl: "https://chat.example.test/api/auth/refresh",
+      }),
+    ).toBe(true);
+    expect(
+      isAuthCredentialRequest({
+        endpoint: "https://chat.example.test/sub",
+        targetUrl: "https://chat.example.test/sub/API/Auth/Refresh/?retry=1",
+      }),
+    ).toBe(true);
+    expect(
+      resolveAuthRoute({
+        endpoint: "https://chat.example.test/sub",
+        targetUrl: "https://chat.example.test/sub/api/auth/logout",
+      }),
+    ).toBe("logout");
+    expect(
+      isAuthCredentialRequest({
+        endpoint: "https://chat.example.test/sub",
+        targetUrl: "https://chat.example.test/sub/api/auth/logout",
+      }),
+    ).toBe(false);
     expect(
       isAuthCredentialRequest({
         endpoint: "https://chat.example.test/sub",
@@ -61,7 +92,43 @@ describe("auth-credential boundary", () => {
     ).toBe(false);
   });
 
-  it("stores the login token in the main process and returns only user + signedIn", async () => {
+  it("stores both token and refreshToken in the main process and strips both from renderer data", async () => {
+    const store = createStore();
+    const outcome = await captureAuthCredential({
+      profileId: "profile-a",
+      data: {
+        user: { id: 1 },
+        token: "login-token",
+        refreshToken: "refresh-secret",
+        accessExpiresAt: "2026-12-03T00:00:00.000Z",
+        refreshExpiresAt: "2027-01-01T00:00:00.000Z",
+        sessionId: "sess-1",
+      },
+      tokenStore: store,
+    });
+
+    expect(outcome).toEqual({
+      data: {
+        user: { id: 1 },
+        accessExpiresAt: "2026-12-03T00:00:00.000Z",
+        refreshExpiresAt: "2027-01-01T00:00:00.000Z",
+        sessionId: "sess-1",
+        signedIn: true,
+      },
+      signedIn: true,
+    });
+    expect((outcome.data as Record<string, unknown>).token).toBeUndefined();
+    expect((outcome.data as Record<string, unknown>).refreshToken).toBeUndefined();
+    expect(store.setCredentials).toHaveBeenCalledWith("profile-a", {
+      accessToken: "login-token",
+      refreshToken: "refresh-secret",
+      accessExpiresAt: "2026-12-03T00:00:00.000Z",
+      refreshExpiresAt: "2027-01-01T00:00:00.000Z",
+      sessionId: "sess-1",
+    });
+  });
+
+  it("stores legacy login responses without refreshToken cleanly", async () => {
     const store = createStore();
     const outcome = await captureAuthCredential({
       profileId: "profile-a",
@@ -73,7 +140,13 @@ describe("auth-credential boundary", () => {
       data: { user: { id: 1 }, signedIn: true },
       signedIn: true,
     });
-    expect(store.setToken).toHaveBeenCalledWith("profile-a", "login-token");
+    expect(store.setCredentials).toHaveBeenCalledWith("profile-a", {
+      accessToken: "login-token",
+      refreshToken: null,
+      accessExpiresAt: null,
+      refreshExpiresAt: null,
+      sessionId: null,
+    });
   });
 
   it("reports pending registration without storing a credential", async () => {
@@ -88,14 +161,15 @@ describe("auth-credential boundary", () => {
       data: { user: { id: 2 }, message: "等待审批", signedIn: false },
       signedIn: false,
     });
+    expect(store.setCredentials).not.toHaveBeenCalled();
     expect(store.setToken).not.toHaveBeenCalled();
   });
 
-  it("never stores or surfaces a token without a usable profile id", async () => {
+  it("never stores or surfaces token or refreshToken without a usable profile id", async () => {
     const store = createStore();
     const outcome = await captureAuthCredential({
       profileId: "   ",
-      data: { user: { id: 3 }, token: "leaked-token" },
+      data: { user: { id: 3 }, token: "leaked-token", refreshToken: "leaked-refresh" },
       tokenStore: store,
     });
 
@@ -103,18 +177,20 @@ describe("auth-credential boundary", () => {
       data: { user: { id: 3 }, signedIn: false },
       signedIn: false,
     });
+    expect(store.setCredentials).not.toHaveBeenCalled();
     expect(store.setToken).not.toHaveBeenCalled();
   });
 
-  it("drops a non-string token and never treats it as signed in", async () => {
+  it("drops non-string tokens and refreshToken and never treats them as signed in", async () => {
     const store = createStore();
     const outcome = await captureAuthCredential({
       profileId: "profile-a",
-      data: { user: { id: 4 }, token: { raw: "nested" } },
+      data: { user: { id: 4 }, token: { raw: "nested" }, refreshToken: "also-stripped" },
       tokenStore: store,
     });
 
     expect(outcome.data).toEqual({ user: { id: 4 }, signedIn: false });
+    expect(store.setCredentials).not.toHaveBeenCalled();
     expect(store.setToken).not.toHaveBeenCalled();
   });
 
@@ -123,6 +199,7 @@ describe("auth-credential boundary", () => {
     await expect(
       captureAuthCredential({ profileId: "profile-a", data: null, tokenStore: store }),
     ).resolves.toEqual({ data: null, signedIn: false });
+    expect(store.setCredentials).not.toHaveBeenCalled();
     expect(store.setToken).not.toHaveBeenCalled();
   });
 });

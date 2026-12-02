@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopBridge } from "../shared/ipc-contract";
 import type { ServerProfile } from "../shared/types";
@@ -36,6 +36,8 @@ function createMockDesktopBridge(overrides: Partial<DesktopBridge> = {}): Deskto
     },
     auth: {
       hasToken: vi.fn().mockResolvedValue(false),
+      getCredentialStatus: vi.fn().mockResolvedValue({ status: "missing" }),
+      ensureFreshSession: vi.fn().mockResolvedValue({ status: "skipped" }),
       clearToken: vi.fn().mockResolvedValue(undefined),
       onUnauthorized: vi.fn(() => () => {}),
     },
@@ -99,6 +101,10 @@ function serversBridge(
 function authBridge(hasToken: boolean): DesktopBridge["auth"] {
   return {
     hasToken: vi.fn().mockResolvedValue(hasToken),
+    getCredentialStatus: vi.fn().mockResolvedValue(
+      hasToken ? { status: "present", hasRefreshToken: true } : { status: "missing" },
+    ),
+    ensureFreshSession: vi.fn().mockResolvedValue({ status: hasToken ? "fresh" : "skipped" }),
     clearToken: vi.fn().mockResolvedValue(undefined),
     onUnauthorized: vi.fn(() => () => {}),
   } as unknown as DesktopBridge["auth"];
@@ -221,6 +227,8 @@ describe("desktop renderer smoke", () => {
       },
       auth: {
         hasToken: vi.fn().mockResolvedValue(true),
+        getCredentialStatus: vi.fn().mockResolvedValue({ status: "present", hasRefreshToken: true }),
+        ensureFreshSession: vi.fn().mockResolvedValue({ status: "fresh" }),
         clearToken: vi.fn().mockResolvedValue(undefined),
         onUnauthorized: vi.fn(() => () => {}),
       },
@@ -521,5 +529,120 @@ describe("desktop renderer smoke", () => {
     });
     await waitFor(() => expect(opener).toHaveFocus());
     expect(screen.getByPlaceholderText("给 Demo Studio 发消息…")).toHaveValue("未发送的草稿");
+  });
+
+  it("surfaces decrypt_failed diagnostic banner on AuthScreen and RestoreFailureView on unreadable store", async () => {
+    const profile = makeProfile("srv-diag", "https://diag.example.com", "诊断站");
+    const request = vi.fn(async (req: { path: string }) => {
+      if (req.path === "/api/settings/branding") return ok({ brand_text: "诊断站" });
+      return NOT_FOUND;
+    });
+
+    window.aichatDesktop = createMockDesktopBridge({
+      servers: serversBridge([profile], profile.id),
+      auth: {
+        hasToken: vi.fn().mockResolvedValue(false),
+        getCredentialStatus: vi.fn().mockResolvedValue({ status: "decrypt_failed" }),
+        ensureFreshSession: vi.fn().mockResolvedValue({ status: "skipped" }),
+        clearToken: vi.fn().mockResolvedValue(undefined),
+        onUnauthorized: vi.fn(() => () => {}),
+      },
+      api: apiBridge(request),
+    });
+
+    const { unmount } = render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("系统凭据存储无法解密已保存的登录信息");
+    });
+    unmount();
+
+    // Unreadable credential file shows RestoreFailureView with Retry instead of dropping to AuthScreen
+    window.aichatDesktop = createMockDesktopBridge({
+      servers: serversBridge([profile], profile.id),
+      auth: {
+        hasToken: vi.fn().mockResolvedValue(false),
+        getCredentialStatus: vi.fn().mockResolvedValue({ status: "unreadable" }),
+        ensureFreshSession: vi.fn().mockResolvedValue({ status: "transient_error" }),
+        clearToken: vi.fn().mockResolvedValue(undefined),
+        onUnauthorized: vi.fn(() => () => {}),
+      },
+      api: apiBridge(request),
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "无法验证登录状态" })).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+  });
+
+  it("shows unauthorized reason banner on AuthScreen and calls ensureFreshSession on window focus", async () => {
+    const profile = makeProfile("srv-focus", "https://focus.example.com", "聚焦站");
+    const callbacks: {
+      onFocus?: () => void;
+      onUnauthorized?: (event: {
+        profileId: string;
+        cleared: boolean;
+        reason?: "expired" | "revoked";
+      }) => void;
+    } = {};
+    const ensureFreshSession = vi.fn().mockResolvedValue({ status: "fresh" });
+
+    const request = vi.fn(async (req: { path: string }) => {
+      if (req.path === "/api/settings/branding") return ok({ brand_text: "聚焦站" });
+      if (req.path === "/api/auth/me") return ok(alice);
+      if (req.path.startsWith("/api/sessions?")) return ok(emptySessions());
+      if (req.path === "/api/catalog/models") return ok([]);
+      if (req.path === "/api/settings/system") return ok({});
+      return NOT_FOUND;
+    });
+
+    window.aichatDesktop = createMockDesktopBridge({
+      window: {
+        setTheme: vi.fn().mockResolvedValue(undefined),
+        openMoreMenu: vi.fn().mockResolvedValue(undefined),
+        onMenuState: vi.fn(() => () => {}),
+        onCommand: vi.fn(() => () => {}),
+        onFocus: vi.fn((cb) => {
+          callbacks.onFocus = cb;
+          return () => {};
+        }),
+      },
+      servers: serversBridge([profile], profile.id),
+      auth: {
+        hasToken: vi.fn().mockResolvedValue(true),
+        getCredentialStatus: vi.fn().mockResolvedValue({ status: "present", hasRefreshToken: true }),
+        ensureFreshSession,
+        clearToken: vi.fn().mockResolvedValue(undefined),
+        onUnauthorized: vi.fn((cb) => {
+          callbacks.onUnauthorized = cb as typeof callbacks.onUnauthorized;
+          return () => {};
+        }),
+      },
+      api: apiBridge(request),
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: /欢迎使用/ })).toBeInTheDocument();
+    });
+    expect(ensureFreshSession).toHaveBeenCalledWith(profile.id);
+
+    act(() => {
+      callbacks.onFocus?.();
+    });
+    await waitFor(() => {
+      expect(ensureFreshSession).toHaveBeenCalledTimes(2);
+    });
+
+    act(() => {
+      callbacks.onUnauthorized?.({ profileId: profile.id, cleared: true, reason: "revoked" });
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "登录到 聚焦站" })).toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent("当前设备会话已被注销，请重新登录。");
+    });
   });
 });

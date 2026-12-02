@@ -70,6 +70,8 @@ type AuthScreenProps = {
   endpoint: string;
   serverName?: string;
   brandName?: string | null;
+  noticeMessage?: string | null;
+  onDismissNotice?: () => void;
   onAuthenticated: (session: AuthSession) => Promise<void> | void;
   onEditEndpoint: () => void;
   theme: AppTheme;
@@ -80,6 +82,8 @@ export function AuthScreen({
   endpoint,
   serverName,
   brandName = null,
+  noticeMessage = null,
+  onDismissNotice,
   onAuthenticated,
   onEditEndpoint,
   theme,
@@ -105,6 +109,7 @@ export function AuthScreen({
 
     setErrorMessage(null);
     setInfoMessage(null);
+    onDismissNotice?.();
     setIsSubmitting(true);
 
     try {
@@ -172,6 +177,7 @@ export function AuthScreen({
             setMode(next);
             setErrorMessage(null);
             setInfoMessage(null);
+            onDismissNotice?.();
           }}
           options={[
             { value: "login", label: "登录账号" },
@@ -258,7 +264,7 @@ export function AuthScreen({
               </View>
             ) : null}
 
-            {infoMessage ? (
+            {infoMessage ?? noticeMessage ? (
               <View
                 accessibilityLiveRegion="polite"
                 style={[
@@ -267,7 +273,7 @@ export function AuthScreen({
                 ]}
               >
                 <Text style={[styles.bannerText, { color: theme.signalText }]}>
-                  {infoMessage}
+                  {infoMessage ?? noticeMessage}
                 </Text>
               </View>
             ) : null}

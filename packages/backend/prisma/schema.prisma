@@ -43,9 +43,32 @@ model User {
   promptTemplates       PromptTemplate[]
   ownedSkills           Skill[]                @relation("UserOwnedSkills")
   decidedSkillApprovals SkillApprovalRequest[] @relation("UserDecidedSkillApprovals")
+  authSessions          AuthSession[]
 
   @@index([status])
   @@map("users")
+}
+
+model AuthSession {
+  id                      String    @id @default(uuid())
+  userId                  Int
+  clientType              String    // 'web' | 'desktop' | 'mobile'
+  deviceName              String?
+  userAgent               String?
+  ipAddress               String?
+  tokenHash               String    @unique
+  previousTokenHash       String?   @unique
+  previousTokenValidUntil DateTime?
+  createdAt               DateTime  @default(now())
+  lastUsedAt              DateTime  @default(now())
+  expiresAt               DateTime
+  revokedAt               DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+  @@map("auth_sessions")
 }
 
 // 2. 聊天会话表

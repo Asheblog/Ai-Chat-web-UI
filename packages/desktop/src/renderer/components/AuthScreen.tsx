@@ -7,11 +7,18 @@ import { Button, SegmentedControl, SurfaceCard } from "./common/Primitives";
 
 export type AuthMode = "login" | "register";
 
+export type AuthScreenNotice = {
+  tone: "info" | "error";
+  message: string;
+};
+
 export function AuthScreen({
   apiClient,
   endpoint,
   serverName,
   brandName = null,
+  sessionNotice = null,
+  onDismissSessionNotice,
   onAuthenticated,
   onEditEndpoint,
 }: {
@@ -19,6 +26,8 @@ export function AuthScreen({
   endpoint: string;
   serverName?: string;
   brandName?: string | null;
+  sessionNotice?: AuthScreenNotice | null;
+  onDismissSessionNotice?: () => void;
   onAuthenticated: (session: AuthSession) => Promise<void> | void;
   onEditEndpoint: () => void;
 }) {
@@ -39,6 +48,7 @@ export function AuthScreen({
       return;
     }
 
+    onDismissSessionNotice?.();
     setErrorMessage(null);
     setInfoMessage(null);
     setIsSubmitting(true);
@@ -155,6 +165,17 @@ export function AuthScreen({
             {infoMessage ? (
               <div className="notice-banner notice-banner--info" role="status">
                 <span>{infoMessage}</span>
+              </div>
+            ) : null}
+
+            {!errorMessage && !infoMessage && sessionNotice ? (
+              <div
+                className={`notice-banner ${
+                  sessionNotice.tone === "error" ? "notice-banner--error" : "notice-banner--info"
+                }`}
+                role={sessionNotice.tone === "error" ? "alert" : "status"}
+              >
+                <span>{sessionNotice.message}</span>
               </div>
             ) : null}
 

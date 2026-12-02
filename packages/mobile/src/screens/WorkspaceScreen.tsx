@@ -35,6 +35,8 @@ type WorkspaceScreenProps = {
   activeServer: ServerProfile | null;
   preferences: MobilePreferences;
   isLoggingOut: boolean;
+  persistenceWarning?: string | null;
+  onDismissPersistenceWarning?: () => void;
   onUpdatePreferences: (patch: Partial<MobilePreferences>) => void;
   onOpenServers: () => void;
   onLogout: () => void;
@@ -46,6 +48,8 @@ export function WorkspaceScreen({
   activeServer,
   preferences,
   isLoggingOut,
+  persistenceWarning = null,
+  onDismissPersistenceWarning,
   onUpdatePreferences,
   onOpenServers,
   onLogout,
@@ -504,6 +508,39 @@ export function WorkspaceScreen({
         ) : null}
 
         <View style={styles.mainStage}>
+          {persistenceWarning ? (
+            <View
+              accessibilityLiveRegion="polite"
+              accessibilityRole="alert"
+              style={[
+                styles.errorBanner,
+                {
+                  backgroundColor: theme.warningSurface,
+                  borderBottomColor: theme.warning,
+                },
+              ]}
+            >
+              <MaterialCommunityIcons
+                color={theme.warning}
+                name="shield-alert-outline"
+                size={16}
+              />
+              <Text style={[styles.errorBannerText, { color: theme.warning }]}>
+                {persistenceWarning}
+              </Text>
+              {onDismissPersistenceWarning ? (
+                <Pressable
+                  accessibilityLabel="关闭存储提醒"
+                  accessibilityRole="button"
+                  onPress={onDismissPersistenceWarning}
+                  style={styles.bannerAction}
+                >
+                  <MaterialCommunityIcons color={theme.warning} name="close" size={16} />
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+
           {errorMessage && !isTabletSplit && !drawerOpen ? (
             <View
               accessibilityLiveRegion="polite"

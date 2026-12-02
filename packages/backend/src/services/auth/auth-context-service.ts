@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { PrismaClient } from '@prisma/client'
-import type { Actor, AnonymousActor, JWTPayload, UserActor } from '../../types'
+import type { Actor, AnonymousActor, AuthErrorCode, JWTPayload, UserActor } from '../../types'
 import { prisma as defaultPrisma } from '../../db'
 import {
   AuthUtils as defaultAuthUtils,
@@ -8,39 +8,42 @@ import {
   shouldRenewAuthToken,
 } from '../../utils/auth'
 import { getQuotaPolicy as defaultGetQuotaPolicy } from '../settings/legacy-utils'
+import type { AuthSessionService } from './auth-session-service'
 
 const ANON_KEY_REGEX = /^[a-zA-Z0-9_-]{10,128}$/
 
 export interface AuthContextResult {
   actor: Actor | null
   status?: number
+  code?: AuthErrorCode
   error?: string
   clearAuth?: boolean
+  clearRefreshAuth?: boolean
   clearAnon?: boolean
   anonCookie?: { key: string; retentionDays: number } | null
-  /** 滑动续期后的新令牌；中间件负责写回 Cookie */
+  /** 滑动续期后的新令牌；中间件负责写回 Cookie（仅用于无 sid 的旧令牌兼容） */
   authCookie?: { token: string; maxAge: number } | null
-}
-
-export interface AuthContextServiceDeps {
-  prisma?: PrismaClient
-  authUtils?: Pick<
-    typeof defaultAuthUtils,
-    'extractTokenFromHeader' | 'verifyToken' | 'generateToken'
-  >
-  getQuotaPolicy?: typeof defaultGetQuotaPolicy
-  randomBytesFn?: typeof randomBytes
-  now?: () => Date
 }
 
 type AuthContextUtils = Pick<
   typeof defaultAuthUtils,
   'extractTokenFromHeader' | 'verifyToken' | 'generateToken'
->
+> &
+  Partial<Pick<typeof defaultAuthUtils, 'verifyTokenDetailed'>>
+
+export interface AuthContextServiceDeps {
+  prisma?: PrismaClient
+  authUtils?: AuthContextUtils
+  authSessionService?: Pick<AuthSessionService, 'isSessionActive'>
+  getQuotaPolicy?: typeof defaultGetQuotaPolicy
+  randomBytesFn?: typeof randomBytes
+  now?: () => Date
+}
 
 export class AuthContextService {
   private prisma: PrismaClient
   private authUtils: AuthContextUtils
+  private authSessionService?: Pick<AuthSessionService, 'isSessionActive'>
   private getQuotaPolicy: typeof defaultGetQuotaPolicy
   private randomBytesFn: typeof randomBytes
   private now: () => Date
@@ -48,6 +51,7 @@ export class AuthContextService {
   constructor(deps: AuthContextServiceDeps = {}) {
     this.prisma = deps.prisma ?? defaultPrisma
     this.authUtils = deps.authUtils ?? defaultAuthUtils
+    this.authSessionService = deps.authSessionService
     this.getQuotaPolicy = deps.getQuotaPolicy ?? defaultGetQuotaPolicy
     this.randomBytesFn = deps.randomBytesFn ?? randomBytes
     this.now = deps.now ?? (() => new Date())
@@ -55,6 +59,41 @@ export class AuthContextService {
 
   resolveToken(header?: string | null, cookie?: string | null) {
     return this.authUtils.extractTokenFromHeader(header ?? undefined) || cookie || null
+  }
+
+  private verifyAccessToken(
+    token: string,
+  ): { ok: true; payload: JWTPayload } | { ok: false; reason: 'expired' | 'invalid' } {
+    if (typeof this.authUtils.verifyTokenDetailed === 'function') {
+      return this.authUtils.verifyTokenDetailed(token)
+    }
+    const decoded = this.authUtils.verifyToken(token)
+    return decoded
+      ? { ok: true, payload: decoded }
+      : { ok: false, reason: 'invalid' }
+  }
+
+  private async verifySessionActive(sessionId: string, userId: number): Promise<boolean> {
+    if (this.authSessionService) {
+      return this.authSessionService.isSessionActive(sessionId, userId)
+    }
+    const repo = (this.prisma as unknown as {
+      authSession?: { findUnique?: (args: any) => Promise<any> }
+    })?.authSession
+    if (!repo || typeof repo.findUnique !== 'function') {
+      return true
+    }
+    const row = await repo.findUnique({
+      where: { id: sessionId },
+      select: {
+        id: true,
+        userId: true,
+        revokedAt: true,
+        expiresAt: true,
+      },
+    })
+    const now = this.now()
+    return Boolean(row && row.userId === userId && row.revokedAt === null && row.expiresAt > now)
   }
 
   async resolveActor(params: {
@@ -65,10 +104,27 @@ export class AuthContextService {
     const token = this.resolveToken(params.authHeader, params.authCookie)
 
     if (token) {
-      const payload = this.authUtils.verifyToken(token)
-      if (!payload) {
-        return { actor: null, status: 401, error: 'Invalid or expired token', clearAuth: true }
+      const verified = this.verifyAccessToken(token)
+      if (!verified.ok) {
+        if (verified.reason === 'expired') {
+          return {
+            actor: null,
+            status: 401,
+            code: 'AUTH_TOKEN_EXPIRED',
+            error: 'Access token expired',
+            clearAuth: true,
+          }
+        }
+        return {
+          actor: null,
+          status: 401,
+          code: 'AUTH_TOKEN_INVALID',
+          error: 'Invalid or expired token',
+          clearAuth: true,
+        }
       }
+
+      const payload = verified.payload
       const user = await this.prisma.user.findUnique({
         where: { id: payload.userId },
         select: {
@@ -85,18 +141,50 @@ export class AuthContextService {
         },
       })
       if (!user) {
-        return { actor: null, status: 401, error: 'User not found', clearAuth: true }
+        return {
+          actor: null,
+          status: 401,
+          code: 'AUTH_TOKEN_INVALID',
+          error: 'User not found',
+          clearAuth: true,
+          clearRefreshAuth: true,
+        }
       }
       if (user.status !== 'ACTIVE') {
-        const error = user.status === 'PENDING' ? 'Account pending approval' : 'Account disabled'
-        return { actor: null, status: user.status === 'PENDING' ? 423 : 403, error, clearAuth: true }
+        const isPending = user.status === 'PENDING'
+        const error = isPending ? 'Account pending approval' : 'Account disabled'
+        return {
+          actor: null,
+          status: isPending ? 423 : 403,
+          code: isPending ? 'AUTH_ACCOUNT_PENDING' : 'AUTH_ACCOUNT_DISABLED',
+          error,
+          clearAuth: true,
+          clearRefreshAuth: true,
+        }
       }
+
+      const sessionId = typeof payload.sid === 'string' && payload.sid.trim() ? payload.sid.trim() : null
+      if (sessionId) {
+        const sessionActive = await this.verifySessionActive(sessionId, user.id)
+        if (!sessionActive) {
+          return {
+            actor: null,
+            status: 401,
+            code: 'AUTH_SESSION_REVOKED',
+            error: 'Session has been revoked',
+            clearAuth: true,
+            clearRefreshAuth: true,
+          }
+        }
+      }
+
       return {
         actor: this.buildUserActor({
           id: user.id,
           username: user.username,
           role: user.role as 'ADMIN' | 'USER',
           status: user.status as 'PENDING' | 'ACTIVE' | 'DISABLED',
+          sessionId,
           preferredModel: {
             modelId: user.preferredModelId ?? null,
             connectionId: user.preferredConnectionId ?? null,
@@ -106,17 +194,26 @@ export class AuthContextService {
           personalPrompt: user.personalPrompt ?? null,
           contextEnabled: user.contextEnabled ?? true,
         }),
-        authCookie: this.renewAuthCookie(payload, {
-          id: user.id,
-          username: user.username,
-          role: user.role,
-        }),
+        // 带 sid 的双令牌会话通过 /api/auth/refresh 显式刷新；仅无 sid 旧令牌保留 Cookie 滑动续期兼容
+        authCookie: sessionId
+          ? null
+          : this.renewAuthCookie(payload, {
+              id: user.id,
+              username: user.username,
+              role: user.role,
+            }),
       }
     }
 
     const quotaPolicy = await this.getQuotaPolicy()
     if (quotaPolicy.anonymousDailyQuota <= 0) {
-      return { actor: null, status: 401, error: 'Anonymous access is disabled', clearAnon: true }
+      return {
+        actor: null,
+        status: 401,
+        code: 'AUTH_TOKEN_MISSING',
+        error: 'Anonymous access is disabled',
+        clearAnon: true,
+      }
     }
 
     const anonKey = this.normalizeAnonKey(params.anonCookie) ?? this.generateAnonKey()
@@ -128,8 +225,8 @@ export class AuthContextService {
   }
 
   /**
-   * 滑动续期：令牌剩余寿命不足半个 TTL 时重签，使活跃用户不会在 24h 处被踢。
-   * 续签失败不阻断本次请求，交给下一个请求重试。
+   * 滑动续期（仅用于无 sid 的旧版 Cookie 令牌过渡兼容）：
+   * 令牌剩余寿命不足半个 TTL 时重签；续签失败不阻断本次请求。
    */
   private renewAuthCookie(
     payload: JWTPayload,
@@ -155,6 +252,7 @@ export class AuthContextService {
     username: string
     role: 'ADMIN' | 'USER'
     status: 'PENDING' | 'ACTIVE' | 'DISABLED'
+    sessionId?: string | null
     preferredModel?: { modelId: string | null; connectionId: number | null; rawId: string | null } | null
     avatarPath?: string | null
     personalPrompt?: string | null
@@ -167,6 +265,7 @@ export class AuthContextService {
       role: payload.role,
       status: payload.status,
       identifier: `user:${payload.id}`,
+      sessionId: payload.sessionId ?? null,
       preferredModel: payload.preferredModel ?? null,
       avatarPath: payload.avatarPath ?? null,
       personalPrompt: payload.personalPrompt ?? null,

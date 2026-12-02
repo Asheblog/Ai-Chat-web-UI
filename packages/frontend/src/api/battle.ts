@@ -1,4 +1,9 @@
-import { apiHttpClient, DEFAULT_API_BASE_URL, handleUnauthorizedRedirect } from '@/api/http'
+import {
+  apiHttpClient,
+  DEFAULT_API_BASE_URL,
+  fetchWithWebAuthRefresh,
+  handleUnauthorizedRedirect,
+} from '@/api/http'
 import { readSseStream } from '@aichat/shared/sse-reader'
 import type {
   ApiResponse,
@@ -62,43 +67,48 @@ const buildValidationMessage = (payload: any): string | null => {
   return null
 }
 
-export async function* streamBattle(
-  payload: BattleStreamPayload,
+async function* streamBattleSse<TEvent extends { type?: string }>(
+  path: string,
+  payload: unknown,
+  completeEventType: string,
   options?: { signal?: AbortSignal },
-): AsyncGenerator<BattleStreamEvent, void, unknown> {
+): AsyncGenerator<TEvent, void, unknown> {
   let response: Response
   try {
-    response = await fetch(`${DEFAULT_API_BASE_URL}/battle/stream`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
+    response = await fetchWithWebAuthRefresh(
+      () =>
+        fetch(`${DEFAULT_API_BASE_URL}${path}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream',
+          },
+          body: JSON.stringify(payload),
+          credentials: 'include',
+          signal: options?.signal,
+        }),
+      {
+        baseURL: DEFAULT_API_BASE_URL,
+        onUnauthorized: handleUnauthorizedRedirect,
+        signal: options?.signal,
       },
-      body: JSON.stringify(payload),
-      credentials: 'include',
-      signal: options?.signal,
-    })
+    )
   } catch (error: any) {
-    if (options?.signal?.aborted) return
+    if (options?.signal?.aborted || error?.name === 'AbortError') return
     throw error
   }
 
-  if (response.status === 401) {
-    handleUnauthorizedRedirect()
-    throw new Error('Unauthorized')
-  }
-
   if (!response.ok) {
-    let payload: any = null
+    let errPayload: any = null
     try {
-      payload = await response.json()
+      errPayload = await response.json()
     } catch {
       // ignore
     }
-    const detail = buildValidationMessage(payload)
+    const detail = buildValidationMessage(errPayload)
     const error: any = new Error(detail || `HTTP error ${response.status}`)
     error.status = response.status
-    error.payload = payload
+    error.payload = errPayload
     throw error
   }
 
@@ -120,8 +130,8 @@ export async function* streamBattle(
         return
       }
       try {
-        const parsed = JSON.parse(payloadRaw) as BattleStreamEvent
-        if (parsed?.type === 'complete') {
+        const parsed = JSON.parse(payloadRaw) as TEvent
+        if (parsed?.type === completeEventType) {
           completed = true
         }
         if (parsed) {
@@ -146,6 +156,13 @@ export async function* streamBattle(
     error.code = 'STREAM_INCOMPLETE'
     throw error
   }
+}
+
+export async function* streamBattle(
+  payload: BattleStreamPayload,
+  options?: { signal?: AbortSignal },
+): AsyncGenerator<BattleStreamEvent, void, unknown> {
+  yield* streamBattleSse<BattleStreamEvent>('/battle/stream', payload, 'complete', options)
 }
 
 export const listBattleRuns = async (params?: { page?: number; limit?: number }) => {
@@ -240,85 +257,11 @@ export async function* rejudgeWithNewAnswer(
   payload: RejudgePayload,
   options?: { signal?: AbortSignal },
 ): AsyncGenerator<RejudgeStreamEvent, void, unknown> {
-  let response: Response
-  try {
-    response = await fetch(`${DEFAULT_API_BASE_URL}/battle/runs/${runId}/rejudge`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
-      },
-      body: JSON.stringify(payload),
-      credentials: 'include',
-      signal: options?.signal,
-    })
-  } catch (error: any) {
-    if (options?.signal?.aborted) return
-    throw error
-  }
-
-  if (response.status === 401) {
-    handleUnauthorizedRedirect()
-    throw new Error('Unauthorized')
-  }
-
-  if (!response.ok) {
-    let errPayload: any = null
-    try {
-      errPayload = await response.json()
-    } catch {
-      // ignore
-    }
-    const detail = buildValidationMessage(errPayload)
-    const error: any = new Error(detail || `HTTP error ${response.status}`)
-    error.status = response.status
-    error.payload = errPayload
-    throw error
-  }
-
-  let completed = false
-  let aborted = false
-  const onAbort = () => {
-    aborted = true
-  }
-  options?.signal?.addEventListener('abort', onAbort)
-
-  try {
-    for await (const line of readSseStream(response)) {
-      if (!line || line.startsWith(':')) continue
-      if (!line.startsWith('data:')) continue
-      const payloadRaw = line.slice(5).trimStart()
-      if (!payloadRaw) continue
-      if (payloadRaw === '[DONE]') {
-        completed = true
-        return
-      }
-      try {
-        const parsed = JSON.parse(payloadRaw) as RejudgeStreamEvent
-        if (parsed?.type === 'rejudge_complete') {
-          completed = true
-        }
-        if (parsed) {
-          yield parsed
-        }
-      } catch {
-        // ignore malformed chunks
-      }
-    }
-  } catch (error: any) {
-    if (options?.signal?.aborted || aborted || error?.name === 'AbortError') {
-      return
-    }
-    throw error
-  } finally {
-    options?.signal?.removeEventListener('abort', onAbort)
-  }
-
-  if (!completed) {
-    if (options?.signal?.aborted || aborted) return
-    const error: any = new Error('Stream closed before completion')
-    error.code = 'STREAM_INCOMPLETE'
-    throw error
-  }
+  yield* streamBattleSse<RejudgeStreamEvent>(
+    `/battle/runs/${runId}/rejudge`,
+    payload,
+    'rejudge_complete',
+    options,
+  )
 }
 

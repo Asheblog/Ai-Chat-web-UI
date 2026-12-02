@@ -8,10 +8,16 @@ import {
 } from '../utils/profile-images'
 import { authContextService as defaultAuthContextService } from '../services/auth/auth-context-service'
 import { getAppConfig, type AppConfig } from '../config/app-config'
-import { AUTH_TOKEN_COOKIE, buildAuthTokenCookieOptions } from '../utils/auth'
+import {
+  AUTH_REFRESH_COOKIE,
+  AUTH_TOKEN_COOKIE,
+  buildAuthTokenCookieOptions,
+} from '../utils/auth'
 
 const ANON_COOKIE_KEY = 'anon_key'
 const COOKIE_PATH_ROOT: Parameters<typeof deleteCookie>[2] = { path: '/' }
+const COOKIE_PATH_AUTH: Parameters<typeof deleteCookie>[2] = { path: '/api/auth' }
+
 export interface AuthMiddlewareDeps {
   config?: AppConfig
   authContextService?: typeof defaultAuthContextService
@@ -42,9 +48,9 @@ const ensureAnonCookie = (c: Context, key: string, retentionDays: number, secure
 
 export const createAuthMiddleware = (deps: AuthMiddlewareDeps = {}) => {
   const appConfig = deps.config ?? getAppConfig()
-  const ctxSvc = deps.authContextService ?? defaultAuthContextService
 
   const actorMiddleware = async (c: Context, next: Next) => {
+    const ctxSvc = deps.authContextService ?? defaultAuthContextService
     const authHeader = c.req.header('Authorization')
     let authCookie: string | null = null
     let anonCookie: string | null = null
@@ -62,15 +68,29 @@ export const createAuthMiddleware = (deps: AuthMiddlewareDeps = {}) => {
     })
     if (!result.actor) {
       if (result.clearAuth) {
-        try { deleteCookie(c, AUTH_TOKEN_COOKIE, COOKIE_PATH_ROOT) } catch {}
+        try {
+          deleteCookie(c, AUTH_TOKEN_COOKIE, COOKIE_PATH_ROOT)
+        } catch {}
+      }
+      if (result.clearRefreshAuth) {
+        try {
+          deleteCookie(c, AUTH_REFRESH_COOKIE, COOKIE_PATH_AUTH)
+        } catch {}
       }
       if (result.clearAnon) {
-        try { deleteCookie(c, ANON_COOKIE_KEY, COOKIE_PATH_ROOT) } catch {}
+        try {
+          deleteCookie(c, ANON_COOKIE_KEY, COOKIE_PATH_ROOT)
+        } catch {}
+      }
+      const errorBody = {
+        success: false,
+        ...(result.code ? { code: result.code } : {}),
+        error: result.error ?? (result.status === 401 ? 'Unauthorized' : 'Forbidden'),
       }
       if (result.status === 401) {
-        return c.json({ success: false, error: result.error ?? 'Unauthorized' }, 401)
+        return c.json(errorBody, 401)
       }
-      return c.json({ success: false, error: result.error ?? 'Forbidden' }, toContentfulStatus(result.status ?? 403))
+      return c.json(errorBody, toContentfulStatus(result.status ?? 403))
     }
 
     c.set('actor', result.actor)
@@ -85,7 +105,7 @@ export const createAuthMiddleware = (deps: AuthMiddlewareDeps = {}) => {
         status: result.actor.status,
         avatarUrl: avatarUrl ?? null,
       })
-      // 滑动续期：接近过期时把新令牌写回 Cookie，活跃会话不会在 TTL 处被踢
+      // 滑动续期（仅旧版无 sid 令牌回退）：接近过期时把新令牌写回 Cookie
       if (result.authCookie) {
         try {
           setCookie(
@@ -97,7 +117,12 @@ export const createAuthMiddleware = (deps: AuthMiddlewareDeps = {}) => {
         } catch {}
       }
     } else if (result.anonCookie) {
-      ensureAnonCookie(c, result.anonCookie.key, result.anonCookie.retentionDays, appConfig.server.cookieSecure)
+      ensureAnonCookie(
+        c,
+        result.anonCookie.key,
+        result.anonCookie.retentionDays,
+        appConfig.server.cookieSecure,
+      )
     }
 
     await next()
@@ -106,10 +131,14 @@ export const createAuthMiddleware = (deps: AuthMiddlewareDeps = {}) => {
   const requireUserActor = async (c: Context, next: Next) => {
     const actor = c.get('actor') as Actor | undefined
     if (!actor || actor.type !== 'user') {
-      return c.json({
-        success: false,
-        error: 'Authentication required',
-      }, 401)
+      return c.json(
+        {
+          success: false,
+          code: 'AUTH_TOKEN_MISSING',
+          error: 'Authentication required',
+        },
+        401,
+      )
     }
     await next()
   }
@@ -119,10 +148,13 @@ export const createAuthMiddleware = (deps: AuthMiddlewareDeps = {}) => {
     const actor = c.get('actor') as Actor | undefined
 
     if (!actor || actor.type !== 'user' || actor.role !== 'ADMIN') {
-      return c.json({
-        success: false,
-        error: 'Admin access required',
-      }, 403)
+      return c.json(
+        {
+          success: false,
+          error: 'Admin access required',
+        },
+        403,
+      )
     }
 
     await next()

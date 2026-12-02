@@ -14,6 +14,9 @@ const buildService = () => {
     usageQuota: {
       upsert: jest.fn(),
     },
+    authSession: {
+      updateMany: jest.fn(),
+    },
   }
 
   const authUtils = {
@@ -87,5 +90,40 @@ describe('UserService', () => {
       }),
     )
     expect(result.quota).toBe(quotaSnapshot)
+  })
+
+  it('revokes all active AuthSessions when disabling a user', async () => {
+    const { prisma, service } = buildService()
+    prisma.user.findUnique.mockResolvedValueOnce({
+      id: 8,
+      status: 'ACTIVE',
+      role: 'USER',
+    })
+    prisma.user.update.mockResolvedValueOnce({
+      id: 8,
+      username: 'target',
+      role: 'USER',
+      status: 'DISABLED',
+    })
+
+    await service.updateStatus(8, 'DISABLED', 'policy violation', 1)
+
+    expect(prisma.authSession.updateMany).toHaveBeenCalledWith({
+      where: { userId: 8, revokedAt: null },
+      data: { revokedAt: new Date('2024-01-01T00:00:00Z') },
+    })
+  })
+
+  it('revokes all active AuthSessions when resetting a user password', async () => {
+    const { prisma, service } = buildService()
+    prisma.user.findUnique.mockResolvedValueOnce({ id: 9 })
+    prisma.user.update.mockResolvedValueOnce({})
+
+    await service.resetPassword(9, 'NewPass123', 1)
+
+    expect(prisma.authSession.updateMany).toHaveBeenCalledWith({
+      where: { userId: 9, revokedAt: null },
+      data: { revokedAt: new Date('2024-01-01T00:00:00Z') },
+    })
   })
 })

@@ -16,6 +16,7 @@ import { SessionService } from '../services/sessions/session-service'
 import { UserService } from '../services/users/user-service'
 import { AuthService } from '../services/auth/auth-service'
 import { AuthContextService } from '../services/auth/auth-context-service'
+import { AuthSessionService } from '../services/auth/auth-session-service'
 import { QuotaService } from '../services/quota/quota-service'
 import { TokenizerService } from '../services/tokenizer/tokenizer-service'
 import { ContextWindowService } from '../services/context/context-window-service'
@@ -107,6 +108,7 @@ export interface AppContainerDeps {
   userService?: UserService
   authService?: AuthService
   authContextService?: AuthContextService
+  authSessionService?: AuthSessionService
   quotaService?: QuotaService
   tokenizerService?: TokenizerService
   contextWindowService?: ContextWindowService
@@ -165,6 +167,7 @@ export class AppContainer {
   readonly userService: UserService
   readonly authService: AuthService
   readonly authContextService: AuthContextService
+  readonly authSessionService: AuthSessionService
   readonly quotaService: QuotaService
   readonly tokenizerService: TokenizerService
   readonly contextWindowService: ContextWindowService
@@ -483,11 +486,20 @@ export class AppContainer {
       })
     registry.register(SERVICE_KEYS.userService, this.userService)
 
+    this.authSessionService =
+      deps.authSessionService ??
+      new AuthSessionService({
+        prisma: this.context.prisma,
+        authUtils: AuthUtils,
+      })
+    registry.register(SERVICE_KEYS.authSessionService, this.authSessionService)
+
     this.authContextService =
       deps.authContextService ??
       new AuthContextService({
         prisma: this.context.prisma,
         authUtils: AuthUtils,
+        authSessionService: this.authSessionService,
         getQuotaPolicy,
       })
     registry.register(SERVICE_KEYS.authContextService, this.authContextService)
@@ -497,6 +509,7 @@ export class AppContainer {
       new AuthService({
         prisma: this.context.prisma,
         authUtils: AuthUtils,
+        authSessionService: this.authSessionService,
         inspectActorQuota: (actor, options) => this.quotaService.inspectActorQuota(actor, options as any),
       })
     registry.register(SERVICE_KEYS.authService, this.authService)

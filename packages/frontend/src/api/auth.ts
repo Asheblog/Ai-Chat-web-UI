@@ -9,11 +9,14 @@ import type {
 
 const client = apiHttpClient
 
+const WEB_CLIENT_HEADERS = { 'X-Client-Type': 'web' } as const
+
 export const login = async (username: string, password: string) => {
-  const response = await client.post<ApiResponse<AuthResponse>>('/auth/login', {
-    username,
-    password,
-  })
+  const response = await client.post<ApiResponse<AuthResponse>>(
+    '/auth/login',
+    { username, password },
+    { headers: WEB_CLIENT_HEADERS },
+  )
   const { data } = response.data
   if (!data) {
     throw new Error('Invalid login response')
@@ -22,10 +25,11 @@ export const login = async (username: string, password: string) => {
 }
 
 export const register = async (username: string, password: string) => {
-  const response = await client.post<ApiResponse<RegisterResponse>>('/auth/register', {
-    username,
-    password,
-  })
+  const response = await client.post<ApiResponse<RegisterResponse>>(
+    '/auth/register',
+    { username, password },
+    { headers: WEB_CLIENT_HEADERS },
+  )
   const { data } = response.data
   if (!data) {
     throw new Error('Invalid register response')

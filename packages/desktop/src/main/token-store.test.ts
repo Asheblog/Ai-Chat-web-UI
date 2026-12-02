@@ -1,7 +1,7 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   classifyTokenStoreReadFailure,
   createTokenStore,
@@ -237,5 +237,189 @@ describe("token-store", () => {
       "utf8",
     );
     expect(await store.getToken("server-a")).toBeNull();
+    expect(await store.getCredentialStatus("server-a")).toEqual({ status: "decrypt_failed" });
+  });
+
+  it("saves and reads v2 dual-token credentials and preserves v1 legacy string compatibility", async () => {
+    const dir = await makeTempDir();
+    const filePath = join(dir, "auth-tokens.json");
+
+    // Seed a v1 raw JWT string encrypted via safeStorage
+    await writeFile(
+      filePath,
+      JSON.stringify({
+        version: 1,
+        tokens: {
+          "legacy-srv": {
+            mode: "safeStorage",
+            value: Buffer.from("enc:eyJhbGciOiJIUzI1NiJ9.legacy.sig", "utf8").toString("base64"),
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const store = createTokenStore({ filePath, crypto: createMockSafeStorage() });
+    expect(await store.getCredentials("legacy-srv")).toEqual({
+      accessToken: "eyJhbGciOiJIUzI1NiJ9.legacy.sig",
+      refreshToken: null,
+      accessExpiresAt: null,
+      refreshExpiresAt: null,
+      sessionId: null,
+    });
+    expect(await store.getCredentialStatus("legacy-srv")).toEqual({
+      status: "present",
+      hasRefreshToken: false,
+    });
+
+    await store.setCredentials("v2-srv", {
+      accessToken: "access-1",
+      refreshToken: "refresh-1",
+      accessExpiresAt: "2026-12-03T00:00:00.000Z",
+      refreshExpiresAt: "2027-01-01T00:00:00.000Z",
+      sessionId: "sess-1",
+    });
+
+    expect(await store.getToken("v2-srv")).toBe("access-1");
+    expect(await store.getCredentials("v2-srv")).toEqual({
+      accessToken: "access-1",
+      refreshToken: "refresh-1",
+      accessExpiresAt: "2026-12-03T00:00:00.000Z",
+      refreshExpiresAt: "2027-01-01T00:00:00.000Z",
+      sessionId: "sess-1",
+    });
+    expect(await store.getCredentialStatus("v2-srv")).toEqual({
+      status: "present",
+      hasRefreshToken: true,
+    });
+    expect(await store.getCredentialStatus("unknown-srv")).toEqual({ status: "missing" });
+
+    // Confirm secrets never appear in plaintext on disk
+    const rawDisk = await readFile(filePath, "utf8");
+    expect(rawDisk).not.toContain("access-1");
+    expect(rawDisk).not.toContain("refresh-1");
+  });
+
+  it("distinguishes unreadable and encryption_unavailable statuses in getCredentialStatus", async () => {
+    const dir = await makeTempDir();
+    const unreadablePath = join(dir, "unreadable.json");
+    await mkdir(unreadablePath);
+    const unreadableStore = createTokenStore({
+      filePath: unreadablePath,
+      crypto: createMockSafeStorage(),
+      retryDelaysMs: [0, 0, 0],
+    });
+    expect(await unreadableStore.getCredentialStatus("server-a")).toEqual({
+      status: "unreadable",
+    });
+
+    const encPath = join(dir, "encrypted.json");
+    const writer = createTokenStore({ filePath: encPath, crypto: createMockSafeStorage() });
+    await writer.setCredentials("server-a", {
+      accessToken: "access-1",
+      refreshToken: "refresh-1",
+    });
+
+    const unavailableReader = createTokenStore({
+      filePath: encPath,
+      crypto: createUnavailableCrypto(),
+    });
+    expect(await unavailableReader.getCredentialStatus("server-a")).toEqual({
+      status: "encryption_unavailable",
+    });
+    expect(await unavailableReader.getCredentialStatus("never-logged-in")).toEqual({
+      status: "missing",
+    });
+  });
+
+  it("updates credentials atomically via updateCredentialsIfCurrent and preserves refreshToken when omitted", async () => {
+    const dir = await makeTempDir();
+    const filePath = join(dir, "auth-tokens.json");
+    const store = createTokenStore({ filePath, crypto: createMockSafeStorage() });
+
+    await store.setCredentials("server-a", {
+      accessToken: "access-1",
+      refreshToken: "refresh-1",
+      accessExpiresAt: "2026-12-03T00:00:00.000Z",
+      refreshExpiresAt: "2027-01-01T00:00:00.000Z",
+      sessionId: "sess-1",
+    });
+
+    // Grace-window hit: refreshToken omitted -> existing refreshToken preserved
+    expect(
+      await store.updateCredentialsIfCurrent("server-a", "access-1", {
+        accessToken: "access-2",
+        accessExpiresAt: "2026-12-03T01:00:00.000Z",
+      }),
+    ).toBe(true);
+    expect(await store.getCredentials("server-a")).toEqual({
+      accessToken: "access-2",
+      refreshToken: "refresh-1",
+      accessExpiresAt: "2026-12-03T01:00:00.000Z",
+      refreshExpiresAt: "2027-01-01T00:00:00.000Z",
+      sessionId: "sess-1",
+    });
+
+    // Stale expectedAccessToken must not overwrite newer credentials
+    expect(
+      await store.updateCredentialsIfCurrent("server-a", "access-1", {
+        accessToken: "stale-overwrite",
+        refreshToken: "stale-refresh",
+      }),
+    ).toBe(false);
+    expect((await store.getCredentials("server-a"))?.accessToken).toBe("access-2");
+
+    // Atomic clear checks both accessToken and refreshToken when provided
+    expect(await store.clearCredentialsIfCurrent("server-a", "access-2", "wrong-refresh")).toBe(
+      false,
+    );
+    expect(await store.clearCredentialsIfCurrent("server-a", "access-2", "refresh-1")).toBe(true);
+    expect(await store.getCredentials("server-a")).toBeNull();
+  });
+
+  it("retries transient Windows EBUSY lock errors on readFile and atomic rename", async () => {
+    const dir = await makeTempDir();
+    const filePath = join(dir, "auth-tokens.json");
+
+    let renameFailures = 2;
+    const renameSpy = vi.fn(async (oldPath: Parameters<typeof rename>[0], newPath: Parameters<typeof rename>[1]) => {
+      if (renameFailures > 0) {
+        renameFailures -= 1;
+        throw Object.assign(new Error("resource busy"), { code: "EBUSY" });
+      }
+      return rename(oldPath, newPath);
+    });
+
+    let readFailures = 2;
+    const readFileSpy = vi.fn(async (target: string, encoding: BufferEncoding) => {
+      if (readFailures > 0) {
+        readFailures -= 1;
+        throw Object.assign(new Error("resource busy"), { code: "EBUSY" });
+      }
+      return readFile(target, encoding);
+    });
+
+    const store = createTokenStore({
+      filePath,
+      crypto: createMockSafeStorage(),
+      fsOps: {
+        rename: renameSpy as typeof rename,
+        readFile: readFileSpy,
+      },
+      retryDelaysMs: [0, 0, 0],
+    });
+
+    await store.setCredentials("server-a", {
+      accessToken: "retry-access",
+      refreshToken: "retry-refresh",
+    });
+    expect(renameSpy).toHaveBeenCalledTimes(3);
+
+    readFailures = 2;
+    expect(await store.getCredentials("server-a")).toMatchObject({
+      accessToken: "retry-access",
+      refreshToken: "retry-refresh",
+    });
+    expect(readFileSpy).toHaveBeenCalled();
   });
 });

@@ -39,7 +39,11 @@ export function PersonalSecurityPage() {
       toast({ title: '密码已更新' })
       setCurrentPassword(""); setNewPassword(""); setConfirmPassword("")
     } catch (e: any) {
-      const emsg = e?.response?.data?.error || e?.message || '修改密码失败'
+      const emsg =
+        e?.response?.data?.error ||
+        e?.response?.data?.message ||
+        e?.message ||
+        '修改密码失败'
       setError(emsg)
     } finally { setSubmitting(false) }
   }

@@ -99,4 +99,31 @@ describe("AuthScreen", () => {
       expect(screen.getByRole("button", { name: "安全登录" })).toBeInTheDocument();
     });
   });
+
+  it("renders session diagnostic notice banner and dismisses it on submit", async () => {
+    const onDismissSessionNotice = vi.fn();
+    const login = vi.fn().mockResolvedValue({
+      user: { id: 1, username: "alice", role: "USER", status: "ACTIVE" },
+    });
+
+    render(
+      <AuthScreen
+        apiClient={createMockClient({ login })}
+        endpoint="https://chat.example.com"
+        onAuthenticated={vi.fn()}
+        onDismissSessionNotice={onDismissSessionNotice}
+        onEditEndpoint={vi.fn()}
+        sessionNotice={{ tone: "info", message: "登录状态已过期，请重新登录。" }}
+      />,
+    );
+
+    expect(screen.getByRole("status")).toHaveTextContent("登录状态已过期，请重新登录。");
+    fireEvent.change(screen.getByLabelText("用户名"), { target: { value: "alice" } });
+    fireEvent.change(screen.getByLabelText("密码"), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "安全登录" }));
+
+    await waitFor(() => {
+      expect(onDismissSessionNotice).toHaveBeenCalledTimes(1);
+    });
+  });
 });

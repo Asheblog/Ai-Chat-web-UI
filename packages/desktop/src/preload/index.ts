@@ -35,6 +35,10 @@ const bridge: DesktopBridge = {
   },
   auth: {
     hasToken: (profileId) => ipcRenderer.invoke(IPC_CHANNELS.AUTH_HAS_TOKEN, profileId),
+    getCredentialStatus: (profileId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.AUTH_GET_CREDENTIAL_STATUS, profileId),
+    ensureFreshSession: (profileId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.AUTH_ENSURE_FRESH_SESSION, profileId),
     clearToken: (profileId) => ipcRenderer.invoke(IPC_CHANNELS.AUTH_CLEAR_TOKEN, profileId),
     onUnauthorized: (cb) => subscribe(IPC_CHANNELS.AUTH_UNAUTHORIZED, cb),
   },

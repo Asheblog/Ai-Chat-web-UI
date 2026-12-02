@@ -1,7 +1,7 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildServerProfileId,
   clampWindowState,
@@ -10,6 +10,7 @@ import {
   DEFAULT_WINDOW_HEIGHT,
   DEFAULT_WINDOW_WIDTH,
   normalizeDesktopPreferences,
+  ServerStoreUnavailableError,
 } from "./server-store";
 
 const tempDirs: string[] = [];
@@ -175,5 +176,83 @@ describe("server-store", () => {
       width: 900,
       height: 650,
     });
+  });
+
+  it("throws ServerStoreUnavailableError when server-profiles.json is unreadable instead of returning empty profiles", async () => {
+    const dir = await makeTempDir();
+    // Directory at profiles path triggers EISDIR/EPERM read failure
+    await mkdir(join(dir, "server-profiles.json"));
+
+    const store = createDesktopStore({
+      userDataDir: dir,
+      retryDelaysMs: [0, 0, 0],
+    });
+
+    await expect(store.loadServerProfiles()).rejects.toBeInstanceOf(ServerStoreUnavailableError);
+    await expect(store.getServerProfile("p1")).rejects.toBeInstanceOf(ServerStoreUnavailableError);
+  });
+
+  it("returns empty state without resurrecting legacy server.json when server-profiles.json is corrupt JSON", async () => {
+    const dir = await makeTempDir();
+    await writeFile(
+      join(dir, "server.json"),
+      JSON.stringify({ origin: "https://legacy.example.com" }),
+      "utf8",
+    );
+    await writeFile(join(dir, "server-profiles.json"), "{broken-json", "utf8");
+
+    const store = createDesktopStore({ userDataDir: dir });
+    await expect(store.loadServerProfiles()).resolves.toEqual({
+      profiles: [],
+      activeProfileId: null,
+    });
+  });
+
+  it("retries transient Windows EBUSY errors on read and atomic rename and returns sanitized saved state", async () => {
+    const dir = await makeTempDir();
+    let renameFailures = 2;
+    let readFailures = 2;
+
+    const renameSpy = vi.fn(async (oldPath: Parameters<typeof rename>[0], newPath: Parameters<typeof rename>[1]) => {
+      if (renameFailures > 0) {
+        renameFailures -= 1;
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      }
+      return rename(oldPath, newPath);
+    });
+    const readFileSpy = vi.fn(async (target: string, encoding: BufferEncoding) => {
+      if (readFailures > 0) {
+        readFailures -= 1;
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      }
+      return readFile(target, encoding);
+    });
+
+    const store = createDesktopStore({
+      userDataDir: dir,
+      fsOps: {
+        rename: renameSpy as typeof rename,
+        readFile: readFileSpy,
+      },
+      retryDelaysMs: [0, 0, 0],
+    });
+
+    const saved = await store.saveServerProfiles(
+      [
+        {
+          id: "p1",
+          name: "Primary",
+          endpoint: "https://one.example.com/",
+          lastConnectedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      "p1",
+    );
+    expect(renameSpy).toHaveBeenCalledTimes(3);
+    expect(saved.profiles[0]?.endpoint).toBe("https://one.example.com");
+
+    const loaded = await store.loadServerProfiles();
+    expect(readFileSpy).toHaveBeenCalledTimes(3);
+    expect(loaded).toEqual(saved);
   });
 });

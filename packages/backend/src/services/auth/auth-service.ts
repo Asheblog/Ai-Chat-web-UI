@@ -1,31 +1,35 @@
 import type { PrismaClient } from '@prisma/client'
-import type { Actor, ActorContext, ModelPreference, UsageQuotaSnapshot } from '../../types'
+import type {
+  Actor,
+  ActorContext,
+  AuthClientType,
+  AuthSessionInfo,
+  ModelPreference,
+  UsageQuotaSnapshot,
+} from '../../types'
 import { prisma as defaultPrisma } from '../../db'
-import { AuthUtils as defaultAuthUtils } from '../../utils/auth'
+import {
+  AUTH_ACCESS_TTL_SECONDS,
+  AuthUtils as defaultAuthUtils,
+} from '../../utils/auth'
 import {
   determineProfileImageBaseUrl as defaultDetermineProfileImageBaseUrl,
   resolveProfileImageUrl as defaultResolveProfileImageUrl,
 } from '../../utils/profile-images'
 import { inspectActorQuota as defaultInspectActorQuota } from '../quota/legacy-utils'
+import { AuthServiceError } from './auth-error'
+import { AuthSessionService, normalizeAuthClientType } from './auth-session-service'
 
-export class AuthServiceError extends Error {
-  statusCode: number
-  details?: unknown
-
-  constructor(message: string, statusCode = 400, details?: unknown) {
-    super(message)
-    this.name = 'AuthServiceError'
-    this.statusCode = statusCode
-    this.details = details
-  }
-}
+export { AuthServiceError } from './auth-error'
 
 export interface AuthServiceDeps {
   prisma?: PrismaClient
   authUtils?: Pick<
     typeof defaultAuthUtils,
     'validateUsername' | 'validatePassword' | 'hashPassword' | 'verifyPassword' | 'generateToken'
-  >
+  > &
+    Partial<Pick<typeof defaultAuthUtils, 'verifyTokenIgnoringExpiration'>>
+  authSessionService?: AuthSessionService
   inspectActorQuota?: typeof defaultInspectActorQuota
   determineProfileImageBaseUrl?: typeof defaultDetermineProfileImageBaseUrl
   resolveProfileImageUrl?: typeof defaultResolveProfileImageUrl
@@ -35,7 +39,8 @@ export interface AuthServiceDeps {
 type AuthServiceUtils = Pick<
   typeof defaultAuthUtils,
   'validateUsername' | 'validatePassword' | 'hashPassword' | 'verifyPassword' | 'generateToken'
->
+> &
+  Partial<Pick<typeof defaultAuthUtils, 'verifyTokenIgnoringExpiration'>>
 
 type SimpleUser = {
   id: number
@@ -47,6 +52,7 @@ type SimpleUser = {
   preferredModelId?: string | null
   preferredConnectionId?: number | null
   preferredModelRawId?: string | null
+  preferredModel?: ModelPreference | null
   personalPrompt?: string | null
   contextEnabled?: boolean
 }
@@ -54,12 +60,33 @@ type SimpleUser = {
 export interface RegisterResult {
   user: SimpleUser
   token?: string
+  accessExpiresAt?: string
+  refreshToken?: string
+  refreshExpiresAt?: string
+  sessionId?: string
+  clientType?: AuthClientType
 }
 
 export interface LoginResult {
   user: SimpleUser
   token: string
   quota?: UsageQuotaSnapshot | null
+  accessExpiresAt?: string
+  refreshToken?: string
+  refreshExpiresAt?: string
+  sessionId?: string
+  clientType?: AuthClientType
+}
+
+export interface RefreshResult {
+  user: SimpleUser
+  token: string
+  accessExpiresAt: string
+  refreshToken?: string
+  refreshExpiresAt: string
+  sessionId: string
+  clientType: AuthClientType
+  graceHit: boolean
 }
 
 export interface ActorContextResult {
@@ -73,6 +100,8 @@ export interface ActorContextResult {
 export class AuthService {
   private prisma: PrismaClient
   private authUtils: AuthServiceUtils
+  private authSessionService: AuthSessionService
+  private hasInjectedSessionService: boolean
   private inspectActorQuota: typeof defaultInspectActorQuota
   private determineProfileImageBaseUrl: typeof defaultDetermineProfileImageBaseUrl
   private resolveProfileImageUrl: typeof defaultResolveProfileImageUrl
@@ -81,19 +110,46 @@ export class AuthService {
   constructor(deps: AuthServiceDeps = {}) {
     this.prisma = deps.prisma ?? defaultPrisma
     this.authUtils = deps.authUtils ?? defaultAuthUtils
-    this.inspectActorQuota = deps.inspectActorQuota ?? defaultInspectActorQuota
-    this.determineProfileImageBaseUrl = deps.determineProfileImageBaseUrl ?? defaultDetermineProfileImageBaseUrl
-    this.resolveProfileImageUrl = deps.resolveProfileImageUrl ?? defaultResolveProfileImageUrl
     this.now = deps.now ?? (() => new Date())
+    this.hasInjectedSessionService = Boolean(deps.authSessionService)
+    this.authSessionService =
+      deps.authSessionService ??
+      new AuthSessionService({
+        prisma: this.prisma,
+        now: this.now,
+      })
+    this.inspectActorQuota = deps.inspectActorQuota ?? defaultInspectActorQuota
+    this.determineProfileImageBaseUrl =
+      deps.determineProfileImageBaseUrl ?? defaultDetermineProfileImageBaseUrl
+    this.resolveProfileImageUrl = deps.resolveProfileImageUrl ?? defaultResolveProfileImageUrl
   }
 
-  async register(payload: { username: string; password: string }): Promise<RegisterResult> {
+  private canUseSessionStore(): boolean {
+    if (this.hasInjectedSessionService) return true
+    const repo = (this.prisma as unknown as { authSession?: { create?: unknown } })?.authSession
+    return Boolean(repo && typeof repo.create === 'function')
+  }
+
+  async register(payload: {
+    username: string
+    password: string
+    clientType?: AuthClientType
+    deviceName?: string | null
+    userAgent?: string | null
+    ipAddress?: string | null
+  }): Promise<RegisterResult> {
     const username = (payload.username || '').trim()
     if (!this.authUtils.validateUsername(username)) {
-      throw new AuthServiceError('Username must be 3-20 characters, letters, numbers, and underscores only', 400)
+      throw new AuthServiceError(
+        'Username must be 3-20 characters, letters, numbers, and underscores only',
+        400,
+      )
     }
     if (!this.authUtils.validatePassword(payload.password || '')) {
-      throw new AuthServiceError('Password must be at least 8 characters with letters and numbers', 400)
+      throw new AuthServiceError(
+        'Password must be at least 8 characters with letters and numbers',
+        400,
+      )
     }
 
     const existingCount = await this.prisma.user.count()
@@ -108,7 +164,10 @@ export class AuthService {
       }
     }
 
-    const occupied = await this.prisma.user.findUnique({ where: { username }, select: { id: true } })
+    const occupied = await this.prisma.user.findUnique({
+      where: { username },
+      select: { id: true },
+    })
     if (occupied) {
       throw new AuthServiceError('Username already exists', 409)
     }
@@ -137,30 +196,71 @@ export class AuthService {
       },
     })
 
-    const token =
-      status === 'ACTIVE'
-        ? this.authUtils.generateToken({
-            userId: user.id,
-            username: user.username,
-            role: user.role,
-          })
-        : undefined
+    const summaryUser: SimpleUser = {
+      id: user.id,
+      username: user.username,
+      role: user.role as 'ADMIN' | 'USER',
+      status: user.status as 'PENDING' | 'ACTIVE' | 'DISABLED',
+      avatarPath: user.avatarPath ?? null,
+      personalPrompt: user.personalPrompt ?? null,
+      contextEnabled: user.contextEnabled ?? true,
+    }
+
+    if (status !== 'ACTIVE') {
+      return { user: summaryUser }
+    }
+
+    const clientType = normalizeAuthClientType(payload.clientType)
+    if (this.canUseSessionStore()) {
+      const created = await this.authSessionService.createSession({
+        userId: user.id,
+        clientType,
+        deviceName: payload.deviceName ?? null,
+        userAgent: payload.userAgent ?? null,
+        ipAddress: payload.ipAddress ?? null,
+      })
+      const token = this.authUtils.generateToken({
+        userId: user.id,
+        username: user.username,
+        role: user.role,
+        sid: created.session.id,
+      })
+      const accessExpiresAt = new Date(
+        this.now().getTime() + AUTH_ACCESS_TTL_SECONDS * 1000,
+      ).toISOString()
+
+      return {
+        user: summaryUser,
+        token,
+        accessExpiresAt,
+        refreshToken: created.refreshToken,
+        refreshExpiresAt: created.session.expiresAt.toISOString(),
+        sessionId: created.session.id,
+        clientType,
+      }
+    }
+
+    const token = this.authUtils.generateToken({
+      userId: user.id,
+      username: user.username,
+      role: user.role,
+    })
 
     return {
-      user: {
-        id: user.id,
-        username: user.username,
-        role: user.role as 'ADMIN' | 'USER',
-        status: user.status as 'PENDING' | 'ACTIVE' | 'DISABLED',
-        avatarPath: user.avatarPath ?? null,
-        personalPrompt: user.personalPrompt ?? null,
-        contextEnabled: user.contextEnabled ?? true,
-      },
+      user: summaryUser,
       token,
     }
   }
 
-  async login(payload: { username: string; password: string; request: Request }): Promise<LoginResult> {
+  async login(payload: {
+    username: string
+    password: string
+    request: Request
+    clientType?: AuthClientType
+    deviceName?: string | null
+    userAgent?: string | null
+    ipAddress?: string | null
+  }): Promise<LoginResult> {
     const { username, password } = payload
     const user = await this.prisma.user.findUnique({
       where: { username },
@@ -181,28 +281,37 @@ export class AuthService {
     })
 
     if (!user) {
-      throw new AuthServiceError('Invalid username or password', 401)
+      throw new AuthServiceError(
+        'Invalid username or password',
+        401,
+        undefined,
+        'AUTH_INVALID_CREDENTIALS',
+      )
     }
 
     const isValidPassword = await this.authUtils.verifyPassword(password, user.hashedPassword)
     if (!isValidPassword) {
-      throw new AuthServiceError('Invalid username or password', 401)
+      throw new AuthServiceError(
+        'Invalid username or password',
+        401,
+        undefined,
+        'AUTH_INVALID_CREDENTIALS',
+      )
     }
 
     if (user.status !== 'ACTIVE') {
       const locked = user.status === 'PENDING'
       const reason = locked ? 'Account pending approval' : 'Account has been disabled'
-      throw new AuthServiceError(reason, locked ? 423 : 403, {
-        status: user.status,
-        rejectionReason: user.rejectionReason ?? undefined,
-      })
+      throw new AuthServiceError(
+        reason,
+        locked ? 423 : 403,
+        {
+          status: user.status,
+          rejectionReason: user.rejectionReason ?? undefined,
+        },
+        locked ? 'AUTH_ACCOUNT_PENDING' : 'AUTH_ACCOUNT_DISABLED',
+      )
     }
-
-    const token = this.authUtils.generateToken({
-      userId: user.id,
-      username: user.username,
-      role: user.role,
-    })
 
     const avatarUrl = this.buildAvatarUrl(user.avatarPath ?? null, payload.request)
 
@@ -216,6 +325,11 @@ export class AuthService {
       preferredModelId: user.preferredModelId ?? null,
       preferredConnectionId: user.preferredConnectionId ?? null,
       preferredModelRawId: user.preferredModelRawId ?? null,
+      preferredModel: {
+        modelId: user.preferredModelId ?? null,
+        connectionId: user.preferredConnectionId ?? null,
+        rawId: user.preferredModelRawId ?? null,
+      },
       personalPrompt: user.personalPrompt ?? null,
       contextEnabled: user.contextEnabled ?? true,
     }
@@ -229,10 +343,113 @@ export class AuthService {
       identifier: `user:${user.id}`,
     })
 
+    const clientType = normalizeAuthClientType(payload.clientType)
+    if (this.canUseSessionStore()) {
+      const created = await this.authSessionService.createSession({
+        userId: user.id,
+        clientType,
+        deviceName: payload.deviceName ?? null,
+        userAgent: payload.userAgent ?? null,
+        ipAddress: payload.ipAddress ?? null,
+      })
+      const token = this.authUtils.generateToken({
+        userId: user.id,
+        username: user.username,
+        role: user.role,
+        sid: created.session.id,
+      })
+      const accessExpiresAt = new Date(
+        this.now().getTime() + AUTH_ACCESS_TTL_SECONDS * 1000,
+      ).toISOString()
+
+      return {
+        user: { ...summaryUser },
+        token,
+        quota,
+        accessExpiresAt,
+        refreshToken: created.refreshToken,
+        refreshExpiresAt: created.session.expiresAt.toISOString(),
+        sessionId: created.session.id,
+        clientType,
+      }
+    }
+
+    const token = this.authUtils.generateToken({
+      userId: user.id,
+      username: user.username,
+      role: user.role,
+    })
+
     return {
       user: { ...summaryUser },
       token,
       quota,
+    }
+  }
+
+  async refresh(params: { rawRefreshToken: string; request: Request }): Promise<RefreshResult> {
+    const refreshed = await this.authSessionService.refreshSession({
+      rawRefreshToken: params.rawRefreshToken,
+    })
+
+    const token = this.authUtils.generateToken({
+      userId: refreshed.user.id,
+      username: refreshed.user.username,
+      role: refreshed.user.role,
+      sid: refreshed.session.id,
+    })
+    const accessExpiresAt = new Date(
+      this.now().getTime() + AUTH_ACCESS_TTL_SECONDS * 1000,
+    ).toISOString()
+    const avatarUrl = this.buildAvatarUrl(refreshed.user.avatarPath ?? null, params.request)
+
+    return {
+      user: {
+        id: refreshed.user.id,
+        username: refreshed.user.username,
+        role: refreshed.user.role as 'ADMIN' | 'USER',
+        status: refreshed.user.status as 'PENDING' | 'ACTIVE' | 'DISABLED',
+        avatarPath: refreshed.user.avatarPath ?? null,
+        avatarUrl,
+        preferredModelId: refreshed.user.preferredModelId ?? null,
+        preferredConnectionId: refreshed.user.preferredConnectionId ?? null,
+        preferredModelRawId: refreshed.user.preferredModelRawId ?? null,
+        preferredModel: {
+          modelId: refreshed.user.preferredModelId ?? null,
+          connectionId: refreshed.user.preferredConnectionId ?? null,
+          rawId: refreshed.user.preferredModelRawId ?? null,
+        },
+        personalPrompt: refreshed.user.personalPrompt ?? null,
+        contextEnabled: refreshed.user.contextEnabled ?? true,
+      },
+      token,
+      accessExpiresAt,
+      refreshToken: refreshed.rotatedRefreshToken,
+      refreshExpiresAt: refreshed.session.expiresAt.toISOString(),
+      sessionId: refreshed.session.id,
+      clientType: normalizeAuthClientType(refreshed.session.clientType),
+      graceHit: refreshed.graceHit,
+    }
+  }
+
+  async logout(params: {
+    rawRefreshToken?: string | null
+    accessToken?: string | null
+  }): Promise<void> {
+    if (!this.canUseSessionStore()) return
+
+    if (params.rawRefreshToken) {
+      await this.authSessionService.revokeByRefreshToken(params.rawRefreshToken)
+    }
+
+    if (params.accessToken) {
+      const verifyIgnoring =
+        this.authUtils.verifyTokenIgnoringExpiration ??
+        defaultAuthUtils.verifyTokenIgnoringExpiration
+      const payload = verifyIgnoring(params.accessToken)
+      if (payload?.sid && typeof payload.userId === 'number') {
+        await this.authSessionService.revokeSessionById(payload.sid, payload.userId)
+      }
     }
   }
 
@@ -306,9 +523,17 @@ export class AuthService {
     }
   }
 
-  async updatePassword(params: { userId: number; currentPassword: string; newPassword: string }) {
+  async updatePassword(params: {
+    userId: number
+    currentPassword: string
+    newPassword: string
+    currentSessionId?: string | null
+  }) {
     if (!this.authUtils.validatePassword(params.newPassword)) {
-      throw new AuthServiceError('New password must be at least 8 characters with letters and numbers', 400)
+      throw new AuthServiceError(
+        'New password must be at least 8 characters with letters and numbers',
+        400,
+      )
     }
 
     const user = await this.prisma.user.findUnique({
@@ -319,9 +544,17 @@ export class AuthService {
       throw new AuthServiceError('User not found', 404)
     }
 
-    const isValidCurrentPassword = await this.authUtils.verifyPassword(params.currentPassword, user.hashedPassword)
+    const isValidCurrentPassword = await this.authUtils.verifyPassword(
+      params.currentPassword,
+      user.hashedPassword,
+    )
     if (!isValidCurrentPassword) {
-      throw new AuthServiceError('Current password is incorrect', 401)
+      throw new AuthServiceError(
+        'Current password is incorrect',
+        400,
+        undefined,
+        'AUTH_PASSWORD_INCORRECT',
+      )
     }
 
     const hashedNewPassword = await this.authUtils.hashPassword(params.newPassword)
@@ -329,6 +562,13 @@ export class AuthService {
       where: { id: params.userId },
       data: { hashedPassword: hashedNewPassword },
     })
+
+    if (this.canUseSessionStore()) {
+      await this.authSessionService.revokeAllForUser(
+        params.userId,
+        params.currentSessionId ?? null,
+      )
+    }
 
     return {
       user: {
@@ -340,8 +580,31 @@ export class AuthService {
     }
   }
 
+  async listSessions(
+    userId: number,
+    currentSessionId?: string | null,
+  ): Promise<AuthSessionInfo[]> {
+    return this.authSessionService.listActiveSessions(userId, currentSessionId ?? null)
+  }
+
+  async revokeSession(userId: number, sessionId: string): Promise<boolean> {
+    return this.authSessionService.revokeSessionById(sessionId, userId)
+  }
+
+  async revokeOtherSessions(
+    userId: number,
+    currentSessionId?: string | null,
+  ): Promise<number> {
+    return this.authSessionService.revokeAllForUser(userId, currentSessionId ?? null)
+  }
+
   private buildAvatarUrl(avatarPath: string | null | undefined, request: Request) {
-    return this.resolveProfileImageUrl(avatarPath ?? null, this.determineProfileImageBaseUrl({ request })) ?? null
+    return (
+      this.resolveProfileImageUrl(
+        avatarPath ?? null,
+        this.determineProfileImageBaseUrl({ request }),
+      ) ?? null
+    )
   }
 
   private async resolveUserCreatedAt(userId: number): Promise<Date> {

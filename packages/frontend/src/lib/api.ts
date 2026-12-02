@@ -22,7 +22,10 @@ export const handleUnauthorizedRedirect = () => {
   try {
     if (typeof window === 'undefined') return
     clearAuthPersistence()
-    if (!shouldRedirectToLogin(window.location.pathname)) return
+    if (!shouldRedirectToLogin(window.location.pathname)) {
+      redirecting = false
+      return
+    }
     if (!redirecting) {
       redirecting = true
       window.location.href = '/auth/login'
@@ -30,6 +33,10 @@ export const handleUnauthorizedRedirect = () => {
   } catch {
     // ignore redirect errors
   }
+}
+
+export const resetUnauthorizedRedirectStateForTests = () => {
+  redirecting = false
 }
 
 const createApiHttpClient = (): AxiosInstance =>

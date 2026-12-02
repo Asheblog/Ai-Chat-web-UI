@@ -4,13 +4,33 @@ import type {
   InternalAxiosRequestConfig,
 } from 'axios'
 import { FrontendLogger as log } from '@/lib/logger'
+import { refreshWebSession, type WebRefreshResult } from './auth-refresh'
 
 type MetadataConfig = InternalAxiosRequestConfig & {
   metadata?: { start: number }
+  _authRetried?: boolean
 }
 
 export interface InterceptorHooks {
   onUnauthorized?: () => void
+}
+
+const SKIPPED_AUTH_REFRESH_PATH_RE = /(?:^|\/)auth\/(login|register|refresh|logout)(?:$|[/?#])/i
+
+const shouldSkipAuthRefresh = (url?: string, errorCode?: unknown): boolean => {
+  if (errorCode === 'AUTH_PASSWORD_INCORRECT') {
+    return true
+  }
+  if (!url) {
+    return false
+  }
+  return SKIPPED_AUTH_REFRESH_PATH_RE.test(url)
+}
+
+const annotateAuthOutcome = (error: unknown, outcome: WebRefreshResult) => {
+  if (error && typeof error === 'object') {
+    ;(error as { authRefreshOutcome?: WebRefreshResult }).authRefreshOutcome = outcome
+  }
 }
 
 export const applyDefaultInterceptors = (
@@ -59,7 +79,7 @@ export const applyDefaultInterceptors = (
       }
       return response
     },
-    (error) => {
+    async (error) => {
       try {
         const cfg = (error?.config || {}) as MetadataConfig
         const start = cfg.metadata?.start || Date.now()
@@ -78,12 +98,25 @@ export const applyDefaultInterceptors = (
         // ignore logging failures
       }
       if (error?.response?.status === 401) {
-        // 登录/注册接口的401应该由业务逻辑处理，不触发全局跳转
-        const url = error?.config?.url || ''
-        const isAuthEndpoint = url.includes('/auth/login') || url.includes('/auth/register')
-        if (!isAuthEndpoint) {
-          hooks?.onUnauthorized?.()
+        const config = error?.config as MetadataConfig | undefined
+        const errorCode = error?.response?.data?.code
+        if (shouldSkipAuthRefresh(config?.url, errorCode)) {
+          return Promise.reject(error)
         }
+        if (config && !config._authRetried) {
+          config._authRetried = true
+          const outcome = await refreshWebSession(config.baseURL || instance.defaults.baseURL)
+          if (outcome === 'refreshed') {
+            return instance.request(config)
+          }
+          annotateAuthOutcome(error, outcome)
+          if (outcome === 'unauthorized') {
+            hooks?.onUnauthorized?.()
+          }
+          return Promise.reject(error)
+        }
+        annotateAuthOutcome(error, 'unauthorized')
+        hooks?.onUnauthorized?.()
       }
       return Promise.reject(error)
     },

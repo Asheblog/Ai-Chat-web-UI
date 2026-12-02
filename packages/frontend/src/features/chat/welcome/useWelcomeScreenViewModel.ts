@@ -29,6 +29,7 @@ import { useSkillsSelection } from '@/hooks/use-skills-selection'
 import { useDragDrop } from '@/hooks/use-drag-drop'
 import { useTextareaAutoResize } from '@/hooks/use-textarea-auto-resize'
 import { updateSessionSkillBinding } from '@/features/skills/api'
+import { uploadWorkspaceFileRequest } from '@/api/workspace-files'
 
 export const useWelcomeScreenViewModel = () => {
   const router = useRouter()
@@ -539,13 +540,7 @@ export const useWelcomeScreenViewModel = () => {
         if (draftFiles.length) {
           for (const { file } of draftFiles) {
             try {
-              const formData = new FormData()
-              formData.append('file', file)
-              const response = await fetch(`/api/chat/sessions/${created.id}/files`, {
-                method: 'POST',
-                body: formData,
-                credentials: 'include',
-              })
+              const response = await uploadWorkspaceFileRequest(created.id, file)
               if (!response.ok) {
                 uploadFailures++
                 const body = await response.json().catch(() => ({}))

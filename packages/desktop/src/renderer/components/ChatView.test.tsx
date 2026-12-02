@@ -114,6 +114,8 @@ function createChatHarness() {
     },
     auth: {
       hasToken: vi.fn().mockResolvedValue(true),
+      getCredentialStatus: vi.fn().mockResolvedValue({ status: "present", hasRefreshToken: true }),
+      ensureFreshSession: vi.fn().mockResolvedValue({ status: "fresh" }),
       clearToken: vi.fn().mockResolvedValue(undefined),
       onUnauthorized: vi.fn(() => () => {}),
     },

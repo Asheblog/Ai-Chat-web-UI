@@ -1,8 +1,8 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ProxyStreamEvent } from "../shared/ipc-contract";
+import type { AuthUnauthorizedEvent, ProxyStreamEvent } from "../shared/ipc-contract";
 import type { ServerProfile } from "../shared/types";
 import { createApiProxy } from "./api-proxy";
 import { createTokenStore, type TokenCryptoAdapter } from "./token-store";
@@ -155,7 +155,7 @@ describe("api-proxy", () => {
     const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
     await tokenStore.setToken("profile-a", "stale-token");
 
-    const unauthorizedEvents: Array<{ profileId: string; cleared: boolean }> = [];
+    const unauthorizedEvents: AuthUnauthorizedEvent[] = [];
     const proxy = createApiProxy({
       tokenStore,
       getProfile: () => PROFILE_A,
@@ -174,7 +174,11 @@ describe("api-proxy", () => {
       authenticated: true,
     });
     expect(res1).toMatchObject({ ok: false, status: 401, unauthorized: true });
-    expect(unauthorizedEvents).toEqual([{ profileId: "profile-a", cleared: false }]);
+    expect(unauthorizedEvents[0]).toMatchObject({
+      profileId: "profile-a",
+      cleared: false,
+      reason: "unauthorized",
+    });
     expect(await tokenStore.getToken("profile-a")).toBe("fresh-token");
 
     // Now when 401 matches the current token, it clears cleanly
@@ -191,7 +195,11 @@ describe("api-proxy", () => {
       authenticated: true,
     });
     expect(res2).toMatchObject({ ok: false, status: 401, unauthorized: true });
-    expect(unauthorizedEvents[1]).toEqual({ profileId: "profile-a", cleared: true });
+    expect(unauthorizedEvents[1]).toMatchObject({
+      profileId: "profile-a",
+      cleared: true,
+      reason: "unauthorized",
+    });
     expect(await tokenStore.getToken("profile-a")).toBeNull();
   });
 
@@ -397,7 +405,7 @@ describe("api-proxy", () => {
     const dir = await makeTempDir();
     const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
     await tokenStore.setToken("profile-a", "stream-token");
-    const unauthorizedEvents: Array<{ profileId: string; cleared: boolean }> = [];
+    const unauthorizedEvents: AuthUnauthorizedEvent[] = [];
     const streamEvents: ProxyStreamEvent[] = [];
 
     const proxyFail = createApiProxy({
@@ -420,7 +428,11 @@ describe("api-proxy", () => {
       message: "Token revoked",
       unauthorized: true,
     });
-    expect(unauthorizedEvents).toEqual([{ profileId: "profile-a", cleared: true }]);
+    expect(unauthorizedEvents[0]).toMatchObject({
+      profileId: "profile-a",
+      cleared: true,
+      reason: "unauthorized",
+    });
 
     await tokenStore.setToken("profile-a", "stream-token-2");
     const proxyAbort = createApiProxy({
@@ -861,5 +873,474 @@ describe("api-proxy", () => {
     expect(relative).toMatchObject({ ok: false, status: 404 });
 
     expect(requests).toEqual([{ url: "https://anywhere.example.test/avatar.png", auth: null }]);
+  });
+
+  it("sends X-Client-Type: desktop and X-Device-Name on login/register and strips both tokens", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    const seenHeaders: Array<{ url: string; clientType: string | null; deviceName: string | null }> = [];
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: (id) => (id === "profile-a" ? PROFILE_A : null),
+      deviceName: "Desktop (win32 / dev-box)",
+      fetch: async (input, init) => {
+        const headers = new Headers(init?.headers);
+        seenHeaders.push({
+          url: String(input),
+          clientType: headers.get("X-Client-Type"),
+          deviceName: headers.get("X-Device-Name"),
+        });
+        return Response.json({
+          success: true,
+          data: {
+            user: { id: 1, username: "alice" },
+            token: "access-from-login",
+            refreshToken: "refresh-from-login",
+            accessExpiresAt: "2026-12-03T01:00:00.000Z",
+            refreshExpiresAt: "2027-01-01T00:00:00.000Z",
+            sessionId: "sess-abc",
+          },
+        });
+      },
+    });
+
+    const res = await proxy.request<Record<string, unknown>>({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/auth/login",
+      method: "POST",
+      body: { username: "alice", password: "pw" },
+    });
+
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.data.token).toBeUndefined();
+      expect(res.data.refreshToken).toBeUndefined();
+      expect(res.data.signedIn).toBe(true);
+    }
+    expect(seenHeaders).toEqual([
+      {
+        url: "https://a.example.test/subpath/api/auth/login",
+        clientType: "desktop",
+        deviceName: "Desktop (win32 / dev-box)",
+      },
+    ]);
+    expect(await tokenStore.getCredentials("profile-a")).toEqual({
+      accessToken: "access-from-login",
+      refreshToken: "refresh-from-login",
+      accessExpiresAt: "2026-12-03T01:00:00.000Z",
+      refreshExpiresAt: "2027-01-01T00:00:00.000Z",
+      sessionId: "sess-abc",
+    });
+  });
+
+  it("single-flights concurrent 401 refreshes and replays REST, multipart, SSE, and aichat-media:// once", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setCredentials("profile-a", {
+      accessToken: "expired-access",
+      refreshToken: "valid-refresh-1",
+    });
+
+    let refreshCalls = 0;
+    const onUnauthorized = vi.fn();
+    const streamEvents: ProxyStreamEvent[] = [];
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: (id) => (id === "profile-a" ? PROFILE_A : null),
+      onUnauthorized,
+      onStreamEvent: (ev) => streamEvents.push(ev),
+      fetch: async (input, init) => {
+        const url = String(input);
+        const headers = new Headers(init?.headers);
+        if (url.endsWith("/api/auth/refresh")) {
+          refreshCalls += 1;
+          const body = JSON.parse(String(init?.body)) as { refreshToken?: string };
+          expect(body.refreshToken).toBe("valid-refresh-1");
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return Response.json({
+            success: true,
+            data: {
+              user: { id: 1, username: "alice" },
+              token: "fresh-access-2",
+              refreshToken: "valid-refresh-2",
+              accessExpiresAt: "2099-01-01T00:00:00.000Z",
+              refreshExpiresAt: "2099-02-01T00:00:00.000Z",
+              sessionId: "sess-1",
+            },
+          });
+        }
+
+        if (headers.get("Authorization") !== "Bearer fresh-access-2") {
+          return Response.json(
+            { success: false, error: "Token expired", code: "AUTH_TOKEN_EXPIRED" },
+            { status: 401 },
+          );
+        }
+
+        if (url.endsWith("/api/chat/stream")) {
+          return createSseResponse(['data: {"type":"content","content":"replayed"}\ndata: [DONE]\n']);
+        }
+        if (url.endsWith("/api/documents/upload")) {
+          const fd = init?.body as FormData;
+          const file = fd.get("file") as File;
+          return Response.json({ success: true, data: { uploaded: await file.text() } });
+        }
+        if (url.endsWith("/api/artifacts/1.png")) {
+          return new Response("png-bytes", { status: 200, headers: { "Content-Type": "image/png" } });
+        }
+        return Response.json({ success: true, data: { url } });
+      },
+    });
+
+    const [rest1, rest2, uploadRes, streamRes, mediaRes] = await Promise.all([
+      proxy.request<{ url: string }>({
+        profileId: "profile-a",
+        endpoint: PROFILE_A.endpoint,
+        path: "/api/sessions",
+        authenticated: true,
+      }),
+      proxy.request<{ url: string }>({
+        profileId: "profile-a",
+        endpoint: PROFILE_A.endpoint,
+        path: "/api/catalog/models",
+        authenticated: true,
+      }),
+      proxy.uploadMultipart<{ uploaded: string }>({
+        profileId: "profile-a",
+        endpoint: PROFILE_A.endpoint,
+        path: "/api/documents/upload",
+        file: {
+          name: "doc.txt",
+          mimeType: "text/plain",
+          base64: Buffer.from("replay-body").toString("base64"),
+        },
+      }),
+      proxy.streamStart({
+        streamId: "s-replay",
+        profileId: "profile-a",
+        endpoint: PROFILE_A.endpoint,
+        path: "/api/chat/stream",
+        body: { sessionId: 1, content: "hello" },
+      }),
+      proxy.handleMediaProtocol({
+        url: `aichat-media://asset?profileId=profile-a&url=${encodeURIComponent("/api/artifacts/1.png")}`,
+      }),
+    ]);
+
+    expect(refreshCalls).toBe(1);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(rest1).toMatchObject({ ok: true, status: 200 });
+    expect(rest2).toMatchObject({ ok: true, status: 200 });
+    expect(uploadRes).toEqual({ ok: true, status: 200, data: { uploaded: "replay-body" } });
+    expect(streamRes).toEqual({ ok: true });
+    expect(mediaRes.status).toBe(200);
+    expect(await mediaRes.text()).toBe("png-bytes");
+
+    await vi.waitFor(() => {
+      expect(streamEvents.some((e) => e.type === "end")).toBe(true);
+    });
+    expect(await tokenStore.getCredentials("profile-a")).toMatchObject({
+      accessToken: "fresh-access-2",
+      refreshToken: "valid-refresh-2",
+    });
+  });
+
+  it("preserves existing refreshToken when refresh omits refreshToken on grace-window hit", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setCredentials("profile-a", {
+      accessToken: "expired-access",
+      refreshToken: "grace-refresh-token",
+    });
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/api/auth/refresh")) {
+          return Response.json({
+            success: true,
+            data: {
+              user: { id: 1 },
+              token: "grace-access-2",
+              accessExpiresAt: "2099-01-01T00:00:00.000Z",
+              refreshExpiresAt: "2099-02-01T00:00:00.000Z",
+              sessionId: "sess-1",
+            },
+          });
+        }
+        const auth = new Headers(init?.headers).get("Authorization");
+        if (auth !== "Bearer grace-access-2") {
+          return Response.json({ success: false, code: "AUTH_TOKEN_EXPIRED" }, { status: 401 });
+        }
+        return Response.json({ success: true, data: { ok: true } });
+      },
+    });
+
+    const res = await proxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/auth/me",
+      authenticated: true,
+    });
+    expect(res).toEqual({ ok: true, status: 200, data: { ok: true } });
+    expect(await tokenStore.getCredentials("profile-a")).toMatchObject({
+      accessToken: "grace-access-2",
+      refreshToken: "grace-refresh-token",
+    });
+  });
+
+  it("preserves credentials on transient 5xx or network failure during refresh", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setCredentials("profile-a", {
+      accessToken: "expired-access",
+      refreshToken: "still-good-refresh",
+    });
+    const onUnauthorized = vi.fn();
+
+    const proxy503 = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      onUnauthorized,
+      fetch: async (input) => {
+        if (String(input).endsWith("/api/auth/refresh")) {
+          return Response.json({ success: false, error: "Upstream unavailable" }, { status: 503 });
+        }
+        return Response.json({ success: false, code: "AUTH_TOKEN_EXPIRED" }, { status: 401 });
+      },
+    });
+
+    const res503 = await proxy503.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/auth/me",
+      authenticated: true,
+    });
+    expect(res503).toMatchObject({ ok: false, status: 503 });
+    expect((res503 as { unauthorized?: boolean }).unauthorized).toBeUndefined();
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(await tokenStore.getCredentials("profile-a")).toMatchObject({
+      accessToken: "expired-access",
+      refreshToken: "still-good-refresh",
+    });
+
+    const proxyNetErr = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      onUnauthorized,
+      fetch: async (input) => {
+        if (String(input).endsWith("/api/auth/refresh")) {
+          throw new TypeError("fetch failed");
+        }
+        return Response.json({ success: false, code: "AUTH_TOKEN_EXPIRED" }, { status: 401 });
+      },
+    });
+    const resNet = await proxyNetErr.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/auth/me",
+      authenticated: true,
+    });
+    expect(resNet).toMatchObject({ ok: false, status: null });
+    expect((resNet as { unauthorized?: boolean }).unauthorized).toBeUndefined();
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect((await tokenStore.getCredentials("profile-a"))?.refreshToken).toBe("still-good-refresh");
+  });
+
+  it("clears credentials and emits reason on terminal 401/403 from /api/auth/refresh", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setCredentials("profile-a", {
+      accessToken: "expired-access",
+      refreshToken: "revoked-refresh",
+    });
+    const unauthorizedEvents: AuthUnauthorizedEvent[] = [];
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      onUnauthorized: (ev) => unauthorizedEvents.push(ev),
+      fetch: async (input) => {
+        if (String(input).endsWith("/api/auth/refresh")) {
+          return Response.json(
+            { success: false, error: "Session revoked", code: "AUTH_SESSION_REVOKED" },
+            { status: 403 },
+          );
+        }
+        return Response.json({ success: false, code: "AUTH_TOKEN_EXPIRED" }, { status: 401 });
+      },
+    });
+
+    const res = await proxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/auth/me",
+      authenticated: true,
+    });
+    expect(res).toMatchObject({ ok: false, status: 401, unauthorized: true });
+    expect(unauthorizedEvents).toEqual([
+      {
+        profileId: "profile-a",
+        cleared: true,
+        reason: "revoked",
+        message: "Session revoked",
+      },
+    ]);
+    expect(await tokenStore.getCredentials("profile-a")).toBeNull();
+  });
+
+  it("never clears or refreshes on AUTH_PASSWORD_INCORRECT and never wipes session on lone legacy media 401", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setCredentials("profile-a", {
+      accessToken: "active-access",
+      refreshToken: "active-refresh",
+    });
+    const onUnauthorized = vi.fn();
+    let refreshCalled = false;
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      onUnauthorized,
+      fetch: async (input) => {
+        if (String(input).endsWith("/api/auth/refresh")) {
+          refreshCalled = true;
+        }
+        return Response.json(
+          { success: false, error: "当前密码错误", code: "AUTH_PASSWORD_INCORRECT" },
+          { status: 401 },
+        );
+      },
+    });
+
+    const pwRes = await proxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/auth/password",
+      method: "PUT",
+      body: { currentPassword: "wrong", newPassword: "next" },
+      authenticated: true,
+    });
+    expect(pwRes).toEqual({
+      ok: false,
+      status: 401,
+      message: "当前密码错误",
+      code: "AUTH_PASSWORD_INCORRECT",
+    });
+    expect(refreshCalled).toBe(false);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(await tokenStore.getToken("profile-a")).toBe("active-access");
+
+    // Legacy token without refreshToken: lone media 401 must NOT wipe main session
+    await tokenStore.setToken("profile-a", "legacy-only-token");
+    const mediaProxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      onUnauthorized,
+      fetch: async () => new Response("Unauthorized", { status: 401 }),
+    });
+    const mediaRes = await mediaProxy.fetchMedia({
+      profileId: "profile-a",
+      rawUrl: "/api/artifacts/broken.png",
+    });
+    expect(mediaRes).toMatchObject({ ok: false, status: 401 });
+    expect((mediaRes as { unauthorized?: boolean }).unauthorized).toBeUndefined();
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(await tokenStore.getToken("profile-a")).toBe("legacy-only-token");
+  });
+
+  it("attaches stored refreshToken into /api/auth/logout body without exposing it to renderer", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setCredentials("profile-a", {
+      accessToken: "logout-access",
+      refreshToken: "logout-refresh-secret",
+    });
+
+    let seenBody: unknown = null;
+    let seenAuth: string | null = null;
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      fetch: async (_input, init) => {
+        seenAuth = new Headers(init?.headers).get("Authorization");
+        seenBody = init?.body ? JSON.parse(String(init.body)) : null;
+        return Response.json({ success: true });
+      },
+    });
+
+    const res = await proxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/auth/logout",
+      method: "POST",
+      authenticated: true,
+    });
+    expect(res).toEqual({ ok: true, status: 200, data: undefined });
+    expect(seenAuth).toBe("Bearer logout-access");
+    expect(seenBody).toEqual({ refreshToken: "logout-refresh-secret" });
+  });
+
+  it("proactively refreshes via ensureFreshSession when accessExpiresAt is near/past and reports unreadable store as transient", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    const now = Date.parse("2026-12-02T12:00:00.000Z");
+
+    await tokenStore.setCredentials("profile-a", {
+      accessToken: "soon-expiring-access",
+      refreshToken: "refresh-1",
+      accessExpiresAt: new Date(now + 60_000).toISOString(), // within 120s leeway
+    });
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      now: () => now,
+      fetch: async () =>
+        Response.json({
+          success: true,
+          data: {
+            user: { id: 1 },
+            token: "proactive-access-2",
+            refreshToken: "refresh-2",
+            accessExpiresAt: new Date(now + 3600_000).toISOString(),
+            refreshExpiresAt: new Date(now + 86400_000).toISOString(),
+            sessionId: "sess-1",
+          },
+        }),
+    });
+
+    expect(await proxy.ensureFreshSession("profile-a")).toEqual({ status: "refreshed" });
+    expect((await tokenStore.getCredentials("profile-a"))?.accessToken).toBe("proactive-access-2");
+    // Now fresh (>120s remaining) -> skips network call
+    expect(await proxy.ensureFreshSession("profile-a")).toEqual({ status: "fresh" });
+
+    // Unreadable token store mid-session returns transient error, NOT unauthorized: true
+    const unreadableFile = join(dir, "locked-tokens.json");
+    await mkdir(unreadableFile);
+    const lockedStore = createTokenStore({
+      filePath: unreadableFile,
+      crypto: createTestTokenCrypto(),
+      retryDelaysMs: [0, 0, 0],
+    });
+    const lockedProxy = createApiProxy({
+      tokenStore: lockedStore,
+      getProfile: () => PROFILE_A,
+      fetch: vi.fn(),
+    });
+    const lockedRes = await lockedProxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/auth/me",
+      authenticated: true,
+    });
+    expect(lockedRes).toMatchObject({ ok: false, status: null });
+    expect((lockedRes as { unauthorized?: boolean }).unauthorized).toBeUndefined();
   });
 });

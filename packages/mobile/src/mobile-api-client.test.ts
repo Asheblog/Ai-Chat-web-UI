@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { MobileApiClient, UnauthorizedApiError } from "./mobile-api-client";
+import type { StoredAuthCredentials } from "./auth-types";
+import { MobileApiClient, MobileApiError, UnauthorizedApiError } from "./mobile-api-client";
 
 describe("MobileApiClient", () => {
   afterEach(() => {
@@ -102,7 +103,11 @@ describe("MobileApiClient", () => {
     });
 
     await expect(client.getKnowledgeBases()).rejects.toBeInstanceOf(UnauthorizedApiError);
-    expect(onUnauthorized).toHaveBeenCalledExactlyOnceWith("bad-token");
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized).toHaveBeenCalledWith("bad-token", {
+      reason: undefined,
+      message: "Token expired",
+    });
   });
 
   it("不因未附带凭据的登录请求返回 401 而清除已保存的登录", async () => {
@@ -394,5 +399,555 @@ describe("MobileApiClient", () => {
       "https://chat.example.com/api/chat/sessions/5/files?path=input%2Fdata.csv",
       expect.objectContaining({ method: "DELETE" }),
     );
+  });
+
+  describe("双 token 单飞刷新、超时与智能 401 重放", () => {
+    function sseResponse(lines: string[], status = 200): Response {
+      const encoder = new TextEncoder();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(`${lines.join("\n")}\n`));
+          controller.close();
+        },
+      });
+      return new Response(body, {
+        status,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    }
+
+    it("login / register 发送 X-Client-Type: mobile 与 X-Device-Name，并兼容双 token 与旧版单 token", async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              success: true,
+              data: {
+                user: { id: 1, username: "alice", role: "USER", status: "ACTIVE" },
+                token: "at-1",
+                refreshToken: "rt-1",
+                accessExpiresAt: "2026-12-03T01:00:00.000Z",
+                refreshExpiresAt: "2027-03-01T00:00:00.000Z",
+                sessionId: "sess-1",
+              },
+            }),
+          ),
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              success: true,
+              data: {
+                user: { id: 2, username: "bob", role: "USER", status: "ACTIVE" },
+                token: "legacy-jwt",
+              },
+            }),
+          ),
+        );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        deviceName: "Android (35)",
+      });
+
+      const session = await client.login("alice", "secret");
+      expect(session).toMatchObject({
+        token: "at-1",
+        refreshToken: "rt-1",
+        accessExpiresAt: "2026-12-03T01:00:00.000Z",
+        refreshExpiresAt: "2027-03-01T00:00:00.000Z",
+        sessionId: "sess-1",
+      });
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        1,
+        "https://chat.example.com/api/auth/login",
+        expect.objectContaining({
+          method: "POST",
+          headers: expect.objectContaining({
+            "X-Client-Type": "mobile",
+            "X-Device-Name": "Android (35)",
+          }),
+        }),
+      );
+
+      const registered = await client.register("bob", "secret");
+      expect(registered).toMatchObject({
+        kind: "signed-in",
+        session: {
+          token: "legacy-jwt",
+          refreshToken: null,
+          accessExpiresAt: null,
+        },
+      });
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        2,
+        "https://chat.example.com/api/auth/register",
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            "X-Client-Type": "mobile",
+            "X-Device-Name": "Android (35)",
+          }),
+        }),
+      );
+    });
+
+    it("并发 401 仅触发一次 /api/auth/refresh（单飞锁），并全部以新 token 重放成功", async () => {
+      let creds: StoredAuthCredentials = {
+        accessToken: "expired-at",
+        refreshToken: "rt-1",
+      };
+      const refreshGate = Promise.withResolvers<Response>();
+      let refreshCalls = 0;
+
+      const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        if (url.endsWith("/api/auth/refresh")) {
+          refreshCalls += 1;
+          return refreshGate.promise;
+        }
+        if (headers.Authorization === "Bearer expired-at") {
+          return new Response(
+            JSON.stringify({ success: false, code: "AUTH_TOKEN_EXPIRED", error: "Expired" }),
+            { status: 401 },
+          );
+        }
+        if (headers.Authorization === "Bearer fresh-at") {
+          if (url.includes("/api/catalog/models")) {
+            return new Response(JSON.stringify({ success: true, data: [{ id: "m1" }] }));
+          }
+          if (url.includes("/api/knowledge-bases")) {
+            return new Response(JSON.stringify({ success: true, data: [{ id: 1, name: "kb" }] }));
+          }
+          return new Response(JSON.stringify({ success: true, data: { personal_prompt: "hi" } }));
+        }
+        return new Response(JSON.stringify({ success: false, error: "Unexpected auth" }), { status: 401 });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const onUnauthorized = vi.fn();
+      const onCredentialsRefreshed = vi.fn(async (next: StoredAuthCredentials) => {
+        creds = next;
+      });
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => creds,
+        onCredentialsRefreshed,
+        onUnauthorized,
+      });
+
+      const p1 = client.getModels();
+      const p2 = client.getKnowledgeBases();
+      const p3 = client.getPersonalSettings();
+
+      await vi.waitFor(() => expect(refreshCalls).toBe(1));
+      refreshGate.resolve(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              user: { id: 1, username: "alice", role: "USER", status: "ACTIVE" },
+              token: "fresh-at",
+              refreshToken: "rt-2",
+              accessExpiresAt: "2099-01-01T00:00:00.000Z",
+              refreshExpiresAt: "2099-04-01T00:00:00.000Z",
+              sessionId: "sess-1",
+            },
+          }),
+        ),
+      );
+
+      const [models, kbs, personal] = await Promise.all([p1, p2, p3]);
+      expect(models).toEqual([{ id: "m1" }]);
+      expect(kbs).toEqual([{ id: 1, name: "kb" }]);
+      expect(personal).toEqual({ personal_prompt: "hi" });
+      expect(refreshCalls).toBe(1);
+      expect(onCredentialsRefreshed).toHaveBeenCalledTimes(1);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+      expect(creds.accessToken).toBe("fresh-at");
+      expect(creds.refreshToken).toBe("rt-2");
+    });
+
+    it("multipart 上传与 SSE 流遇到 401 时刷新并自动重放一次", async () => {
+      let creds: StoredAuthCredentials = {
+        accessToken: "at-old",
+        refreshToken: "rt-1",
+      };
+
+      const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+
+        if (url.endsWith("/api/auth/refresh")) {
+          const nextAccess = creds.accessToken === "at-old" ? "at-2" : "at-3";
+          return new Response(
+            JSON.stringify({
+              success: true,
+              data: {
+                user: { id: 1, username: "alice", role: "USER", status: "ACTIVE" },
+                token: nextAccess,
+                refreshToken: "rt-rotated",
+                accessExpiresAt: "2099-01-01T00:00:00.000Z",
+                refreshExpiresAt: "2099-04-01T00:00:00.000Z",
+                sessionId: "sess-1",
+              },
+            }),
+          );
+        }
+
+        if (url.includes("/files")) {
+          if (headers.Authorization === "Bearer at-old") {
+            return new Response(
+              JSON.stringify({ success: false, code: "AUTH_TOKEN_EXPIRED", error: "Expired" }),
+              { status: 401 },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              success: true,
+              data: {
+                filename: "note.txt",
+                originalName: "note.txt",
+                mimeType: "text/plain",
+                fileSize: 12,
+                workspacePath: "input/note.txt",
+              },
+            }),
+          );
+        }
+
+        if (url.endsWith("/api/chat/stream")) {
+          if (headers.Authorization === "Bearer at-2") {
+            return new Response(
+              JSON.stringify({ success: false, code: "AUTH_TOKEN_EXPIRED", error: "Expired" }),
+              { status: 401 },
+            );
+          }
+          return sseResponse([
+            'data: {"type":"content","content":"hello"}',
+            'data: {"type":"complete","content":"hello","streamStatus":"done"}',
+            "data: [DONE]",
+          ]);
+        }
+
+        return new Response("not found", { status: 404 });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => creds,
+        onCredentialsRefreshed: (next) => {
+          creds = next;
+        },
+      });
+
+      const uploaded = await client.uploadWorkspaceFile(5, {
+        uri: "file:///note.txt",
+        name: "note.txt",
+        mimeType: "text/plain",
+      });
+      expect(uploaded.workspacePath).toBe("input/note.txt");
+      expect(creds.accessToken).toBe("at-2");
+
+      const chunks: unknown[] = [];
+      for await (const chunk of client.streamMessage({
+        body: { sessionId: 5, content: "hi", clientMessageId: "client-msg-1" },
+      })) {
+        chunks.push(chunk);
+      }
+      expect(creds.accessToken).toBe("at-3");
+      expect(chunks.some((c) => (c as { type?: string }).type === "content")).toBe(true);
+    });
+
+    it("并发宽限期刷新省略 refreshToken 时保留现有 refreshToken", async () => {
+      let creds: StoredAuthCredentials = {
+        accessToken: "at-1",
+        refreshToken: "rt-existing",
+        sessionId: "sess-1",
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              success: true,
+              data: {
+                user: { id: 1, username: "alice", role: "USER", status: "ACTIVE" },
+                token: "at-2",
+                // refreshToken 省略（并发宽限期命中）
+                accessExpiresAt: "2099-01-01T00:00:00.000Z",
+                refreshExpiresAt: "2099-04-01T00:00:00.000Z",
+                sessionId: "sess-1",
+              },
+            }),
+          ),
+        ),
+      );
+
+      const onCredentialsRefreshed = vi.fn((next: StoredAuthCredentials) => {
+        creds = next;
+      });
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => creds,
+        onCredentialsRefreshed,
+      });
+
+      const outcome = await client.refreshSession("at-1");
+      expect(outcome).toEqual({
+        status: "refreshed",
+        credentials: {
+          accessToken: "at-2",
+          refreshToken: "rt-existing",
+          accessExpiresAt: "2099-01-01T00:00:00.000Z",
+          refreshExpiresAt: "2099-04-01T00:00:00.000Z",
+          sessionId: "sess-1",
+        },
+      });
+      expect(onCredentialsRefreshed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accessToken: "at-2",
+          refreshToken: "rt-existing",
+        }),
+      );
+    });
+
+    it("刷新遇 5xx / 断网或请求遇非 JSON 门户劫持 401 时保留凭证，绝不触发 onUnauthorized", async () => {
+      const creds: StoredAuthCredentials = {
+        accessToken: "at-1",
+        refreshToken: "rt-1",
+      };
+      const onUnauthorized = vi.fn();
+
+      // 1) 刷新返回 503
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(
+            new Response(JSON.stringify({ success: false, code: "AUTH_TOKEN_EXPIRED", error: "Expired" }), {
+              status: 401,
+            }),
+          )
+          .mockResolvedValueOnce(
+            new Response(JSON.stringify({ success: false, error: "Service unavailable" }), {
+              status: 503,
+            }),
+          ),
+      );
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => creds,
+        onUnauthorized,
+      });
+
+      await expect(client.getKnowledgeBases()).rejects.toBeInstanceOf(MobileApiError);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+
+      // 2) 刷新断网
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(
+            new Response(JSON.stringify({ success: false, code: "AUTH_TOKEN_EXPIRED", error: "Expired" }), {
+              status: 401,
+            }),
+          )
+          .mockRejectedValueOnce(new TypeError("Network request failed")),
+      );
+      await expect(client.getKnowledgeBases()).rejects.toBeInstanceOf(MobileApiError);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+
+      // 3) Wi-Fi 认证门户返回 HTML 401（非 JSON）：不刷新、不清空凭证
+      const portalFetch = vi.fn().mockResolvedValueOnce(
+        new Response("<html><body>Wi-Fi Captive Portal Login</body></html>", {
+          status: 401,
+          headers: { "Content-Type": "text/html" },
+        }),
+      );
+      vi.stubGlobal("fetch", portalFetch);
+      await expect(client.getKnowledgeBases()).rejects.toMatchObject({
+        name: "MobileApiError",
+        status: null,
+      });
+      expect(portalFetch).toHaveBeenCalledTimes(1);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    });
+
+    it("刷新返回终端 401/403 时触发 onUnauthorized 并携带 reason 与 failedRefreshToken", async () => {
+      const creds: StoredAuthCredentials = {
+        accessToken: "at-1",
+        refreshToken: "rt-revoked",
+      };
+      const onUnauthorized = vi.fn();
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(
+            new Response(
+              JSON.stringify({ success: false, code: "AUTH_TOKEN_EXPIRED", error: "Token expired" }),
+              { status: 401 },
+            ),
+          )
+          .mockResolvedValueOnce(
+            new Response(
+              JSON.stringify({
+                success: false,
+                code: "AUTH_SESSION_REVOKED",
+                error: "Session revoked",
+              }),
+              { status: 401 },
+            ),
+          ),
+      );
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => creds,
+        onUnauthorized,
+      });
+
+      await expect(client.getKnowledgeBases()).rejects.toBeInstanceOf(UnauthorizedApiError);
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+      expect(onUnauthorized).toHaveBeenCalledWith("at-1", {
+        reason: "AUTH_SESSION_REVOKED",
+        message: "Session revoked",
+        failedRefreshToken: "rt-revoked",
+      });
+    });
+
+    it("AUTH_PASSWORD_INCORRECT 返回 401 时只抛业务 MobileApiError，绝不清空凭证", async () => {
+      const onUnauthorized = vi.fn();
+      const fetchMock = vi.fn().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: false,
+            code: "AUTH_PASSWORD_INCORRECT",
+            error: "当前密码错误",
+          }),
+          { status: 401 },
+        ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => ({ accessToken: "at-1", refreshToken: "rt-1" }),
+        onUnauthorized,
+      });
+
+      const err = await client.updatePersonalSettings({ username: "alice" }).catch((e) => e);
+      expect(err).toBeInstanceOf(MobileApiError);
+      expect(err).not.toBeInstanceOf(UnauthorizedApiError);
+      expect(err.status).toBe(401);
+      expect(err.code).toBe("AUTH_PASSWORD_INCORRECT");
+      expect(onUnauthorized).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("logout 携带 refreshToken 与 Bearer，且不因 401 触发刷新或过期提示", async () => {
+      const onUnauthorized = vi.fn();
+      const fetchMock = vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: true, data: null }), { status: 200 }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => ({ accessToken: "at-1", refreshToken: "rt-1" }),
+        onUnauthorized,
+      });
+
+      await client.logout();
+      expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+        "https://chat.example.com/api/auth/logout",
+        expect.objectContaining({
+          method: "POST",
+          headers: expect.objectContaining({
+            Authorization: "Bearer at-1",
+          }),
+          body: JSON.stringify({ refreshToken: "rt-1" }),
+        }),
+      );
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    });
+
+    it("ensureFreshSession 在临近过期（120s 内）静默刷新，远未过期时不发请求", async () => {
+      let creds: StoredAuthCredentials = {
+        accessToken: "at-1",
+        refreshToken: "rt-1",
+        accessExpiresAt: new Date(Date.now() + 600_000).toISOString(),
+      };
+      const fetchMock = vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              user: { id: 1, username: "alice", role: "USER", status: "ACTIVE" },
+              token: "at-2",
+              refreshToken: "rt-2",
+              accessExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+              refreshExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+              sessionId: "sess-1",
+            },
+          }),
+        ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => creds,
+        onCredentialsRefreshed: (next) => {
+          creds = next;
+        },
+      });
+
+      await expect(client.ensureFreshSession()).resolves.toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      creds = {
+        ...creds,
+        accessExpiresAt: new Date(Date.now() + 30_000).toISOString(),
+      };
+      await expect(client.ensureFreshSession()).resolves.toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(creds.accessToken).toBe("at-2");
+    });
+
+    it("/api/auth/me 超时后通过 AbortController 中止并抛出超时 MobileApiError（非 401）", async () => {
+      const fetchMock = vi.fn(
+        (_input: string | URL, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              const abortErr = new Error("Aborted");
+              abortErr.name = "AbortError";
+              reject(abortErr);
+            });
+          }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const onUnauthorized = vi.fn();
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        authTimeoutMs: 25,
+        getCredentials: () => ({ accessToken: "at-1", refreshToken: "rt-1" }),
+        onUnauthorized,
+      });
+
+      const err = await client.getCurrentUser().catch((e) => e);
+      expect(err).toBeInstanceOf(MobileApiError);
+      expect(err).not.toBeInstanceOf(UnauthorizedApiError);
+      expect(err.status).toBeNull();
+      expect(err.message).toContain("超时");
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    });
   });
 });

@@ -9,6 +9,10 @@ import {
 } from '@/features/auth/api'
 import { useModelPreferenceStore } from '@/store/model-preference-store'
 import { mergePersistedAuthState } from '@/store/auth-persistence'
+import {
+  isTransientAuthRefreshError,
+  refreshWebSession,
+} from '@/lib/http/auth-refresh'
 
 interface AuthStore extends AuthState {
   login: (username: string, password: string) => Promise<void>
@@ -95,20 +99,57 @@ export const useAuthStore = create<AuthStore>()(
 
         fetchActor: async () => {
           if (fetchActorInFlight) return fetchActorInFlight
+          const hadUserSnapshot = get().actor?.type === 'user' || get().user !== null
           set({ isLoading: true })
           fetchActorInFlight = (async () => {
             try {
-              const context = await fetchActorContext()
+              let context = await fetchActorContext()
+              if (context.actor.type === 'anonymous' && hadUserSnapshot) {
+                const refreshOutcome = await refreshWebSession()
+                if (refreshOutcome === 'refreshed') {
+                  context = await fetchActorContext()
+                } else if (refreshOutcome === 'transient_error') {
+                  set((state) => ({
+                    actorState:
+                      state.actorState === 'loading'
+                        ? (state.actor?.type === 'user' ? 'authenticated' : 'anonymous')
+                        : state.actorState,
+                    isLoading: false,
+                    error: '暂时无法验证登录状态，请稍后重试',
+                  }))
+                  return
+                }
+              }
               get().setActorContext(context)
             } catch (error: any) {
               console.error('Failed to fetch actor:', error)
-              set({
-                actor: null,
-                user: null,
-                quota: null,
-                actorState: 'anonymous',
+              const status = error?.response?.status ?? error?.status
+              const confirmedUnauthorized =
+                !isTransientAuthRefreshError(error) && (status === 401 || status === 403)
+              if (confirmedUnauthorized) {
+                useModelPreferenceStore.getState().clear()
+                set({
+                  actor: null,
+                  user: null,
+                  quota: null,
+                  actorState: 'anonymous',
+                  isLoading: false,
+                  error: null,
+                })
+                return
+              }
+              const errorMessage =
+                error?.response?.data?.error ||
+                error?.message ||
+                '暂时无法验证登录状态，请稍后重试'
+              set((state) => ({
+                actorState:
+                  state.actorState === 'loading'
+                    ? (state.actor?.type === 'user' ? 'authenticated' : 'anonymous')
+                    : state.actorState,
                 isLoading: false,
-              })
+                error: errorMessage,
+              }))
             } finally {
               fetchActorInFlight = null
             }

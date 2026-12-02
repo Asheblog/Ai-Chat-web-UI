@@ -23,6 +23,7 @@ export interface UserActor {
   role: 'ADMIN' | 'USER';
   status: 'PENDING' | 'ACTIVE' | 'DISABLED';
   identifier: string;
+  sessionId?: string | null;
   preferredModel?: ModelPreference | null;
   avatarPath?: string | null;
   avatarUrl?: string | null;
@@ -41,12 +42,14 @@ export interface AuthPayload {
   userId: number;
   username: string;
   role: string;
+  sid?: string;
 }
 
 export interface JWTPayload {
   userId: number;
   username: string;
   role: string;
+  sid?: string;
   iat?: number;
   exp?: number;
 }
@@ -121,7 +124,15 @@ export interface LoginRequest {
   password: string;
 }
 
-export type { AuthResponse, RegisterResponse } from '@aichat/shared/api-contract'
+export type {
+  AuthClientType,
+  AuthErrorCode,
+  AuthResponse,
+  AuthSessionInfo,
+  AuthSessionsResponse,
+  RefreshAuthResponse,
+  RegisterResponse,
+} from '@aichat/shared/api-contract'
 
 export type UsageQuotaScope = 'USER' | 'ANON';
 

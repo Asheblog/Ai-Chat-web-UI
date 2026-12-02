@@ -7,6 +7,32 @@ import type {
   ServerProfile,
 } from "../shared/types";
 import { parseServerEndpoint } from "./connection";
+import { DEFAULT_FS_RETRY_DELAYS_MS, withTransientFsRetry } from "./fs-retry";
+
+/** 服务器档案文件因 I/O 错误无法读取时抛出，避免返回空列表导致孤儿凭据误清。 */
+export class ServerStoreUnavailableError extends Error {
+  constructor(cause?: unknown) {
+    super("Server profiles store is unreadable");
+    this.name = "ServerStoreUnavailableError";
+    this.cause = cause;
+  }
+}
+
+export type ServerStoreFsOps = {
+  mkdir: typeof mkdir;
+  readFile: (filePath: string, encoding: BufferEncoding) => Promise<string>;
+  rename: typeof rename;
+  unlink: typeof unlink;
+  writeFile: typeof writeFile;
+};
+
+const DEFAULT_SERVER_FS_OPS: ServerStoreFsOps = {
+  mkdir,
+  readFile,
+  rename,
+  unlink,
+  writeFile,
+};
 
 export const DEFAULT_DESKTOP_PREFERENCES: DesktopPreferences = {
   themeMode: "system",
@@ -52,6 +78,8 @@ export type ServerProfilesState = {
 export type DesktopStoreOptions = {
   userDataDir: string;
   getDisplays?: () => readonly DisplayWorkArea[];
+  fsOps?: Partial<ServerStoreFsOps>;
+  retryDelaysMs?: readonly number[];
 };
 
 const MAX_SLUG_LENGTH = 40;
@@ -91,30 +119,52 @@ export function deriveServerDisplayName(endpoint: string): string {
   }
 }
 
-export async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
-  await mkdir(dirname(filePath), { recursive: true });
+export async function writeJsonAtomic(
+  filePath: string,
+  data: unknown,
+  fsOps: ServerStoreFsOps = DEFAULT_SERVER_FS_OPS,
+  retryDelaysMs: readonly number[] = DEFAULT_FS_RETRY_DELAYS_MS,
+): Promise<void> {
+  await fsOps.mkdir(dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   try {
-    await writeFile(tempPath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
-    await rename(tempPath, filePath);
+    await fsOps.writeFile(tempPath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+    await withTransientFsRetry(() => fsOps.rename(tempPath, filePath), retryDelaysMs);
   } catch (error) {
-    await unlink(tempPath).catch(() => {});
+    await fsOps.unlink(tempPath).catch(() => {});
     throw error;
   }
 }
 
+type ReadJsonFileResult =
+  | { status: "ok"; value: unknown }
+  | { status: "enoent" }
+  | { status: "corrupt"; error: unknown }
+  | { status: "unreadable"; error: unknown };
+
 async function readJsonFile(
   filePath: string,
-): Promise<{ status: "ok"; value: unknown } | { status: "enoent" } | { status: "error" }> {
+  fsOps: ServerStoreFsOps = DEFAULT_SERVER_FS_OPS,
+  retryDelaysMs: readonly number[] = DEFAULT_FS_RETRY_DELAYS_MS,
+): Promise<ReadJsonFileResult> {
+  let raw: string;
   try {
-    const raw = await readFile(filePath, "utf8");
-    return { status: "ok", value: JSON.parse(raw) as unknown };
+    raw = await withTransientFsRetry(
+      () => fsOps.readFile(filePath, "utf8") as Promise<string>,
+      retryDelaysMs,
+    );
   } catch (error) {
     const code = (error as { code?: unknown } | null)?.code;
     if (code === "ENOENT") {
       return { status: "enoent" };
     }
-    return { status: "error" };
+    return { status: "unreadable", error };
+  }
+
+  try {
+    return { status: "ok", value: JSON.parse(raw) as unknown };
+  } catch (error) {
+    return { status: "corrupt", error };
   }
 }
 
@@ -341,7 +391,10 @@ export function clampWindowState(
 
 export interface DesktopStore {
   loadServerProfiles(): Promise<ServerProfilesState>;
-  saveServerProfiles(profiles: ServerProfile[], activeProfileId: string | null): Promise<void>;
+  saveServerProfiles(
+    profiles: ServerProfile[],
+    activeProfileId: string | null,
+  ): Promise<ServerProfilesState>;
   getServerProfile(profileId: string): Promise<ServerProfile | null>;
   loadPreferences(): Promise<DesktopPreferences>;
   savePreferences(prefs: Partial<DesktopPreferences>): Promise<DesktopPreferences>;
@@ -354,6 +407,11 @@ export function createDesktopStore(options: DesktopStoreOptions): DesktopStore {
   const legacyServerFile = join(options.userDataDir, "server.json");
   const preferencesFile = join(options.userDataDir, "preferences.json");
   const windowStateFile = join(options.userDataDir, "window-state.json");
+  const fsOps: ServerStoreFsOps = {
+    ...DEFAULT_SERVER_FS_OPS,
+    ...options.fsOps,
+  };
+  const retryDelaysMs = options.retryDelaysMs ?? DEFAULT_FS_RETRY_DELAYS_MS;
 
   const queues = new Map<string, Promise<unknown>>();
   const enqueue = <T>(key: string, task: () => Promise<T>): Promise<T> => {
@@ -367,17 +425,20 @@ export function createDesktopStore(options: DesktopStoreOptions): DesktopStore {
   };
 
   const loadProfilesUnlocked = async (): Promise<ServerProfilesState> => {
-    const result = await readJsonFile(profilesFile);
+    const result = await readJsonFile(profilesFile, fsOps, retryDelaysMs);
     if (result.status === "ok") {
       return sanitizeProfilesState(result.value);
     }
-    if (result.status === "error") {
+    if (result.status === "unreadable") {
+      throw new ServerStoreUnavailableError(result.error);
+    }
+    if (result.status === "corrupt") {
       // Do not resurrect legacy server.json when server-profiles.json already exists.
       return { profiles: [], activeProfileId: null };
     }
 
     // One-time migration when server-profiles.json does not exist (ENOENT).
-    const legacy = await readJsonFile(legacyServerFile);
+    const legacy = await readJsonFile(legacyServerFile, fsOps, retryDelaysMs);
     if (legacy.status === "ok" && legacy.value && typeof legacy.value === "object") {
       const legacyObj = legacy.value as Record<string, unknown>;
       const parsed = parseServerEndpoint(legacyObj.origin);
@@ -396,7 +457,7 @@ export function createDesktopStore(options: DesktopStoreOptions): DesktopStore {
           profiles: [migrated],
           activeProfileId: migrated.id,
         };
-        await writeJsonAtomic(profilesFile, migratedState);
+        await writeJsonAtomic(profilesFile, migratedState, fsOps, retryDelaysMs);
         return migratedState;
       }
     }
@@ -412,7 +473,8 @@ export function createDesktopStore(options: DesktopStoreOptions): DesktopStore {
     saveServerProfiles(profiles, activeProfileId) {
       return enqueue("profiles", async () => {
         const sanitized = sanitizeProfilesState({ profiles, activeProfileId });
-        await writeJsonAtomic(profilesFile, sanitized);
+        await writeJsonAtomic(profilesFile, sanitized, fsOps, retryDelaysMs);
+        return sanitized;
       });
     },
 
@@ -426,7 +488,7 @@ export function createDesktopStore(options: DesktopStoreOptions): DesktopStore {
 
     loadPreferences() {
       return enqueue("preferences", async () => {
-        const result = await readJsonFile(preferencesFile);
+        const result = await readJsonFile(preferencesFile, fsOps, retryDelaysMs);
         if (result.status !== "ok") {
           return { ...DEFAULT_DESKTOP_PREFERENCES };
         }
@@ -437,7 +499,7 @@ export function createDesktopStore(options: DesktopStoreOptions): DesktopStore {
     savePreferences(prefs) {
       return enqueue("preferences", async () => {
         const normalized = normalizeDesktopPreferences(prefs);
-        await writeJsonAtomic(preferencesFile, normalized);
+        await writeJsonAtomic(preferencesFile, normalized, fsOps, retryDelaysMs);
         return normalized;
       });
     },
@@ -445,7 +507,7 @@ export function createDesktopStore(options: DesktopStoreOptions): DesktopStore {
     loadWindowState() {
       return enqueue("window", async () => {
         const displays = options.getDisplays?.() ?? [];
-        const result = await readJsonFile(windowStateFile);
+        const result = await readJsonFile(windowStateFile, fsOps, retryDelaysMs);
         if (result.status !== "ok") {
           return clampWindowState(null, displays);
         }
@@ -457,7 +519,7 @@ export function createDesktopStore(options: DesktopStoreOptions): DesktopStore {
       return enqueue("window", async () => {
         const displays = options.getDisplays?.() ?? [];
         const clamped = clampWindowState(state, displays);
-        await writeJsonAtomic(windowStateFile, clamped);
+        await writeJsonAtomic(windowStateFile, clamped, fsOps, retryDelaysMs);
         return clamped;
       });
     },

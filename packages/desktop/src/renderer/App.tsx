@@ -1,13 +1,17 @@
 import { KeyRound, Loader2, RefreshCw, Server } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
+  AuthCredentialStatusResult,
+  AuthUnauthorizedEvent,
+} from "../shared/ipc-contract";
+import type {
   AuthSession,
   DesktopPreferences,
   ResolvedColorScheme,
   ServerProfile,
 } from "../shared/types";
 import { DesktopApiClient } from "./api/desktop-api-client";
-import { AuthScreen } from "./components/AuthScreen";
+import { AuthScreen, type AuthScreenNotice } from "./components/AuthScreen";
 import { EndpointScreen, type EndpointSaveState } from "./components/EndpointScreen";
 import { ServerManagerModal } from "./components/ServerManagerModal";
 import { TitleBar } from "./components/TitleBar";
@@ -43,6 +47,23 @@ import {
 import { applyThemeToDocument, createTheme, resolveColorScheme } from "./domain/theme";
 
 type ProfileSelection = Awaited<ReturnType<typeof loadServerProfilesState>>;
+
+type ScopedAuthNotice = AuthScreenNotice & {
+  profileId: string;
+};
+
+function formatUnauthorizedNotice(event: AuthUnauthorizedEvent): string {
+  if (event.reason === "decrypt_failed") {
+    return "系统凭据存储无法解密已保存的登录信息（可能是更新版本或系统密钥变更），请重新登录。";
+  }
+  if (event.reason === "revoked") {
+    return event.message?.trim() || "当前设备会话已被注销，请重新登录。";
+  }
+  if (event.reason === "expired") {
+    return "登录状态已过期，请重新登录。";
+  }
+  return "登录状态已过期，请重新登录。";
+}
 
 function readSystemScheme(): ResolvedColorScheme {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -83,6 +104,7 @@ export function App() {
   const [restoredProfileId, setRestoredProfileId] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoreNonce, setRestoreNonce] = useState(0);
+  const [authNotice, setAuthNotice] = useState<ScopedAuthNotice | null>(null);
 
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [serverManagerOpen, setServerManagerOpen] = useState(false);
@@ -162,10 +184,15 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const unsubscribe = window.aichatDesktop?.auth?.onUnauthorized?.(({ profileId, cleared }) => {
-      if (cleared === false) return;
-      if (shouldClearLiveSession(activeProfileIdRef.current, profileId)) {
+    const unsubscribe = window.aichatDesktop?.auth?.onUnauthorized?.((event) => {
+      if (event.cleared === false) return;
+      if (shouldClearLiveSession(activeProfileIdRef.current, event.profileId)) {
         applySession(null);
+        setAuthNotice({
+          profileId: event.profileId,
+          tone: event.reason === "decrypt_failed" ? "error" : "info",
+          message: formatUnauthorizedNotice(event),
+        });
       }
     });
     return () => {
@@ -196,6 +223,7 @@ export function App() {
         if (next.activeProfileId !== activeProfileIdRef.current) {
           applySession(null);
           setRestoreError(null);
+          setAuthNotice(null);
           setSettingsOpen(false);
           setActiveProfileId(next.activeProfileId);
         }
@@ -304,23 +332,89 @@ export function App() {
 
     async function restoreSession() {
       try {
-        const hasTokenPromise =
-          window.aichatDesktop?.auth?.hasToken?.(profileId) ?? Promise.resolve(false);
-        const [tokenResult] = await Promise.allSettled([
-          hasTokenPromise,
+        const authBridge = window.aichatDesktop?.auth;
+        const statusPromise: Promise<AuthCredentialStatusResult> =
+          typeof authBridge?.getCredentialStatus === "function"
+            ? authBridge.getCredentialStatus(profileId)
+            : (authBridge?.hasToken?.(profileId) ?? Promise.resolve(false)).then((has) => ({
+                status: has ? ("present" as const) : ("missing" as const),
+              }));
+
+        const [statusOutcome] = await Promise.allSettled([
+          statusPromise,
           refreshProfileBranding(client, profileId, () => cancelled, true),
         ]);
         if (cancelled || activeProfileIdRef.current !== profileId) return;
 
-        const hasToken = tokenResult.status === "fulfilled" && tokenResult.value === true;
-        if (!hasToken) return;
+        if (statusOutcome.status === "rejected") {
+          setRestoreError("无法读取本机安全凭据存储，请重试或重新登录。");
+          return;
+        }
+
+        const credStatus = statusOutcome.value;
+        if (credStatus.status === "unreadable") {
+          setRestoreError("无法读取本机安全凭据存储，请稍后重试或重新登录。");
+          return;
+        }
+
+        if (credStatus.status === "decrypt_failed") {
+          setAuthNotice({
+            profileId,
+            tone: "info",
+            message:
+              "系统凭据存储无法解密已保存的登录信息（可能是更新版本或系统密钥变更），请重新登录。",
+          });
+          return;
+        }
+
+        if (credStatus.status === "encryption_unavailable") {
+          setAuthNotice({
+            profileId,
+            tone: "error",
+            message:
+              "当前系统的安全凭据存储不可用，无法解密已保存的登录信息。请检查系统钥匙串或凭据管理器后重新登录。",
+          });
+          return;
+        }
+
+        if (credStatus.status !== "present") {
+          return;
+        }
+
+        if (typeof authBridge?.ensureFreshSession === "function") {
+          const refreshRes = await authBridge.ensureFreshSession(profileId).catch(() => null);
+          if (cancelled || activeProfileIdRef.current !== profileId) return;
+          if (refreshRes?.status === "unauthorized") {
+            setAuthNotice({
+              profileId,
+              tone: "info",
+              message: formatUnauthorizedNotice({
+                profileId,
+                cleared: true,
+                reason: refreshRes.reason,
+                message: refreshRes.message,
+              }),
+            });
+            return;
+          }
+        }
 
         const user = await client.getCurrentUser();
         if (cancelled || activeProfileIdRef.current !== profileId) return;
+        setAuthNotice(null);
         applySession({ profileId, user });
       } catch (error) {
         if (cancelled) return;
         if (shouldDiscardStoredToken(error)) {
+          setAuthNotice((prev) =>
+            prev?.profileId === profileId
+              ? prev
+              : {
+                  profileId,
+                  tone: "info",
+                  message: "登录状态已过期，请重新登录。",
+                },
+          );
           return;
         }
         setRestoreError("暂时无法连接服务器验证登录状态，请检查网络后重试。");
@@ -350,6 +444,7 @@ export function App() {
     let cancelled = false;
     const profileId = activeProfileId;
     const unsubscribe = window.aichatDesktop?.window?.onFocus?.(() => {
+      void window.aichatDesktop?.auth?.ensureFreshSession?.(profileId)?.catch?.(() => undefined);
       void refreshProfileBranding(apiClient, profileId, () => cancelled);
     });
     return () => {
@@ -491,6 +586,7 @@ export function App() {
       applySession({ profileId, user: authSession.user });
       setRestoredProfileId(profileId);
       setRestoreError(null);
+      setAuthNotice(null);
       setSettingsOpen(false);
       setErrorMessage(null);
       setSuccessMessage(null);
@@ -511,9 +607,12 @@ export function App() {
       if (profileId) {
         await window.aichatDesktop?.auth?.clearToken?.(profileId).catch(() => undefined);
       }
-      applySession(null);
-      setRestoreError(null);
-      setSettingsOpen(false);
+      if (activeProfileIdRef.current === profileId) {
+        applySession(null);
+        setRestoreError(null);
+        setAuthNotice(null);
+        setSettingsOpen(false);
+      }
       setIsLoggingOut(false);
     }
   }, [apiClient, applySession]);
@@ -583,10 +682,12 @@ export function App() {
               }
               applySession(null);
               setRestoreError(null);
+              setAuthNotice(null);
               setRestoredProfileId(profileId);
             }}
             onRetry={() => {
               setRestoreError(null);
+              setAuthNotice(null);
               setRestoredProfileId(null);
               setRestoreNonce((value) => value + 1);
             }}
@@ -599,7 +700,9 @@ export function App() {
           apiClient={apiClient}
           brandName={activeProfile.brandText ?? null}
           endpoint={activeProfile.endpoint}
+          key={activeProfile.id}
           onAuthenticated={handleAuthenticated}
+          onDismissSessionNotice={() => setAuthNotice(null)}
           onEditEndpoint={() => {
             applyEndpointDraft(activeProfile.endpoint);
             setIsEditingEndpoint(true);
@@ -607,6 +710,11 @@ export function App() {
             setSuccessMessage(null);
           }}
           serverName={activeProfile.name}
+          sessionNotice={
+            authNotice?.profileId === activeProfile.id
+              ? { tone: authNotice.tone, message: authNotice.message }
+              : null
+          }
         />
       );
     }

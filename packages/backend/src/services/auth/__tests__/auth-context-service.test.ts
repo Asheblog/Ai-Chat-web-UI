@@ -6,6 +6,9 @@ const createMockPrisma = () => {
     user: {
       findUnique: jest.fn(),
     },
+    authSession: {
+      findUnique: jest.fn(),
+    },
   }
 }
 
@@ -36,7 +39,7 @@ describe('AuthContextService', () => {
     jest.clearAllMocks()
   })
 
-  test('resolves active user from token', async () => {
+  test('resolves active user from legacy token without sid', async () => {
     const prisma = createMockPrisma()
     prisma.user.findUnique.mockResolvedValue({
       id: 1,
@@ -55,13 +58,14 @@ describe('AuthContextService', () => {
     const result = await service.resolveActor({ authHeader: 'Bearer valid' })
 
     expect(result.actor?.type).toBe('user')
+    expect(result.actor && result.actor.type === 'user' && result.actor.sessionId).toBeNull()
     expect(result.actor && result.actor.preferredModel?.modelId).toBe('m1')
     expect(result.actor && result.actor.personalPrompt).toBe('stay sharp')
     expect(result.actor && result.actor.contextEnabled).toBe(false)
     expect(mockAuthUtils.verifyToken).toHaveBeenCalled()
   })
 
-  test('rejects inactive user', async () => {
+  test('rejects inactive user with AUTH_ACCOUNT_DISABLED and clears refresh auth', async () => {
     const prisma = createMockPrisma()
     prisma.user.findUnique.mockResolvedValue({
       id: 2,
@@ -75,10 +79,12 @@ describe('AuthContextService', () => {
 
     expect(result.actor).toBeNull()
     expect(result.status).toBe(403)
+    expect(result.code).toBe('AUTH_ACCOUNT_DISABLED')
     expect(result.clearAuth).toBe(true)
+    expect(result.clearRefreshAuth).toBe(true)
   })
 
-  test('rejects when anonymous disabled', async () => {
+  test('rejects when anonymous disabled with AUTH_TOKEN_MISSING', async () => {
     const prisma = createMockPrisma()
     const service = createService(prisma, {
       getQuotaPolicy: async () => ({
@@ -92,6 +98,7 @@ describe('AuthContextService', () => {
 
     expect(result.actor).toBeNull()
     expect(result.status).toBe(401)
+    expect(result.code).toBe('AUTH_TOKEN_MISSING')
     expect(result.clearAnon).toBe(true)
   })
 
@@ -118,7 +125,86 @@ describe('AuthContextService', () => {
     expect(result.anonCookie?.key).toBe('anon_valid_key')
   })
 
-  describe('sliding token renewal', () => {
+  describe('dual-token session validation and error codes', () => {
+    const activeUser = { id: 1, username: 'alice', role: 'USER', status: 'ACTIVE' }
+
+    test('distinguishes expired access token (AUTH_TOKEN_EXPIRED) without clearing refresh auth', async () => {
+      const prisma = createMockPrisma()
+      const service = createService(prisma, {
+        authUtils: {
+          ...mockAuthUtils,
+          verifyTokenDetailed: jest.fn(() => ({ ok: false as const, reason: 'expired' as const })),
+        } as any,
+      })
+
+      const result = await service.resolveActor({ authHeader: 'Bearer expired-jwt' })
+
+      expect(result.actor).toBeNull()
+      expect(result.status).toBe(401)
+      expect(result.code).toBe('AUTH_TOKEN_EXPIRED')
+      expect(result.clearAuth).toBe(true)
+      expect(result.clearRefreshAuth).toBeUndefined()
+    })
+
+    test('validates active sid session and skips cookie sliding renewal for dual-token sessions', async () => {
+      const prisma = createMockPrisma()
+      prisma.user.findUnique.mockResolvedValue(activeUser)
+      prisma.authSession.findUnique.mockResolvedValue({
+        id: 'sess-active',
+        userId: 1,
+        revokedAt: null,
+        expiresAt: new Date('2024-02-01T00:00:00Z'),
+      })
+      const generateToken = jest.fn(() => 'should-not-renew')
+      const service = createService(prisma, {
+        authUtils: {
+          ...mockAuthUtils,
+          generateToken,
+          verifyTokenDetailed: jest.fn(() => ({
+            ok: true as const,
+            payload: { userId: 1, username: 'alice', role: 'USER', sid: 'sess-active' },
+          })),
+        } as any,
+      })
+
+      const result = await service.resolveActor({ authHeader: 'Bearer dual-jwt' })
+
+      expect(result.actor?.type).toBe('user')
+      expect(result.actor && result.actor.type === 'user' && result.actor.sessionId).toBe('sess-active')
+      expect(result.authCookie).toBeNull()
+      expect(generateToken).not.toHaveBeenCalled()
+    })
+
+    test('immediately rejects revoked sid session with 401 AUTH_SESSION_REVOKED', async () => {
+      const prisma = createMockPrisma()
+      prisma.user.findUnique.mockResolvedValue(activeUser)
+      prisma.authSession.findUnique.mockResolvedValue({
+        id: 'sess-revoked',
+        userId: 1,
+        revokedAt: new Date('2023-12-31T23:00:00Z'),
+        expiresAt: new Date('2024-02-01T00:00:00Z'),
+      })
+      const service = createService(prisma, {
+        authUtils: {
+          ...mockAuthUtils,
+          verifyTokenDetailed: jest.fn(() => ({
+            ok: true as const,
+            payload: { userId: 1, username: 'alice', role: 'USER', sid: 'sess-revoked' },
+          })),
+        } as any,
+      })
+
+      const result = await service.resolveActor({ authHeader: 'Bearer revoked-jwt' })
+
+      expect(result.actor).toBeNull()
+      expect(result.status).toBe(401)
+      expect(result.code).toBe('AUTH_SESSION_REVOKED')
+      expect(result.clearAuth).toBe(true)
+      expect(result.clearRefreshAuth).toBe(true)
+    })
+  })
+
+  describe('legacy sliding token renewal (tokens without sid)', () => {
     const nowSeconds = Math.floor(new Date('2024-01-01T00:00:00Z').getTime() / 1000)
     const activeUser = { id: 1, username: 'alice', role: 'USER', status: 'ACTIVE' }
 
@@ -138,7 +224,7 @@ describe('AuthContextService', () => {
         username: 'alice',
         role: 'USER',
         iat: nowSeconds - 20 * 3600,
-        exp: nowSeconds + 3600,
+        exp: nowSeconds + 60,
       })
 
       const result = await service.resolveActor({ authHeader: 'Bearer stale' })
@@ -153,8 +239,8 @@ describe('AuthContextService', () => {
         userId: 1,
         username: 'alice',
         role: 'USER',
-        iat: nowSeconds - 3600,
-        exp: nowSeconds + 20 * 3600,
+        iat: nowSeconds - 60,
+        exp: nowSeconds + AUTH_TOKEN_TTL_SECONDS - 60,
       })
 
       const result = await service.resolveActor({ authHeader: 'Bearer fresh' })

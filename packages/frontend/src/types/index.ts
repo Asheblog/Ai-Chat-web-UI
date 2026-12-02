@@ -1,8 +1,13 @@
 // 用户相关类型
 export type {
   ApiResponse,
+  AuthClientType,
+  AuthErrorCode,
   AuthResponse,
+  AuthSessionInfo,
+  AuthSessionsResponse,
   ModelPreferenceDTO,
+  RefreshAuthResponse,
   RegisterResponse,
 } from '@aichat/shared/api-contract'
 

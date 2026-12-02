@@ -110,6 +110,7 @@ export class DesktopApiError extends Error {
   constructor(
     message: string,
     readonly status: number | null = null,
+    readonly code?: string,
   ) {
     super(message);
     this.name = "DesktopApiError";
@@ -421,11 +422,14 @@ export class DesktopApiClient {
         if (aborted) {
           throw createAbortError();
         }
-        if (startResult.unauthorized || startResult.status === 401) {
+        if (
+          startResult.code !== "AUTH_PASSWORD_INCORRECT" &&
+          (startResult.unauthorized || startResult.status === 401)
+        ) {
           await this.onUnauthorized?.();
           throw new UnauthorizedApiError(startResult.message || undefined);
         }
-        throw new DesktopApiError(startResult.message, startResult.status);
+        throw new DesktopApiError(startResult.message, startResult.status, startResult.code);
       }
 
       startSettled = true;
@@ -687,11 +691,14 @@ export class DesktopApiClient {
     });
 
     if (!response.ok) {
-      if (response.unauthorized || response.status === 401) {
+      if (
+        response.code !== "AUTH_PASSWORD_INCORRECT" &&
+        (response.unauthorized || response.status === 401)
+      ) {
         await this.onUnauthorized?.();
         throw new UnauthorizedApiError(response.message || undefined);
       }
-      throw new DesktopApiError(response.message, response.status);
+      throw new DesktopApiError(response.message, response.status, response.code);
     }
 
     return response.data;
@@ -709,13 +716,16 @@ export class DesktopApiClient {
     });
 
     if (!response.ok) {
-      if (response.unauthorized || response.status === 401) {
+      if (
+        response.code !== "AUTH_PASSWORD_INCORRECT" &&
+        (response.unauthorized || response.status === 401)
+      ) {
         if (options.authenticated) {
           await this.onUnauthorized?.();
         }
         throw new UnauthorizedApiError(response.message || undefined);
       }
-      throw new DesktopApiError(response.message, response.status);
+      throw new DesktopApiError(response.message, response.status, response.code);
     }
 
     return response.data;

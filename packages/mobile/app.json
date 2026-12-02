@@ -17,6 +17,7 @@
       "androidReleaseCertificateSha256": "2de04200f1e2cbc8263f33ecdd0a55cf78a0545d8e129a40edac076eb5c0ac10"
     },
     "plugins": [
+      "expo-secure-store",
       "./plugins/with-android-cleartext-traffic",
       "./plugins/with-android-horizontal-scroll-lock",
       "./plugins/with-android-release-signing",

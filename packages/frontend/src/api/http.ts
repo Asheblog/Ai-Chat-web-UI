@@ -6,3 +6,8 @@
  */
 export { apiHttpClient, handleUnauthorizedRedirect } from '@/lib/api'
 export { DEFAULT_API_BASE_URL } from '@/lib/http/client'
+export {
+  fetchWithWebAuthRefresh,
+  refreshWebSession,
+  type WebRefreshResult,
+} from '@/lib/http/auth-refresh'

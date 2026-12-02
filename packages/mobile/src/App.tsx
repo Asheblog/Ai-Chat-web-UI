@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
+  Platform,
   StyleSheet,
   Text,
   View,
@@ -10,10 +11,10 @@ import {
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
-import type { AuthSession } from "./auth-types";
+import type { AuthSession, StoredAuthCredentials } from "./auth-types";
 import { ServerManagerSheet } from "./components/sheets/ServerManagerSheet";
 import { Button } from "./components/ui/UiPrimitives";
-import { MobileApiClient } from "./mobile-api-client";
+import { MobileApiClient, type UnauthorizedInfo } from "./mobile-api-client";
 import { setHapticsEnabled } from "./native/haptics";
 import { AuthScreen } from "./screens/AuthScreen";
 import { EndpointScreen, type EndpointSaveState } from "./screens/EndpointScreen";
@@ -27,19 +28,21 @@ import {
   type EndpointProtocol,
 } from "./server-endpoint";
 import {
+  credentialsForProfile,
+  isMatchingLiveCredentials,
   isRestorePending,
   isSessionBoundToProfile,
   shouldClearLiveSession,
   shouldDiscardStoredToken,
-  tokenForProfile,
   type AuthedSession,
-  type ScopedToken,
+  type ScopedCredentials,
 } from "./storage/auth-session-state";
 import {
+  clearAuthCredentialsIfCurrent,
   clearAuthToken,
-  clearAuthTokenIfCurrent,
-  loadAuthToken,
-  saveAuthToken,
+  loadAuthCredentialsResult,
+  saveAuthCredentials,
+  updateAuthCredentialsIfCurrent,
 } from "./storage/auth-token-storage";
 import {
   DEFAULT_MOBILE_PREFERENCES,
@@ -58,6 +61,31 @@ import { spacing } from "./theme/tokens";
 import type { MobilePreferences, ServerProfile } from "./types/mobile";
 
 type ProfileSelection = Awaited<ReturnType<typeof loadServerProfilesState>>;
+
+function buildMobileDeviceName(): string {
+  const os = Platform?.OS;
+  const rawVersion = Platform?.Version;
+  const version =
+    rawVersion !== undefined && rawVersion !== null && String(rawVersion).trim()
+      ? ` (${rawVersion})`
+      : "";
+  if (os === "android") return `Android${version}`;
+  if (os === "ios") return `iOS${version}`;
+  return os ? `${os}${version}` : "AIChat Mobile";
+}
+
+function formatUnauthorizedNotice(info?: UnauthorizedInfo): string {
+  switch (info?.reason) {
+    case "AUTH_SESSION_REVOKED":
+      return "当前设备登录会话已被撤销，请重新登录。";
+    case "AUTH_ACCOUNT_DISABLED":
+      return "当前账号已被禁用，请联系管理员。";
+    case "AUTH_ACCOUNT_PENDING":
+      return "当前账号正在等待管理员审批，暂时无法使用。";
+    default:
+      return "登录状态已过期，请重新登录。";
+  }
+}
 
 export default function App() {
   return (
@@ -112,13 +140,16 @@ function MobileRoot() {
     [],
   );
 
-  // 登录会话与产生它的服务器绑定；token 与用户身份永远成套切换。
+  // 登录会话与产生它的服务器绑定；双 token 凭证与用户身份永远成套切换。
   const [session, setSession] = useState<AuthedSession | null>(null);
   const sessionRef = useRef<AuthedSession | null>(null);
-  const tokenRef = useRef<ScopedToken | null>(null);
+  const credentialsRef = useRef<ScopedCredentials | null>(null);
   const [restoredProfileId, setRestoredProfileId] = useState<string | null>(null);
-  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [restoreError, setRestoreErrorState] = useState<string | null>(null);
+  const restoreErrorRef = useRef<string | null>(null);
   const [restoreNonce, setRestoreNonce] = useState(0);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [persistenceWarning, setPersistenceWarning] = useState<string | null>(null);
 
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [serverManagerOpen, setServerManagerOpen] = useState(false);
@@ -139,30 +170,112 @@ function MobileRoot() {
     setActiveProfileIdState(profileId);
   }, []);
 
+  const setRestoreError = useCallback((next: string | null) => {
+    restoreErrorRef.current = next;
+    setRestoreErrorState(next);
+  }, []);
+
   const applySession = useCallback((next: AuthedSession | null) => {
     sessionRef.current = next;
-    tokenRef.current = next ? { profileId: next.profileId, token: next.token } : null;
+    credentialsRef.current = next
+      ? {
+          profileId: next.profileId,
+          credentials: {
+            accessToken: next.token,
+            refreshToken: next.refreshToken ?? null,
+            accessExpiresAt: next.accessExpiresAt ?? null,
+            refreshExpiresAt: next.refreshExpiresAt ?? null,
+            sessionId: next.sessionId ?? null,
+          },
+        }
+      : null;
     setSession(next);
   }, []);
 
-  const handleUnauthorized = useCallback(
-    async (failedProfileId: string, failedToken: string) => {
-      const liveSession = sessionRef.current;
-      const liveToken =
-        liveSession && liveSession.profileId === failedProfileId ? liveSession.token : null;
+  const handleCredentialsRefreshed = useCallback(
+    async (profileId: string, next: StoredAuthCredentials) => {
+      const previous = credentialsForProfile(credentialsRef.current, profileId);
+      const expectedAccessToken = previous?.accessToken ?? null;
 
-      // 只有“失败的那一份 token 仍是当前在线 token”时才退回登录页：
-      // 旧服务器迟到的 401 不能顶下线其它服务器，同服务器重新登录后的新 token 也不能被清。
-      if (
-        shouldClearLiveSession(activeProfileIdRef.current, failedProfileId) &&
-        liveToken === failedToken
-      ) {
-        applySession(null);
+      let effective: StoredAuthCredentials | null = next;
+      if (expectedAccessToken) {
+        try {
+          effective = await updateAuthCredentialsIfCurrent(profileId, expectedAccessToken, next);
+        } catch (error) {
+          console.warn("[AIChat Mobile] Failed to persist refreshed credentials:", error);
+          effective = next;
+          if (activeProfileIdRef.current === profileId) {
+            setPersistenceWarning(
+              "登录凭证已刷新，但写入本机安全存储失败；应用重启后可能需要重新登录。",
+            );
+          }
+        }
       }
 
-      // 同理，只能删掉“失败的那一份”已保存凭证；槽位里若已是新 token 必须保留。
+      // 槽位已被登出或新登录覆盖：不再把旧刷新结果写回内存。
+      if (!effective) {
+        return;
+      }
+
+      if (activeProfileIdRef.current !== profileId) {
+        return;
+      }
+
+      const currentInMemory = credentialsForProfile(credentialsRef.current, profileId);
+      if (expectedAccessToken && currentInMemory && currentInMemory.accessToken !== expectedAccessToken) {
+        return;
+      }
+
+      credentialsRef.current = { profileId, credentials: effective };
+
+      const live = sessionRef.current;
+      if (live && live.profileId === profileId) {
+        const updatedSession: AuthedSession = {
+          ...live,
+          token: effective.accessToken,
+          refreshToken: effective.refreshToken ?? null,
+          accessExpiresAt: effective.accessExpiresAt ?? null,
+          refreshExpiresAt: effective.refreshExpiresAt ?? null,
+          sessionId: effective.sessionId ?? null,
+        };
+        sessionRef.current = updatedSession;
+        setSession(updatedSession);
+      }
+    },
+    [],
+  );
+
+  const handleUnauthorized = useCallback(
+    async (failedProfileId: string, failedToken: string, info?: UnauthorizedInfo) => {
+      const liveSession = sessionRef.current;
+      const liveCreds = credentialsForProfile(credentialsRef.current, failedProfileId);
+      const matchesLiveSession =
+        Boolean(liveSession && liveSession.profileId === failedProfileId) &&
+        isMatchingLiveCredentials(liveCreds, failedToken, info?.failedRefreshToken);
+      const matchesPendingRestore =
+        !liveSession &&
+        isMatchingLiveCredentials(liveCreds, failedToken, info?.failedRefreshToken);
+
+      // 只有“失败的那一份凭证仍是当前在线/恢复中的凭证”时才退回登录页：
+      // 旧服务器迟到的 401 不能顶下线其它服务器，同服务器刷新/重登后的新凭证也不能被清。
+      if (shouldClearLiveSession(activeProfileIdRef.current, failedProfileId)) {
+        if (matchesLiveSession) {
+          applySession(null);
+          setPersistenceWarning(null);
+          setAuthNotice(formatUnauthorizedNotice(info));
+        } else if (matchesPendingRestore) {
+          credentialsRef.current = null;
+          setAuthNotice(formatUnauthorizedNotice(info));
+        }
+      }
+
+      // 同理，只能删掉“失败的那一份”已保存凭证；槽位里若已是新凭证必须保留。
       // 读-比较-删在存储层的同一队列内完成，避免与并发登录保存交错（TOCTOU）。
-      await clearAuthTokenIfCurrent(failedProfileId, failedToken).catch(() => undefined);
+      await clearAuthCredentialsIfCurrent(
+        failedProfileId,
+        failedToken,
+        info?.failedRefreshToken,
+      ).catch(() => undefined);
     },
     [applySession],
   );
@@ -176,11 +289,13 @@ function MobileRoot() {
     const profileId = activeProfileId;
     return new MobileApiClient({
       endpoint: activeEndpoint,
-      // 作用域 token：旧客户端（切站前创建、仍有残余异步调用）拿不到新服务器的 token。
-      getToken: () => tokenForProfile(tokenRef.current, profileId),
-      onUnauthorized: (failedToken) => handleUnauthorized(profileId, failedToken),
+      deviceName: buildMobileDeviceName(),
+      // 作用域凭证：旧客户端（切站前创建、仍有残余异步调用）拿不到新服务器的 token。
+      getCredentials: () => credentialsForProfile(credentialsRef.current, profileId),
+      onCredentialsRefreshed: (next) => handleCredentialsRefreshed(profileId, next),
+      onUnauthorized: (failedToken, info) => handleUnauthorized(profileId, failedToken, info),
     });
-  }, [activeEndpoint, activeProfileId, handleUnauthorized]);
+  }, [activeEndpoint, activeProfileId, handleCredentialsRefreshed, handleUnauthorized]);
 
   const saveProfiles = useCallback((update: (current: ProfileSelection) => ProfileSelection | null) => {
     // 在队列内用最新档案计算变更，并在写盘成功后再提交内存。
@@ -193,13 +308,15 @@ function MobileRoot() {
       if (next.activeProfileId !== activeProfileIdRef.current) {
         applySession(null);
         setRestoreError(null);
+        setAuthNotice(null);
+        setPersistenceWarning(null);
         setActiveProfileId(next.activeProfileId);
       }
       return next;
     });
     profileWrites.current = write.then(() => undefined, () => undefined);
     return write;
-  }, [applySession, setActiveProfileId]);
+  }, [applySession, setActiveProfileId, setRestoreError]);
 
   const refreshProfileBranding = useCallback(async (
     client: MobileApiClient,
@@ -287,29 +404,52 @@ function MobileRoot() {
 
     async function restoreSession() {
       try {
-        const [tokenResult] = await Promise.allSettled([
-          loadAuthToken(profileId, endpoint),
+        const [credResult] = await Promise.all([
+          loadAuthCredentialsResult(profileId, endpoint),
           refreshProfileBranding(client, profileId, () => cancelled, true),
         ]);
         if (cancelled || activeProfileIdRef.current !== profileId) return;
 
-        const token = tokenResult.status === "fulfilled" ? tokenResult.value : null;
-        if (!token) return;
+        if (credResult.status === "error") {
+          console.warn(
+            "[AIChat Mobile] Failed to read auth credentials from SecureStore:",
+            credResult.error,
+          );
+          setRestoreError("无法读取本机安全凭据存储，请重试或重新登录。");
+          return;
+        }
 
-        // 恢复期间先用“作用域明确”的暂存 token 请求 /api/auth/me，
-        // 只有该 profile 的客户端能读到它。
-        tokenRef.current = { profileId, token };
+        if (credResult.status === "missing") {
+          return;
+        }
+
+        const loaded = credResult.credentials;
+
+        // 恢复期间先用“作用域明确”的暂存双 token 请求 /api/auth/me；
+        // 若 accessToken 已过期，client 会利用 refreshToken 透明无感刷新后再重放。
+        credentialsRef.current = { profileId, credentials: loaded };
         const user = await client.getCurrentUser();
         if (cancelled || activeProfileIdRef.current !== profileId) return;
-        applySession({ profileId, token, user });
+
+        const latest = credentialsForProfile(credentialsRef.current, profileId) ?? loaded;
+        applySession({
+          profileId,
+          token: latest.accessToken,
+          refreshToken: latest.refreshToken ?? null,
+          accessExpiresAt: latest.accessExpiresAt ?? null,
+          refreshExpiresAt: latest.refreshExpiresAt ?? null,
+          sessionId: latest.sessionId ?? null,
+          user,
+        });
+        setAuthNotice(null);
       } catch (error) {
         if (cancelled) return;
         if (shouldDiscardStoredToken(error)) {
-          // 401 已由 onUnauthorized 按“失败的是哪一份 token”处理（含按需删除存储）；
-          // 这里不再无条件删除，避免同服务器重新登录后的新 token 被迟到的旧 401 清掉。
+          // 终端 401 已由 onUnauthorized 按“失败的是哪一份凭证”处理（含按需删除存储与提示）；
+          // 这里不再无条件删除，避免同服务器重新登录后的新凭证被迟到的旧 401 清掉。
           return;
         }
-        // 离线、超时或服务端 5xx：保留已保存凭证，交给用户重试而不是逼人重登。
+        // 离线、超时、代理异常或服务端 5xx：保留已保存凭证，交给用户或前台恢复重试。
         setRestoreError("暂时无法连接服务器验证登录状态，请检查网络后重试。");
       } finally {
         if (!cancelled) {
@@ -330,6 +470,7 @@ function MobileRoot() {
     isEditingEndpoint,
     refreshProfileBranding,
     restoreNonce,
+    setRestoreError,
   ]);
 
   useEffect(() => {
@@ -345,7 +486,18 @@ function MobileRoot() {
       const wasBackground = prevState === "background" || prevState === "inactive";
       prevState = nextState;
       if (wasBackground && nextState === "active") {
+        // 冷启动若曾因 Doze/离线卡在 RestoreFailureView，回到前台时自动重试恢复。
+        if (restoreErrorRef.current) {
+          setRestoreError(null);
+          setRestoredProfileId(null);
+          setRestoreNonce((value) => value + 1);
+          return;
+        }
+
         void refreshProfileBranding(apiClient, profileId, () => cancelled);
+        if (isSessionBoundToProfile(sessionRef.current, profileId)) {
+          void apiClient.ensureFreshSession().catch(() => undefined);
+        }
       }
     });
 
@@ -353,7 +505,7 @@ function MobileRoot() {
       cancelled = true;
       subscription.remove();
     };
-  }, [activeProfileId, apiClient, isEditingEndpoint, refreshProfileBranding]);
+  }, [activeProfileId, apiClient, isEditingEndpoint, refreshProfileBranding, setRestoreError]);
 
   const handleUpdatePreferences = useCallback(
     (patch: Partial<MobilePreferences>) => {
@@ -484,18 +636,50 @@ function MobileRoot() {
     async (authSession: AuthSession) => {
       if (!activeProfileId) return;
       const profileId = activeProfileId;
+      const creds: StoredAuthCredentials = {
+        accessToken: authSession.token,
+        refreshToken: authSession.refreshToken ?? null,
+        accessExpiresAt: authSession.accessExpiresAt ?? null,
+        refreshExpiresAt: authSession.refreshExpiresAt ?? null,
+        sessionId: authSession.sessionId ?? null,
+      };
 
-      // 登录结果归属到发起登录的那台服务器；即使用户中途切走，也把凭证存回它自己的槽位。
-      await saveAuthToken(authSession.token, profileId).catch(() => undefined);
+      // 登录结果归属到发起登录的那台服务器；写入失败重试一次，仍失败则告警而不是静默丢弃。
+      let persisted = false;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          await saveAuthCredentials(creds, profileId);
+          persisted = true;
+          break;
+        } catch (error) {
+          if (attempt === 1) {
+            console.warn("[AIChat Mobile] Failed to save auth credentials to SecureStore:", error);
+          }
+        }
+      }
       if (activeProfileIdRef.current !== profileId) return;
 
-      applySession({ profileId, token: authSession.token, user: authSession.user });
+      applySession({
+        profileId,
+        token: creds.accessToken,
+        refreshToken: creds.refreshToken,
+        accessExpiresAt: creds.accessExpiresAt,
+        refreshExpiresAt: creds.refreshExpiresAt,
+        sessionId: creds.sessionId,
+        user: authSession.user,
+      });
+      setAuthNotice(null);
+      setPersistenceWarning(
+        persisted
+          ? null
+          : "登录成功，但本机安全存储写入失败；应用重启后可能需要重新登录。",
+      );
       setRestoredProfileId(profileId);
       setRestoreError(null);
       setErrorMessage(null);
       setSuccessMessage(null);
     },
-    [activeProfileId, applySession],
+    [activeProfileId, applySession, setRestoreError],
   );
 
   const handleLogout = useCallback(async () => {
@@ -511,11 +695,16 @@ function MobileRoot() {
       if (profileId) {
         await clearAuthToken(profileId).catch(() => undefined);
       }
-      applySession(null);
-      setRestoreError(null);
+      // 仅当用户未在登出请求途中切换到其它服务器时，才清空当前界面的在线会话。
+      if (activeProfileIdRef.current === profileId) {
+        applySession(null);
+        setRestoreError(null);
+        setAuthNotice(null);
+        setPersistenceWarning(null);
+      }
       setIsLoggingOut(false);
     }
-  }, [apiClient, applySession]);
+  }, [apiClient, applySession, setRestoreError]);
 
   const sessionBound = isSessionBoundToProfile(session, activeProfileId);
   const restorePending =
@@ -540,9 +729,11 @@ function MobileRoot() {
           activeServer={activeProfile}
           apiClient={apiClient}
           isLoggingOut={isLoggingOut}
+          onDismissPersistenceWarning={() => setPersistenceWarning(null)}
           onLogout={() => void handleLogout()}
           onOpenServers={() => setServerManagerOpen(true)}
           onUpdatePreferences={handleUpdatePreferences}
+          persistenceWarning={persistenceWarning}
           preferences={preferences}
           user={session.user}
         />
@@ -566,6 +757,8 @@ function MobileRoot() {
               }
               applySession(null);
               setRestoreError(null);
+              setAuthNotice(null);
+              setPersistenceWarning(null);
               setRestoredProfileId(profileId);
             }}
             onRetry={() => {
@@ -582,7 +775,9 @@ function MobileRoot() {
           apiClient={apiClient}
           brandName={activeProfile.brandText ?? null}
           endpoint={activeProfile.endpoint}
+          noticeMessage={authNotice}
           onAuthenticated={handleAuthenticated}
+          onDismissNotice={() => setAuthNotice(null)}
           onEditEndpoint={() => {
             applyEndpointDraft(activeProfile.endpoint);
             setIsEditingEndpoint(true);
@@ -611,7 +806,13 @@ function MobileRoot() {
         normalizedPreview={normalizedPreview}
         onCancelEdit={
           activeProfile ? () => {
-            if (replaceEndpointDraft()) setIsEditingEndpoint(false);
+            if (!replaceEndpointDraft()) return;
+            // 若当前服务器尚未建立在线会话（例如从 RestoreFailureView 进入更换服务器后又点返回），
+            // 重置 restoredProfileId 以避免在 restoreSession 完成前短暂闪现 AuthScreen。
+            if (!isSessionBoundToProfile(sessionRef.current, activeProfile.id)) {
+              setRestoredProfileId(null);
+            }
+            setIsEditingEndpoint(false);
           } : undefined
         }
         onEndpointChange={(val) => {

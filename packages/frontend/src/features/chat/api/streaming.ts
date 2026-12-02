@@ -1,5 +1,6 @@
 import {
   apiHttpClient,
+  fetchWithWebAuthRefresh,
   handleUnauthorizedRedirect,
 } from '@/api/http'
 import { DEFAULT_API_BASE_URL } from '@/lib/http/client'
@@ -85,33 +86,39 @@ export const streamChat = async function* streamChat(
   const controller = new AbortController()
   streamControllers.set(streamKey, controller)
 
-  let response = await doOnce(controller.signal)
-  if (response.status === 401) {
-    handleUnauthorizedRedirect()
-    throw new Error('Unauthorized')
-  }
-  if (response.status === 429) {
-    let payload: any = null
-    try {
-      payload = await response.json()
-    } catch {
-      // ignore
+  const fetchStream = () =>
+    fetchWithWebAuthRefresh(() => doOnce(controller.signal), {
+      baseURL: DEFAULT_API_BASE_URL,
+      onUnauthorized: handleUnauthorizedRedirect,
+      signal: controller.signal,
+    })
+
+  let response: Response
+  try {
+    response = await fetchStream()
+    if (response.status === 429) {
+      let payload: any = null
+      try {
+        payload = await response.json()
+      } catch {
+        // ignore
+      }
+      const error: any = new Error('Quota exceeded')
+      error.status = 429
+      error.payload = payload
+      throw error
     }
-    const error: any = new Error('Quota exceeded')
-    error.status = 429
-    error.payload = payload
+    if (response.status >= 500) {
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+      response = await fetchStream()
+    }
+  } catch (error) {
+    streamControllers.delete(streamKey)
     throw error
-  }
-  if (response.status >= 500) {
-    await new Promise((resolve) => setTimeout(resolve, 2000))
-    response = await doOnce(controller.signal)
-    if (response.status === 401) {
-      handleUnauthorizedRedirect()
-      throw new Error('Unauthorized')
-    }
   }
 
   if (!response.ok) {
+    streamControllers.delete(streamKey)
     let payload: any = null
     try {
       payload = await response.json()

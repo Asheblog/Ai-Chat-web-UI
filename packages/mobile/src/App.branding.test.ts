@@ -44,6 +44,7 @@ vi.mock("react", async (load) => {
 });
 vi.mock("react-native", () => ({
   ActivityIndicator: () => null, Text: () => null, View: () => null,
+  Platform: { OS: "android", Version: 35 },
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
   AppState: {
     currentState: "active",
@@ -63,7 +64,14 @@ vi.mock("@react-native-async-storage/async-storage", () => ({
   },
 }));
 vi.mock("./server-endpoint-storage", () => ({ loadServerEndpoint: async () => null }));
-vi.mock("./storage/auth-token-storage", () => ({ loadAuthToken: async () => null, clearAuthToken: async () => undefined }));
+vi.mock("./storage/auth-token-storage", () => ({
+  loadAuthToken: async () => null,
+  loadAuthCredentialsResult: async () => ({ status: "missing" as const }),
+  saveAuthCredentials: async () => undefined,
+  updateAuthCredentialsIfCurrent: async () => null,
+  clearAuthCredentialsIfCurrent: async () => false,
+  clearAuthToken: async () => undefined,
+}));
 vi.mock("./native/haptics", () => ({ setHapticsEnabled: () => undefined }));
 vi.mock("./theme/ThemeProvider", () => ({
   ThemeProvider: () => null,
@@ -73,6 +81,7 @@ vi.mock("./mobile-api-client", () => ({
   MobileApiClient: class {
     constructor(private options: { endpoint: string }) {}
     getBranding() { return getBranding(this.options.endpoint); }
+    ensureFreshSession() { return Promise.resolve(false); }
   },
 }));
 vi.mock("./components/sheets/ServerManagerSheet", () => ({ ServerManagerSheet: () => null }));

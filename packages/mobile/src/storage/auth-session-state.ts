@@ -1,4 +1,4 @@
-import type { MobileUser } from "../auth-types";
+import type { MobileUser, StoredAuthCredentials } from "../auth-types";
 
 /**
  * 登录会话必须与产生它的服务器绑定：token 与用户身份只对同一 profile 有效。
@@ -8,6 +8,10 @@ export type AuthedSession = {
   profileId: string;
   token: string;
   user: MobileUser;
+  refreshToken?: string | null;
+  accessExpiresAt?: string | null;
+  refreshExpiresAt?: string | null;
+  sessionId?: string | null;
 };
 
 /**
@@ -19,6 +23,11 @@ export type ScopedToken = {
   token: string;
 };
 
+export type ScopedCredentials = {
+  profileId: string;
+  credentials: StoredAuthCredentials;
+};
+
 /** 只把 token 交给产生它的服务器；profileId 不匹配一律返回 null。 */
 export function tokenForProfile(
   scoped: ScopedToken | null | undefined,
@@ -28,6 +37,17 @@ export function tokenForProfile(
     return null;
   }
   return scoped.profileId === profileId ? scoped.token : null;
+}
+
+/** 只把双 token 凭证交给产生它的服务器；profileId 不匹配一律返回 null。 */
+export function credentialsForProfile(
+  scoped: ScopedCredentials | null | undefined,
+  profileId: string | null | undefined,
+): StoredAuthCredentials | null {
+  if (!scoped || !profileId) {
+    return null;
+  }
+  return scoped.profileId === profileId ? scoped.credentials : null;
 }
 
 export function isSessionBoundToProfile(
@@ -54,6 +74,28 @@ export function shouldClearLiveSession(
   return activeProfileId === failedProfileId;
 }
 
+/**
+ * 判断失效的 access/refresh 凭证是否仍与当前在线凭证一致。
+ * 只要已经通过刷新或重登换成了新凭证，旧 401 不得把在线会话踢下线。
+ */
+export function isMatchingLiveCredentials(
+  live: StoredAuthCredentials | null | undefined,
+  failedToken: string,
+  failedRefreshToken?: string | null,
+): boolean {
+  if (!live || live.accessToken !== failedToken) {
+    return false;
+  }
+  if (
+    failedRefreshToken !== undefined &&
+    failedRefreshToken !== null &&
+    (live.refreshToken ?? null) !== failedRefreshToken
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /** 活动服务器的会话恢复是否尚未跑完（决定显示“恢复中”还是登录页）。 */
 export function isRestorePending(
   restoredProfileId: string | null | undefined,
@@ -66,12 +108,20 @@ export function isRestorePending(
 }
 
 /**
- * 已保存的 token 只在服务端明确判定失效（401）时丢弃。
- * 网络错误、超时、5xx 都保留凭证，否则离线冷启动会永久清掉登录状态。
+ * 已保存的 token 只在服务端明确判定失效（UnauthorizedApiError / 401）时丢弃。
+ * 网络错误、超时、代理非 JSON 401、密码错误 401（MobileApiError）及 5xx 都保留凭证，
+ * 否则离线或瞬态故障会永久清掉登录状态。
  */
 export function shouldDiscardStoredToken(error: unknown): boolean {
   if (!error || typeof error !== "object") {
     return false;
   }
-  return (error as { status?: unknown }).status === 401;
+  const maybeError = error as { name?: unknown; status?: unknown };
+  if (maybeError.name === "UnauthorizedApiError") {
+    return true;
+  }
+  if (maybeError.name === "MobileApiError") {
+    return false;
+  }
+  return maybeError.status === 401;
 }

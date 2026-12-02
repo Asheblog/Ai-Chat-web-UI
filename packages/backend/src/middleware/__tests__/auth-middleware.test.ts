@@ -20,7 +20,7 @@ const makeConfig = (secure: boolean): AppConfig => ({
   chat: { messageDedupeWindowMs: 1000 },
   retry: { upstream429Ms: 1000, upstream5xxMs: 2000 },
   modelCatalog: { ttlSeconds: 600, refreshIntervalMs: 600000 },
-})
+} as AppConfig)
 
 const buildAuthContextService = () => ({
   resolveActor: jest.fn().mockResolvedValue({
@@ -34,7 +34,7 @@ describe('auth middleware factory', () => {
     const authContextService = buildAuthContextService()
     const { actorMiddleware } = createAuthMiddleware({
       config: makeConfig(true),
-      authContextService,
+      authContextService: authContextService as any,
     })
     const app = new Hono()
     app.use('*', actorMiddleware)
@@ -117,7 +117,7 @@ describe('auth middleware factory', () => {
     const authContextService = buildAuthContextService()
     const { actorMiddleware } = createAuthMiddleware({
       config: makeConfig(false),
-      authContextService,
+      authContextService: authContextService as any,
     })
     const app = new Hono()
     app.use('*', actorMiddleware)
@@ -128,5 +128,87 @@ describe('auth middleware factory', () => {
     expect(res.status).toBe(200)
     const cookieHeader = res.headers.get('set-cookie') || ''
     expect(cookieHeader).not.toContain('Secure')
+  })
+
+  it('returns structured code on AUTH_TOKEN_EXPIRED and clears only token cookie, keeping refresh_token', async () => {
+    const authContextService = {
+      resolveActor: jest.fn().mockResolvedValue({
+        actor: null,
+        status: 401,
+        code: 'AUTH_TOKEN_EXPIRED',
+        error: 'Access token expired',
+        clearAuth: true,
+      }),
+    }
+    const { actorMiddleware } = createAuthMiddleware({
+      config: makeConfig(false),
+      authContextService: authContextService as any,
+    })
+    const app = new Hono()
+    app.use('*', actorMiddleware)
+    app.get('/', (c) => c.text('ok'))
+
+    const res = await app.request('http://localhost/')
+    expect(res.status).toBe(401)
+    expect(await res.json()).toEqual({
+      success: false,
+      code: 'AUTH_TOKEN_EXPIRED',
+      error: 'Access token expired',
+    })
+    const cookies = res.headers.getSetCookie?.() ?? [res.headers.get('set-cookie') || '']
+    const joined = cookies.join('; ')
+    expect(joined).toContain('token=;')
+    expect(joined).not.toContain('refresh_token=')
+  })
+
+  it('deletes both token and refresh_token cookies on AUTH_SESSION_REVOKED', async () => {
+    const authContextService = {
+      resolveActor: jest.fn().mockResolvedValue({
+        actor: null,
+        status: 401,
+        code: 'AUTH_SESSION_REVOKED',
+        error: 'Session has been revoked',
+        clearAuth: true,
+        clearRefreshAuth: true,
+      }),
+    }
+    const { actorMiddleware } = createAuthMiddleware({
+      config: makeConfig(false),
+      authContextService: authContextService as any,
+    })
+    const app = new Hono()
+    app.use('*', actorMiddleware)
+    app.get('/', (c) => c.text('ok'))
+
+    const res = await app.request('http://localhost/')
+    expect(res.status).toBe(401)
+    expect(await res.json()).toEqual({
+      success: false,
+      code: 'AUTH_SESSION_REVOKED',
+      error: 'Session has been revoked',
+    })
+    const cookies = res.headers.getSetCookie?.() ?? [res.headers.get('set-cookie') || '']
+    expect(cookies.some((line) => line.startsWith('token=;') && line.includes('Path=/'))).toBe(true)
+    expect(
+      cookies.some((line) => line.startsWith('refresh_token=;') && line.includes('Path=/api/auth')),
+    ).toBe(true)
+  })
+
+  it('returns AUTH_TOKEN_MISSING in requireUserActor for anonymous requests', async () => {
+    const authContextService = buildAuthContextService()
+    const { actorMiddleware, requireUserActor } = createAuthMiddleware({
+      config: makeConfig(false),
+      authContextService: authContextService as any,
+    })
+    const app = new Hono()
+    app.get('/protected', actorMiddleware, requireUserActor, (c) => c.text('ok'))
+
+    const res = await app.request('http://localhost/protected')
+    expect(res.status).toBe(401)
+    expect(await res.json()).toEqual({
+      success: false,
+      code: 'AUTH_TOKEN_MISSING',
+      error: 'Authentication required',
+    })
   })
 })

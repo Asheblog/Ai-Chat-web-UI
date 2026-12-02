@@ -19,6 +19,7 @@ import { scheduleModelCatalogAutoRefresh, setModelCatalogTtlSeconds } from './ut
 import { createTaskTraceApi } from './api/task-trace';
 import { setChatConfig } from './modules/chat/chat-common';
 import { setAuthContextService } from './services/auth/auth-context-service';
+import { setAuthSessionService } from './services/auth/auth-session-service';
 import { setModelResolverService } from './utils/model-resolver';
 import { createSharesApi } from './api/shares';
 import { createBattleApi } from './api/battle';
@@ -45,6 +46,7 @@ const appContext = container.context;
 await migrateSimplifiedSettings(appContext.prisma);
 setChatConfig(appContext.config);
 // 将容器装配的实例接入兼容 setter，避免 middleware/openai-compat 走 fallback 单例
+setAuthSessionService(container.authSessionService);
 setAuthContextService(container.authContextService);
 setModelResolverService(container.modelResolverService);
 
@@ -71,7 +73,7 @@ if (enableCors) {
   app.use('*', cors({
     origin: corsOrigin,
     allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowHeaders: ['Content-Type', 'Authorization', 'Cache-Control'],
+    allowHeaders: ['Content-Type', 'Authorization', 'Cache-Control', 'X-Client-Type', 'X-Device-Name'],
     credentials: corsOrigin !== '*',
   }));
 } else {
@@ -239,8 +241,14 @@ app.get('/api', (c) => {
       auth: {
         'POST /api/auth/register': '用户注册',
         'POST /api/auth/login': '用户登录',
+        'POST /api/auth/refresh': '刷新访问令牌（轮换刷新令牌）',
+        'POST /api/auth/logout': '登出并撤销当前会话',
+        'GET /api/auth/actor': '获取当前身份与配额上下文',
         'GET /api/auth/me': '获取当前用户信息',
-        'PUT /api/auth/password': '修改密码',
+        'PUT /api/auth/password': '修改密码（撤销其他设备会话）',
+        'GET /api/auth/sessions': '获取当前用户活跃设备会话列表',
+        'DELETE /api/auth/sessions/:id': '注销指定设备会话',
+        'POST /api/auth/sessions/revoke-others': '注销其他设备会话',
       },
       models: {
         'GET /api/catalog/models': '聚合模型列表（连接，含capabilities）',

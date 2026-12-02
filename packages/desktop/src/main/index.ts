@@ -5,6 +5,7 @@ import {
   ipcMain,
   Menu,
   nativeTheme,
+  powerMonitor,
   protocol,
   safeStorage,
   screen,
@@ -401,11 +402,10 @@ function registerIpcHandlers(): void {
   handleIpc(
     IPC_CHANNELS.SERVERS_SAVE_STATE,
     async (payload: { profiles: ServerProfile[]; activeProfileId: string | null }) => {
-      await desktopStore!.saveServerProfiles(
+      const savedState = await desktopStore!.saveServerProfiles(
         Array.isArray(payload?.profiles) ? payload.profiles : [],
         typeof payload?.activeProfileId === "string" ? payload.activeProfileId : null,
       );
-      const savedState = await desktopStore!.loadServerProfiles();
       await pruneOrphanCredentials({ tokenStore: tokenStore!, profiles: savedState.profiles });
       await refreshMenuContext();
     },
@@ -420,8 +420,8 @@ function registerIpcHandlers(): void {
       if (allowInsecure === undefined) {
         const parsed = parseServerEndpoint(endpoint);
         if (parsed.ok && parsed.insecure) {
-          const state = await desktopStore!.loadServerProfiles();
-          const saved = state.profiles.find((profile) => {
+          const state = await desktopStore!.loadServerProfiles().catch(() => null);
+          const saved = state?.profiles.find((profile) => {
             const profileParsed = parseServerEndpoint(profile.endpoint);
             return profileParsed.ok && profileParsed.endpoint === parsed.endpoint;
           });
@@ -464,6 +464,14 @@ function registerIpcHandlers(): void {
   });
 
   handleIpc(IPC_CHANNELS.AUTH_HAS_TOKEN, (profileId: string) => tokenStore!.hasToken(profileId));
+
+  handleIpc(IPC_CHANNELS.AUTH_GET_CREDENTIAL_STATUS, (profileId: string) =>
+    tokenStore!.getCredentialStatus(profileId),
+  );
+
+  handleIpc(IPC_CHANNELS.AUTH_ENSURE_FRESH_SESSION, (profileId: string) =>
+    apiProxy!.ensureFreshSession(profileId),
+  );
 
   handleIpc(IPC_CHANNELS.AUTH_CLEAR_TOKEN, async (profileId: string) => {
     await tokenStore!.clearToken(profileId);
@@ -586,6 +594,23 @@ if (!app.requestSingleInstanceLock()) {
       });
 
       protocol.handle("aichat-media", (request) => apiProxy!.handleMediaProtocol(request));
+
+      const refreshActiveSessionOnWake = (): void => {
+        if (!desktopStore || !apiProxy) return;
+        void desktopStore
+          .loadServerProfiles()
+          .then((state) => {
+            if (state.activeProfileId) {
+              return apiProxy?.ensureFreshSession(state.activeProfileId);
+            }
+            return undefined;
+          })
+          .catch(() => {
+            // Silently ignore wake/unlock renewal errors.
+          });
+      };
+      powerMonitor.on("resume", refreshActiveSessionOnWake);
+      powerMonitor.on("unlock-screen", refreshActiveSessionOnWake);
 
       registerIpcHandlers();
       await refreshMenuContext();

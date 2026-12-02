@@ -34,7 +34,44 @@ export type ProxyRequest = {
 
 export type ProxyResponse<T = unknown> =
   | { ok: true; status: number; data: T }
-  | { ok: false; status: number | null; message: string; unauthorized?: boolean };
+  | {
+      ok: false;
+      status: number | null;
+      message: string;
+      unauthorized?: boolean;
+      code?: string;
+    };
+
+export type AuthCredentialStatus =
+  | "present"
+  | "missing"
+  | "decrypt_failed"
+  | "unreadable"
+  | "encryption_unavailable";
+
+export type AuthCredentialStatusResult = {
+  status: AuthCredentialStatus;
+  hasRefreshToken?: boolean;
+};
+
+export type AuthUnauthorizedReason =
+  | "expired"
+  | "revoked"
+  | "decrypt_failed"
+  | "unauthorized";
+
+export type AuthUnauthorizedEvent = {
+  profileId: string;
+  cleared: boolean;
+  reason?: AuthUnauthorizedReason;
+  message?: string;
+};
+
+export type EnsureFreshSessionResult = {
+  status: "fresh" | "refreshed" | "skipped" | "transient_error" | "unauthorized";
+  reason?: AuthUnauthorizedReason;
+  message?: string;
+};
 
 export type ProxyUploadRequest = {
   profileId: string;
@@ -123,6 +160,8 @@ export const IPC_CHANNELS = {
   PREFERENCES_LOAD: "desktop:preferences:load",
   PREFERENCES_SAVE: "desktop:preferences:save",
   AUTH_HAS_TOKEN: "desktop:auth:has-token",
+  AUTH_GET_CREDENTIAL_STATUS: "desktop:auth:get-credential-status",
+  AUTH_ENSURE_FRESH_SESSION: "desktop:auth:ensure-fresh-session",
   AUTH_CLEAR_TOKEN: "desktop:auth:clear-token",
   AUTH_UNAUTHORIZED: "desktop:auth:unauthorized",
   API_REQUEST: "desktop:api:request",
@@ -166,15 +205,20 @@ export interface DesktopBridge {
   };
   auth: {
     hasToken(profileId: string): Promise<boolean>;
+    getCredentialStatus(profileId: string): Promise<AuthCredentialStatusResult>;
+    ensureFreshSession(profileId: string): Promise<EnsureFreshSessionResult>;
     clearToken(profileId: string): Promise<void>;
-    onUnauthorized(cb: (event: { profileId: string; cleared: boolean }) => void): () => void;
+    onUnauthorized(cb: (event: AuthUnauthorizedEvent) => void): () => void;
   };
   api: {
     request<T>(req: ProxyRequest): Promise<ProxyResponse<T>>;
     uploadMultipart<T>(req: ProxyUploadRequest): Promise<ProxyResponse<T>>;
     streamStart(
       req: ProxyStreamStartRequest,
-    ): Promise<{ ok: true } | { ok: false; status: number | null; message: string; unauthorized?: boolean }>;
+    ): Promise<
+      | { ok: true }
+      | { ok: false; status: number | null; message: string; unauthorized?: boolean; code?: string }
+    >;
     streamAbort(streamId: string): Promise<void>;
     onStreamEvent(cb: (event: ProxyStreamEvent) => void): () => void;
     resolveMediaUrl(profileId: string, rawUrl: string, endpoint: string): string;

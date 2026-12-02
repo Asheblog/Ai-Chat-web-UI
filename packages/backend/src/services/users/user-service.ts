@@ -339,11 +339,17 @@ export class UserService {
       updateData.rejectionReason = trimmed
     }
 
-    return this.prisma.user.update({
+    const updated = await this.prisma.user.update({
       where: { id: targetId },
       data: updateData,
       select: basicUserSelect,
     })
+
+    if (status === 'DISABLED') {
+      await this.revokeAllUserSessions(targetId)
+    }
+
+    return updated
   }
 
   async resetPassword(targetId: number, password: string, actorId: number): Promise<void> {
@@ -356,6 +362,7 @@ export class UserService {
     await this.ensureUser(targetId, { id: true })
     const hashedPassword = await this.authUtils.hashPassword(password)
     await this.prisma.user.update({ where: { id: targetId }, data: { hashedPassword } })
+    await this.revokeAllUserSessions(targetId)
   }
 
   async deleteUser(targetId: number, actorId: number): Promise<void> {
@@ -479,6 +486,18 @@ export class UserService {
       throw new UserServiceError('User not found', 404)
     }
     return user
+  }
+
+  private async revokeAllUserSessions(userId: number): Promise<void> {
+    const authSessionRepo = (this.prisma as unknown as {
+      authSession?: { updateMany?: (args: any) => Promise<unknown> }
+    })?.authSession
+    if (authSessionRepo && typeof authSessionRepo.updateMany === 'function') {
+      await authSessionRepo.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: this.now() },
+      })
+    }
   }
 
   private async ensureAnotherActiveAdmin(excludeUserId: number) {

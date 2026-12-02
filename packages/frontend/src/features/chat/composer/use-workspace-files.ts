@@ -5,6 +5,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
+import {
+  deleteWorkspaceFileRequest,
+  uploadWorkspaceFileRequest,
+} from '@/api/workspace-files'
 import type { ToastHandler } from './types'
 
 export type FileUploadState = 'uploading' | 'ready' | 'error'
@@ -78,14 +82,7 @@ export const useWorkspaceFiles = ({
     } | null> => {
       if (!sessionId) return null
 
-      const formData = new FormData()
-      formData.append('file', file)
-
-      const response = await fetch(`/api/chat/sessions/${sessionId}/files`, {
-        method: 'POST',
-        body: formData,
-        credentials: 'include',
-      })
+      const response = await uploadWorkspaceFileRequest(sessionId, file)
 
       if (!response.ok) {
         const errorBody = await response.json().catch(() => ({ error: `HTTP ${response.status}` }))
@@ -313,10 +310,7 @@ export const useWorkspaceFiles = ({
 
       // 已上传到服务器的文件同时请求删除
       if (target.workspacePath && sessionId) {
-        await fetch(
-          `/api/chat/sessions/${sessionId}/files?path=${encodeURIComponent(target.workspacePath)}`,
-          { method: 'DELETE', credentials: 'include' },
-        ).catch(() => {})
+        await deleteWorkspaceFileRequest(sessionId, target.workspacePath).catch(() => {})
       }
 
       fileStoreRef.current.delete(target.localId)

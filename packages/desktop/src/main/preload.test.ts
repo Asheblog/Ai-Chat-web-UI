@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import type { DesktopBridge } from "../shared/ipc-contract";
+import { IPC_CHANNELS, type DesktopBridge } from "../shared/ipc-contract";
 
 let exposedBridge: DesktopBridge | null = null;
+const invokeMock = vi.fn();
 
 vi.mock("electron", () => ({
   contextBridge: {
@@ -10,7 +11,7 @@ vi.mock("electron", () => ({
     },
   },
   ipcRenderer: {
-    invoke: vi.fn(),
+    invoke: invokeMock,
     on: vi.fn(),
     removeListener: vi.fn(),
   },
@@ -40,5 +41,16 @@ describe("preload bridge", () => {
     expect(resolve("p1", "https://cdn.example.com/pic.png", "https://chat.example.com")).toBe(
       `aichat-media://asset?profileId=p1&url=${encodeURIComponent("https://cdn.example.com/pic.png")}`,
     );
+  });
+
+  it("exposes auth.getCredentialStatus and auth.ensureFreshSession over IPC", async () => {
+    await import("../preload/index");
+    expect(exposedBridge).not.toBeNull();
+
+    await exposedBridge!.auth.getCredentialStatus("p1");
+    expect(invokeMock).toHaveBeenCalledWith(IPC_CHANNELS.AUTH_GET_CREDENTIAL_STATUS, "p1");
+
+    await exposedBridge!.auth.ensureFreshSession("p1");
+    expect(invokeMock).toHaveBeenCalledWith(IPC_CHANNELS.AUTH_ENSURE_FRESH_SESSION, "p1");
   });
 });

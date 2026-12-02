@@ -93,10 +93,12 @@
 
 ## 认证与登录态
 
-- **Session Token（登录令牌）**：登录/注册成功时签发的 JWT；Web 端不持有明文，只存在于 HttpOnly Cookie `token`，移动端在 SecureStore 保存同一令牌并以 Bearer 头发送
-- **Session TTL（登录态有效期）**：令牌与 Cookie 的存活时长，由 `JWT_TTL_SECONDS` 决定（默认 86400 秒，钳制 60 秒–365 天）；登录、续签、登出共用同一常量与 Cookie 选项，各处不得另写魔数
-- **Sliding Renewal（滑动续期）**：令牌剩余寿命不足半个 TTL 时，服务端在解析 actor 的同一处重签令牌并把新 Cookie 写回响应；活跃会话因此不会在 TTL 处被硬踢，最坏每半个 TTL 重签一次；空闲超过一个 TTL 仍会过期
-- **Server-Authoritative Auth State（服务端权威登录态）**：前端只把 actor/user/quota 作为首屏占位快照持久化，`actorState` 不落盘；每次启动必调 `/auth/actor` 以服务端判定为准，Cookie 过期立即降级，不保留「已登录」假象
+- **Access Token（访问令牌）**：短寿命 JWT（默认 1 小时，由 `JWT_ACCESS_TTL_SECONDS` 控制，未设置时兼容回退 `JWT_TTL_SECONDS`），携带设备会话标识 `sid`；Web 端存放在 HttpOnly Cookie `token`（`Path=/`），桌面端与移动端分别保存在 `safeStorage` / `SecureStore` 并以 Bearer 头发送
+- **Refresh Token（刷新令牌）**：48 字节高熵不透明长寿命令牌，服务端仅保存其 SHA-256 哈希；Web 端存放在 `Path=/api/auth` 的 HttpOnly Cookie `refresh_token`（默认 14 天，`AUTH_REFRESH_WEB_TTL_SECONDS`），桌面端与移动端按客户端长寿命签发（默认 90 天，`AUTH_REFRESH_CLIENT_TTL_SECONDS`）并随登录/刷新响应加密保存于本机凭据库；每次刷新原子轮换并滑动顺延，具备并发宽限窗口（默认 60 秒，`AUTH_REFRESH_GRACE_SECONDS`）与超窗重放自动吊销
+- **Auth Session（认证设备会话）**：数据库 `auth_sessions` 表中的设备级登录记录（含 `clientType`、`deviceName`、`lastUsedAt`、`expiresAt`、`revokedAt`），支撑服务端真实登出、改密踢出其他设备、管理员禁用/重置密码即时失效与活跃设备列表管理（见 ADR-0054）
+- **Legacy Sliding Renewal（旧令牌兼容续期）**：仅针对升级前不含 `sid` 的历史 Cookie JWT，剩余寿命不足半个 TTL 时继续通过 `Set-Cookie` 滑动重签；含 `sid` 的双令牌会话统一通过 `POST /api/auth/refresh` 刷新
+- **Auth Error Code（认证结构化错误码）**：随 `ApiResponse.code` 返回的细粒度错误码（如 `AUTH_TOKEN_EXPIRED`、`AUTH_SESSION_REVOKED`、`AUTH_REFRESH_EXPIRED`、`AUTH_PASSWORD_INCORRECT`），让各端区分「静默刷新」「终端登出」与「表单业务校验失败」
+- **Server-Authoritative Auth State（服务端权威登录态）**：前端只把 actor/user/quota 作为首屏占位快照持久化，`actorState` 不落盘；每次启动必调 `/auth/actor` 以服务端判定为准，访问令牌过期时先通过刷新令牌无感恢复，仅在会话终态失效时降级
 
 ## 密钥
 
