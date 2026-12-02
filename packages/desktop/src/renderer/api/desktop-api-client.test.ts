@@ -771,4 +771,153 @@ describe("DesktopApiClient", () => {
     client.setMediaScope(null);
     expect(client.resolveMediaUrl("/chat-images/a.png")).not.toContain("authEpoch=");
   });
+
+  it("切号/登出清理缓存后，在途读取既不会回填旧账号数据，也不会被后续读取合并", async () => {
+    type ProxyOk = { ok: true; status: number; data: unknown };
+    let resolveFirst!: (value: ProxyOk) => void;
+    let brandingCalls = 0;
+    const request = vi.fn(async (req: { path: string }) => {
+      if (req.path === "/api/settings/branding") {
+        brandingCalls += 1;
+        if (brandingCalls === 1) {
+          return new Promise<ProxyOk>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return { ok: true as const, status: 200, data: { brand_text: "账号 B" } };
+      }
+      return { ok: true as const, status: 200, data: undefined };
+    });
+
+    const client = new DesktopApiClient({
+      profileId: "p1",
+      endpoint: "https://chat.example.com",
+      bridge: createMockApiBridge({ request: request as never }),
+    });
+
+    const staleRead = client.getBranding();
+    client.clearCache();
+    const freshRead = client.getBranding();
+
+    await expect(freshRead).resolves.toMatchObject({ brand_text: "账号 B" });
+
+    resolveFirst({ ok: true, status: 200, data: { brand_text: "账号 A" } });
+    await expect(staleRead).resolves.toMatchObject({ brand_text: "账号 A" });
+
+    // 旧账号响应不得写回缓存，后续读取必须命中新账号的结果
+    await expect(client.getBranding()).resolves.toMatchObject({ brand_text: "账号 B" });
+    expect(brandingCalls).toBe(2);
+  });
+
+  it("写成功后不得被失效前的在途读回填（个人设置）", async () => {
+    type ProxyOk = { ok: true; status: number; data: unknown };
+    let resolveStale!: (value: ProxyOk) => void;
+    let reads = 0;
+    const request = vi.fn(async (req: { path: string; method?: string }) => {
+      if (req.path === "/api/settings/personal" && req.method === "PUT") {
+        return { ok: true as const, status: 200, data: { personal_prompt: "after" } };
+      }
+      if (req.path === "/api/settings/personal") {
+        reads += 1;
+        if (reads === 1) {
+          return new Promise<ProxyOk>((resolve) => {
+            resolveStale = resolve;
+          });
+        }
+        return { ok: true as const, status: 200, data: { personal_prompt: "after" } };
+      }
+      return { ok: true as const, status: 200, data: undefined };
+    });
+
+    const client = new DesktopApiClient({
+      profileId: "p1",
+      endpoint: "https://chat.example.com",
+      bridge: createMockApiBridge({ request: request as never }),
+    });
+
+    const staleRead = client.getPersonalSettings();
+    await client.updatePersonalSettings({ personal_prompt: "after" });
+
+    resolveStale({ ok: true, status: 200, data: { personal_prompt: "before" } });
+    await expect(staleRead).resolves.toMatchObject({ personal_prompt: "before" });
+
+    // 失效前的在途读只对各自调用方负责，不得覆盖写入后的结果
+    await expect(client.getPersonalSettings()).resolves.toMatchObject({
+      personal_prompt: "after",
+    });
+    expect(reads).toBe(2);
+  });
+
+  it("技能绑定写成功后不得被失效前的在途读回填", async () => {
+    type ProxyOk = { ok: true; status: number; data: unknown };
+    let resolveStale!: (value: ProxyOk) => void;
+    let reads = 0;
+    const request = vi.fn(async (req: { path: string; method?: string }) => {
+      if (req.path.startsWith("/api/skills/session-options")) {
+        reads += 1;
+        if (reads === 1) {
+          return new Promise<ProxyOk>((resolve) => {
+            resolveStale = resolve;
+          });
+        }
+        return { ok: true as const, status: 200, data: { items: [{ id: 2, name: "after" }] } };
+      }
+      if (req.path === "/api/skills/sessions/7") {
+        return { ok: true as const, status: 200, data: undefined };
+      }
+      return { ok: true as const, status: 200, data: undefined };
+    });
+
+    const client = new DesktopApiClient({
+      profileId: "p1",
+      endpoint: "https://chat.example.com",
+      bridge: createMockApiBridge({ request: request as never }),
+    });
+
+    const staleRead = client.getSessionSkillOptions(7);
+    await client.updateSessionSkillBinding(7, { skillId: 1, versionId: 1, enabled: true });
+
+    resolveStale({ ok: true, status: 200, data: { items: [{ id: 1, name: "before" }] } });
+    await expect(staleRead).resolves.toEqual([{ id: 1, name: "before" }]);
+
+    await expect(client.getSessionSkillOptions(7)).resolves.toEqual([{ id: 2, name: "after" }]);
+    expect(reads).toBe(2);
+  });
+
+  it("forceRefresh 不与失效前的在途读合并", async () => {
+    type ProxyOk = { ok: true; status: number; data: unknown };
+    let resolveStale!: (value: ProxyOk) => void;
+    let calls = 0;
+    const request = vi.fn(async (req: { path: string }) => {
+      if (req.path === "/api/settings/branding") {
+        calls += 1;
+        if (calls === 1) {
+          return new Promise<ProxyOk>((resolve) => {
+            resolveStale = resolve;
+          });
+        }
+        return { ok: true as const, status: 200, data: { brand_text: "刷新后" } };
+      }
+      return { ok: true as const, status: 200, data: undefined };
+    });
+
+    const client = new DesktopApiClient({
+      profileId: "p1",
+      endpoint: "https://chat.example.com",
+      bridge: createMockApiBridge({ request: request as never }),
+    });
+
+    const staleRead = client.getBranding();
+    const refreshed = client.getBranding({ forceRefresh: true });
+
+    // 强制刷新必须另起请求，不能并入失效前仍在途的旧读
+    expect(calls).toBe(2);
+
+    resolveStale({ ok: true, status: 200, data: { brand_text: "刷新前" } });
+    await expect(staleRead).resolves.toMatchObject({ brand_text: "刷新前" });
+    await expect(refreshed).resolves.toMatchObject({ brand_text: "刷新后" });
+
+    await expect(client.getBranding()).resolves.toMatchObject({ brand_text: "刷新后" });
+    expect(calls).toBe(2);
+  });
 });

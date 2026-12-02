@@ -199,21 +199,34 @@ export class DesktopApiClient {
     this.inFlight.clear();
   }
 
+  /**
+   * 定向失效同样推进代际：失效前发出的在途读既不能回填缓存，
+   * 也不能被失效后的读取并进去重（见 readCached 的 dedupKey）。
+   */
+  private invalidateCachedReads(keys: readonly string[]): void {
+    this.cacheEpoch += 1;
+    for (const key of keys) {
+      this.readCache.delete(key);
+    }
+  }
+
   invalidateBrandingCache(): void {
-    this.readCache.delete(CACHE_KEYS.branding);
+    this.invalidateCachedReads([CACHE_KEYS.branding]);
   }
 
   invalidateKnowledgeBasesCache(): void {
-    this.readCache.delete(CACHE_KEYS.knowledgeBases);
+    this.invalidateCachedReads([CACHE_KEYS.knowledgeBases]);
   }
 
   invalidatePersonalSettingsCache(): void {
-    this.readCache.delete(CACHE_KEYS.personalSettings);
+    this.invalidateCachedReads([CACHE_KEYS.personalSettings]);
   }
 
   invalidateSessionCache(sessionId: number): void {
-    this.readCache.delete(CACHE_KEYS.sessionSkills(sessionId));
-    this.readCache.delete(CACHE_KEYS.sessionMcp(sessionId));
+    this.invalidateCachedReads([
+      CACHE_KEYS.sessionSkills(sessionId),
+      CACHE_KEYS.sessionMcp(sessionId),
+    ]);
   }
 
   private async readCached<T>(
@@ -227,7 +240,7 @@ export class DesktopApiClient {
         return cached;
       }
     } else {
-      this.readCache.delete(key);
+      this.invalidateCachedReads([key]);
     }
 
     const capturedEpoch = this.cacheEpoch;
@@ -766,7 +779,7 @@ export class DesktopApiClient {
     sessionId: number,
     body: { skillId: number; versionId: number; enabled: boolean },
   ): Promise<void> {
-    this.readCache.delete(CACHE_KEYS.sessionSkills(sessionId));
+    this.invalidateCachedReads([CACHE_KEYS.sessionSkills(sessionId)]);
     try {
       await this.request<unknown>(`/api/skills/sessions/${sessionId}`, {
         method: "PUT",
@@ -774,7 +787,7 @@ export class DesktopApiClient {
         authenticated: true,
       });
     } finally {
-      this.readCache.delete(CACHE_KEYS.sessionSkills(sessionId));
+      this.invalidateCachedReads([CACHE_KEYS.sessionSkills(sessionId)]);
     }
   }
 
