@@ -184,6 +184,7 @@ describe('DocumentService contentHash + model vector reuse', () => {
         embeddingEngine: 'openai',
         embeddingModel: 'text-embedding-3-small',
         embeddingDimension: 3,
+        embeddingConfigDimension: 1536,
         chunkSize: 1000,
         chunkOverlap: 100,
       },
@@ -210,10 +211,42 @@ describe('DocumentService contentHash + model vector reuse', () => {
     expect(JSON.parse(readyUpdate.metadata)).toMatchObject({
       embeddingModel: 'text-embedding-3-small',
       embeddingDimension: 3,
+      embeddingConfigDimension: 1536,
       chunkSize: 1000,
       chunkOverlap: 100,
       reusedFromDocumentId: 10,
     })
+  })
+
+  test('skips reuse when the donor recorded a different configured embedding dimension', async () => {
+    const harness = createHarness({
+      donorMeta: {
+        pageCount: 1,
+        processedPages: 1,
+        charCount: 40,
+        hasPageInfo: false,
+        truncated: false,
+        embeddingEngine: 'openai',
+        embeddingModel: 'text-embedding-3-small',
+        embeddingDimension: 3,
+        // 配置声明维度与应用升级/换模型映射不一致时，禁止复用旧向量
+        embeddingConfigDimension: 1024,
+        chunkSize: 1000,
+        chunkOverlap: 100,
+      },
+      donorChunks: [
+        { chunkIndex: 0, content: 'chunk zero', vector: [0.1, 0.2, 0.3] },
+      ],
+    })
+    await fs.writeFile(harness.targetFilePath, harness.sampleText, 'utf8')
+
+    await harness.service.processDocument(20)
+
+    expect(harness.embedBatch).toHaveBeenCalledTimes(1)
+    const readyUpdate = harness.docUpdates.find((u) => u.status === 'ready')
+    const meta = JSON.parse(readyUpdate.metadata)
+    expect(meta.embeddingConfigDimension).toBe(1536)
+    expect(meta.reusedFromDocumentId).toBeUndefined()
   })
 
   test('falls back to regular embedding when donor used a different embedding model', async () => {

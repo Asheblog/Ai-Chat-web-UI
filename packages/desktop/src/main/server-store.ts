@@ -83,7 +83,6 @@ export type DesktopStoreOptions = {
 };
 
 const MAX_SLUG_LENGTH = 40;
-export const MAX_SERVER_PROFILES = 50;
 
 function shortHash(value: string): string {
   let hash = 0x811c9dc5;
@@ -315,23 +314,12 @@ function sanitizeProfilesState(raw: unknown): ServerProfilesState {
   }
 
   const rawActive = typeof obj.activeProfileId === "string" ? obj.activeProfileId.trim() : null;
-  let boundedProfiles = profiles;
-  if (profiles.length > MAX_SERVER_PROFILES) {
-    const head = profiles.slice(0, MAX_SERVER_PROFILES);
-    const activeInTail = rawActive
-      ? profiles.slice(MAX_SERVER_PROFILES).find((p) => p.id === rawActive)
-      : undefined;
-    boundedProfiles = activeInTail
-      ? [...profiles.slice(0, MAX_SERVER_PROFILES - 1), activeInTail]
-      : head;
-  }
-
   const activeProfileId =
-    rawActive && boundedProfiles.some((p) => p.id === rawActive)
+    rawActive && profiles.some((p) => p.id === rawActive)
       ? rawActive
-      : (boundedProfiles[0]?.id ?? null);
+      : (profiles[0]?.id ?? null);
 
-  return { profiles: boundedProfiles, activeProfileId };
+  return { profiles, activeProfileId };
 }
 
 function intersectionArea(

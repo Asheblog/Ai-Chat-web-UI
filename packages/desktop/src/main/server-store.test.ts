@@ -256,7 +256,7 @@ describe("server-store", () => {
     expect(loaded).toEqual(saved);
   });
 
-  it("caps stored profiles at 50 while retaining the active profile", async () => {
+  it("persists every stored profile and keeps the active profile across save and load", async () => {
     const dir = await makeTempDir();
     const store = createDesktopStore({ userDataDir: dir });
 
@@ -268,12 +268,11 @@ describe("server-store", () => {
     }));
 
     const saved = await store.saveServerProfiles(profiles, "p-53");
-    expect(saved.profiles).toHaveLength(50);
+    expect(saved.profiles.map((p) => p.id)).toEqual(profiles.map((p) => p.id));
     expect(saved.activeProfileId).toBe("p-53");
-    expect(saved.profiles.some((p) => p.id === "p-53")).toBe(true);
 
     const loaded = await store.loadServerProfiles();
-    expect(loaded.profiles).toHaveLength(50);
+    expect(loaded.profiles.map((p) => p.id)).toEqual(profiles.map((p) => p.id));
     expect(loaded.activeProfileId).toBe("p-53");
   });
 });

@@ -773,6 +773,7 @@ export class DocumentService {
       }
 
       // 更新文档状态
+      const configDimension = this.embeddingService.getDimension()
       await updateDocumentSafely({
         status: 'ready',
         processingStage: 'done',
@@ -789,7 +790,9 @@ export class DocumentService {
           hasPageInfo,
           embeddingEngine: embeddingConfig.engine,
           embeddingModel: embeddingConfig.model,
-          embeddingDimension: actualEmbeddingDimension ?? this.embeddingService.getDimension(),
+          embeddingDimension: actualEmbeddingDimension ?? configDimension,
+          // 记录配置声明的维度，供后续同内容复用向量时的兼容性守卫（见 tryReuseExistingDocumentEmbeddings）
+          embeddingConfigDimension: configDimension,
           chunkSize: chunkingConfig.chunkSize,
           chunkOverlap: chunkingConfig.chunkOverlap,
           ...(reusedFromDocumentId !== undefined ? { reusedFromDocumentId } : {}),

@@ -1,3 +1,5 @@
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
 import { ChatImageService } from './chat-image-service'
 
 const createPrisma = (attachments: Array<{ id: number; relativePath: string }> = []) => {
@@ -50,6 +52,22 @@ describe('ChatImageService.cleanupExpired 保留语义', () => {
     await service.cleanupExpired(Number.NaN)
 
     expect(prisma.messageAttachment.findMany).toHaveBeenCalledTimes(1)
+  })
+
+  it('only unlinks files inside the attachment root for expiry and session removal', async () => {
+    const root = path.resolve('test-chat-images')
+    const unlink = jest.spyOn(fs, 'unlink').mockResolvedValue(undefined)
+    const prisma = createPrisma([
+      { id: 1, relativePath: 'stored.png' },
+      { id: 2, relativePath: '' },
+    ])
+    const service = new ChatImageService({ prisma, storageRoot: root })
+
+    await service.cleanupExpired(30)
+    await service.deleteForSessions([5])
+
+    expect(unlink.mock.calls).toEqual([[path.join(root, 'stored.png')], [path.join(root, 'stored.png')]])
+    expect(prisma.messageAttachment.deleteMany).toHaveBeenCalledTimes(2)
   })
 
   it('并发调用 cleanupExpired 时复用同一在途清理任务并联动清理 generatedImageStorage', async () => {

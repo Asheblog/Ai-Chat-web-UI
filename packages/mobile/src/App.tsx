@@ -340,11 +340,15 @@ function MobileRoot() {
     client: MobileApiClient,
     profileId: string,
     isCancelled: () => boolean,
-    markConnected = false,
+    options: { markConnected?: boolean; forceRefresh?: boolean } = {},
   ) => {
     const request = ++latestBrandingRequest.current;
+    const markConnected = options.markConnected === true;
     try {
-      const branding = await client.getBranding();
+      // 回到前台必须绕过 30s 读缓存（ADR 0051：回到前台时刷新品牌）；连接/恢复沿用普通读取。
+      const branding = options.forceRefresh
+        ? await client.getBranding({ forceRefresh: true })
+        : await client.getBranding();
       await saveProfiles((current) => {
         if (isCancelled() || current.activeProfileId !== profileId || request !== latestBrandingRequest.current) {
           return null;
@@ -428,7 +432,7 @@ function MobileRoot() {
       try {
         const [credResult] = await Promise.all([
           loadAuthCredentialsResult(profileId, endpoint),
-          refreshProfileBranding(client, profileId, () => cancelled, true),
+          refreshProfileBranding(client, profileId, () => cancelled, { markConnected: true }),
         ]);
         if (cancelled || activeProfileIdRef.current !== profileId) return;
 
@@ -516,7 +520,8 @@ function MobileRoot() {
           return;
         }
 
-        void refreshProfileBranding(apiClient, profileId, () => cancelled);
+        // 回前台按 F7 刷新公开品牌：强制绕过 30s 读缓存，其余调用保持普通读取的去重。
+        void refreshProfileBranding(apiClient, profileId, () => cancelled, { forceRefresh: true });
         if (isSessionBoundToProfile(sessionRef.current, profileId)) {
           void apiClient.ensureFreshSession().catch(() => undefined);
         }

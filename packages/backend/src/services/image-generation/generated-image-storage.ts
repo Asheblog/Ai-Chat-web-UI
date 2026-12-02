@@ -304,30 +304,25 @@ export class GeneratedImageStorage {
       const cutoff = new Date(cutoffMs)
 
       try {
-        const delegate = (this.prisma as any)?.generatedImage
-        if (delegate && typeof delegate.findMany === 'function') {
-          const expired = (await delegate.findMany({
-            where: {
-              createdAt: { lt: cutoff },
-              storagePath: { not: null },
-            },
-            select: { id: true, storagePath: true },
-          })) as Array<{ id: number; storagePath: string | null }>
+        const expired = await this.prisma.generatedImage.findMany({
+          where: {
+            createdAt: { lt: cutoff },
+            storagePath: { not: null },
+          },
+          select: { id: true, storagePath: true },
+        })
 
-          if (expired.length > 0) {
-            for (const row of expired) {
-              if (!row.storagePath) continue
-              const abs = path.join(this.storageRoot, row.storagePath)
-              if (isPathWithinRoot(this.storageRoot, abs)) {
-                await deleteFileQuietly(abs)
-              }
-            }
-            if (typeof delegate.deleteMany === 'function') {
-              await delegate.deleteMany({
-                where: { id: { in: expired.map((row) => row.id) } },
-              })
+        if (expired.length > 0) {
+          for (const row of expired) {
+            if (!row.storagePath) continue
+            const abs = path.join(this.storageRoot, row.storagePath)
+            if (isPathWithinRoot(this.storageRoot, abs)) {
+              await deleteFileQuietly(abs)
             }
           }
+          await this.prisma.generatedImage.deleteMany({
+            where: { id: { in: expired.map((row) => row.id) } },
+          })
         }
       } catch (error) {
         log.warn('[GeneratedImageStorage] failed to remove expired metadata', error)
@@ -351,13 +346,8 @@ export class GeneratedImageStorage {
     const uniqueIds = Array.from(new Set(sessionIds.filter((id) => Number.isInteger(id))))
     if (uniqueIds.length === 0) return
 
-    const delegate = (this.prisma as any)?.generatedImage
-    if (!delegate || typeof delegate.findMany !== 'function') {
-      return
-    }
-
     try {
-      const rows = (await delegate.findMany({
+      const rows = await this.prisma.generatedImage.findMany({
         where: {
           message: {
             sessionId: { in: uniqueIds },
@@ -365,7 +355,7 @@ export class GeneratedImageStorage {
           storagePath: { not: null },
         },
         select: { id: true, storagePath: true },
-      })) as Array<{ id: number; storagePath: string | null }>
+      })
 
       if (rows.length === 0) return
 
@@ -377,11 +367,9 @@ export class GeneratedImageStorage {
         }
       }
 
-      if (typeof delegate.deleteMany === 'function') {
-        await delegate.deleteMany({
-          where: { id: { in: rows.map((row) => row.id) } },
-        })
-      }
+      await this.prisma.generatedImage.deleteMany({
+        where: { id: { in: rows.map((row) => row.id) } },
+      })
     } catch (error) {
       log.warn('[GeneratedImageStorage] failed to delete session generated images', error)
     }

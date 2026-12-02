@@ -112,6 +112,14 @@ describe('WebSearchToolHandler auto-read batch', () => {
     )
   })
 
+  test('declares fresh as an optional boolean on the web_search tool definition', () => {
+    const handler = new WebSearchToolHandler(createConfig() as any)
+    const schema = handler.toolDefinition.function.parameters as any
+
+    expect(schema.properties.fresh).toMatchObject({ type: 'boolean' })
+    expect(schema.required).toEqual(['query'])
+  })
+
   test('ends the whole batch at the batch deadline instead of waiting on every url', async () => {
     jest.spyOn(webSearchModule, 'runWebSearchParallel').mockResolvedValue(
       searchResult(

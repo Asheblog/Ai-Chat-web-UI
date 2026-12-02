@@ -122,6 +122,13 @@ export class ChatImageService {
     this.generatedImageStorage = deps.generatedImageStorage
   }
 
+  private async deleteStoredAttachment(relativePath: string): Promise<void> {
+    const absolute = path.join(this.storageRoot, relativePath)
+    const containedPath = path.relative(this.storageRoot, absolute)
+    if (containedPath === '' || containedPath === '..' || containedPath.startsWith(`..${path.sep}`) || path.isAbsolute(containedPath)) return
+    await deleteFileQuietly(absolute)
+  }
+
   private handleTableMissing(context: string, error: unknown): boolean {
     if (!isMessageAttachmentTableMissing(error)) {
       return false
@@ -261,27 +268,23 @@ export class ChatImageService {
 
       if (!this.attachmentUnavailable) {
         try {
-          const delegate = (this.prisma as any)?.messageAttachment
-          if (delegate && typeof delegate.findMany === 'function') {
-            const expiredAttachments = await delegate.findMany({
-              where: {
-                message: {
-                  createdAt: { lt: cutoff },
-                },
+          const expiredAttachments = await this.prisma.messageAttachment.findMany({
+            where: {
+              message: {
+                createdAt: { lt: cutoff },
               },
-              select: { id: true, relativePath: true },
-            })
+            },
+            select: { id: true, relativePath: true },
+          })
 
-            if (expiredAttachments.length > 0) {
-              for (const attachment of expiredAttachments) {
-                const absolute = path.join(this.storageRoot, attachment.relativePath)
-                await deleteFileQuietly(absolute)
-              }
-
-              await delegate.deleteMany({
-                where: { id: { in: expiredAttachments.map((a: { id: number }) => a.id) } },
-              })
+          if (expiredAttachments.length > 0) {
+            for (const attachment of expiredAttachments) {
+              await this.deleteStoredAttachment(attachment.relativePath)
             }
+
+            await this.prisma.messageAttachment.deleteMany({
+              where: { id: { in: expiredAttachments.map((a) => a.id) } },
+            })
           }
         } catch (error) {
           if (!this.handleTableMissing('cleanupExpired', error)) {
@@ -314,13 +317,8 @@ export class ChatImageService {
     const uniqueIds = Array.from(new Set(sessionIds.filter((id) => Number.isInteger(id))))
     if (uniqueIds.length === 0) return
 
-    const delegate = (this.prisma as any)?.messageAttachment
-    if (!delegate || typeof delegate.findMany !== 'function') {
-      return
-    }
-
     try {
-      const attachments = await delegate.findMany({
+      const attachments = await this.prisma.messageAttachment.findMany({
         where: {
           message: {
             sessionId: { in: uniqueIds },
@@ -332,12 +330,11 @@ export class ChatImageService {
       if (attachments.length === 0) return
 
       for (const attachment of attachments) {
-        const absolute = path.join(this.storageRoot, attachment.relativePath)
-        await deleteFileQuietly(absolute)
+        await this.deleteStoredAttachment(attachment.relativePath)
       }
 
-      await delegate.deleteMany({
-        where: { id: { in: attachments.map((item: { id: number }) => item.id) } },
+      await this.prisma.messageAttachment.deleteMany({
+        where: { id: { in: attachments.map((item) => item.id) } },
       })
     } catch (error) {
       if (!this.handleTableMissing('deleteForSessions', error)) {

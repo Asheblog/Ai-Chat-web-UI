@@ -624,6 +624,10 @@ export class WebSearchToolHandler implements IToolHandler {
               type: 'boolean',
               description: 'Set true only when binary page images are needed as evidence. Image urls are always listed; leaving this false avoids image downloads.',
             },
+            fresh: {
+              type: 'boolean',
+              description: 'Set true to bypass the short-lived page-content cache used when auto-reading the returned pages, forcing a live read. Leave unset for normal searches.',
+            },
           },
           required: ['query'],
         },

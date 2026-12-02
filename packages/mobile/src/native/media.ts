@@ -39,6 +39,10 @@ export const CACHE_TEMP_FILE_TTL_MS = 60 * 60 * 1000;
 const MAX_TRACKED_SHARE_URIS = 50;
 const activeShareUris = new Set<string>();
 
+function untrackActiveShareUri(uri: string): void {
+  activeShareUris.delete(uri);
+}
+
 function trackActiveShareUri(uri: string): void {
   if (!uri) return;
   if (activeShareUris.has(uri)) {
@@ -409,7 +413,13 @@ export async function shareImageFile(
     }
     const { file, mimeType } = await materializeImageToCache(imageUri, auth);
     trackActiveShareUri(file.uri);
-    await Sharing.shareAsync(file.uri, { mimeType });
+    try {
+      await Sharing.shareAsync(file.uri, { mimeType });
+    } catch (error) {
+      // 分享没有发出：没有任何外部应用持有这份临时文件，立即解除保护交给过期清理回收。
+      untrackActiveShareUri(file.uri);
+      throw error;
+    }
     return { ok: true };
   } catch (error) {
     return {

@@ -356,16 +356,10 @@ describe('SettingsService', () => {
     )
   })
 
-  it('invalidates caches only after writes complete and covers site_base_url, all TaskTrace keys, context/completion limits, and mcp_global_enabled', async () => {
+  it('invalidates the affected caches only after writes complete', async () => {
     const events: string[] = []
     const invalidateSiteBaseUrlCache = jest.fn(() => {
       events.push('invalidate:site_base_url')
-    })
-    const invalidateSystemContextTokenLimitCache = jest.fn(() => {
-      events.push('invalidate:context_limit')
-    })
-    const invalidateContextWindowCache = jest.fn(() => {
-      events.push('invalidate:context_window')
     })
     const invalidateCompletionLimitCache = jest.fn(() => {
       events.push('invalidate:completion_limit')
@@ -391,8 +385,6 @@ describe('SettingsService', () => {
 
     const { service, prisma } = buildService({
       invalidateSiteBaseUrlCache,
-      invalidateSystemContextTokenLimitCache,
-      invalidateContextWindowCache,
       invalidateCompletionLimitCache,
       invalidateMcpGlobalEnabledCache,
       invalidateTaskTraceConfig,
@@ -416,7 +408,6 @@ describe('SettingsService', () => {
       battle_user_daily_quota: 88,
       model_access_default_user: 'deny',
       reasoning_max_output_tokens_default: 4096,
-      context_token_limit: 64000,
       task_trace_retention_days: 14,
     })
 
@@ -428,8 +419,6 @@ describe('SettingsService', () => {
     expect(invalidateSiteBaseUrlCache).toHaveBeenCalledTimes(1)
     expect(invalidateMcpGlobalEnabledCache).toHaveBeenCalledTimes(1)
     expect(invalidateTaskTraceConfig).toHaveBeenCalledTimes(1)
-    expect(invalidateSystemContextTokenLimitCache).toHaveBeenCalledTimes(1)
-    expect(invalidateContextWindowCache).toHaveBeenCalledWith()
     expect(invalidateReasoningMaxOutputTokensDefaultCache).toHaveBeenCalledTimes(1)
     expect(invalidateCompletionLimitCache).toHaveBeenCalledWith()
     expect(invalidateQuotaPolicyCache).toHaveBeenCalledTimes(1)

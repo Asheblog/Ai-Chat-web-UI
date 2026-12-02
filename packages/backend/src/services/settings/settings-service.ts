@@ -8,14 +8,10 @@ import {
   invalidateQuotaPolicyCache as defaultInvalidateQuotaPolicyCache,
   invalidateBattlePolicyCache as defaultInvalidateBattlePolicyCache,
   invalidateReasoningMaxOutputTokensDefaultCache as defaultInvalidateReasoningMaxOutputTokensDefaultCache,
-  invalidateSystemContextTokenLimitCache as defaultInvalidateSystemContextTokenLimitCache,
   invalidateMcpGlobalEnabledCache as defaultInvalidateMcpGlobalEnabledCache,
 } from './legacy-utils'
 import { invalidateSiteBaseUrlCache as defaultInvalidateSiteBaseUrlCache } from './system-settings-service'
-import {
-  invalidateContextWindowCache as defaultInvalidateContextWindowCache,
-  invalidateCompletionLimitCache as defaultInvalidateCompletionLimitCache,
-} from '../context/legacy-utils'
+import { invalidateCompletionLimitCache as defaultInvalidateCompletionLimitCache } from '../context/legacy-utils'
 import { invalidateTaskTraceConfig as defaultInvalidateTaskTraceConfig } from '../task-trace/legacy-utils'
 import { syncSharedAnonymousQuota as defaultSyncSharedAnonymousQuota } from '../quota/legacy-utils'
 import {
@@ -75,8 +71,6 @@ export interface SettingsServiceDeps {
   invalidateQuotaPolicyCache?: typeof defaultInvalidateQuotaPolicyCache
   invalidateBattlePolicyCache?: typeof defaultInvalidateBattlePolicyCache
   invalidateReasoningMaxOutputTokensDefaultCache?: typeof defaultInvalidateReasoningMaxOutputTokensDefaultCache
-  invalidateSystemContextTokenLimitCache?: typeof defaultInvalidateSystemContextTokenLimitCache
-  invalidateContextWindowCache?: typeof defaultInvalidateContextWindowCache
   invalidateCompletionLimitCache?: typeof defaultInvalidateCompletionLimitCache
   invalidateSiteBaseUrlCache?: typeof defaultInvalidateSiteBaseUrlCache
   invalidateMcpGlobalEnabledCache?: typeof defaultInvalidateMcpGlobalEnabledCache
@@ -104,8 +98,6 @@ export class SettingsService {
   private invalidateQuotaPolicyCache: typeof defaultInvalidateQuotaPolicyCache
   private invalidateBattlePolicyCache: typeof defaultInvalidateBattlePolicyCache
   private invalidateReasoningMaxOutputTokensDefaultCache: typeof defaultInvalidateReasoningMaxOutputTokensDefaultCache
-  private invalidateSystemContextTokenLimitCache: typeof defaultInvalidateSystemContextTokenLimitCache
-  private invalidateContextWindowCache: typeof defaultInvalidateContextWindowCache
   private invalidateCompletionLimitCache: typeof defaultInvalidateCompletionLimitCache
   private invalidateSiteBaseUrlCache: typeof defaultInvalidateSiteBaseUrlCache
   private invalidateMcpGlobalEnabledCache: typeof defaultInvalidateMcpGlobalEnabledCache
@@ -125,10 +117,6 @@ export class SettingsService {
     this.invalidateBattlePolicyCache = deps.invalidateBattlePolicyCache ?? defaultInvalidateBattlePolicyCache
     this.invalidateReasoningMaxOutputTokensDefaultCache =
       deps.invalidateReasoningMaxOutputTokensDefaultCache ?? defaultInvalidateReasoningMaxOutputTokensDefaultCache
-    this.invalidateSystemContextTokenLimitCache =
-      deps.invalidateSystemContextTokenLimitCache ?? defaultInvalidateSystemContextTokenLimitCache
-    this.invalidateContextWindowCache =
-      deps.invalidateContextWindowCache ?? defaultInvalidateContextWindowCache
     this.invalidateCompletionLimitCache =
       deps.invalidateCompletionLimitCache ?? defaultInvalidateCompletionLimitCache
     this.invalidateSiteBaseUrlCache =
@@ -582,7 +570,6 @@ export class SettingsService {
     let shouldInvalidateQuotaPolicy = false
     let shouldInvalidateBattlePolicy = false
     let shouldInvalidateReasoningMaxTokens = false
-    let shouldInvalidateContextLimit = false
     let shouldInvalidateSiteBaseUrl = false
     let shouldInvalidateMcpGlobalEnabled = false
 
@@ -800,13 +787,6 @@ export class SettingsService {
       updates.push(this.prisma.systemSetting.deleteMany({ where: { key: 'temperature_default' } }))
     }
 
-    if (payload.context_token_limit !== undefined || payload.max_context_tokens !== undefined) {
-      shouldInvalidateContextLimit = true
-    }
-    if (payload.reasoning_max_output_tokens !== undefined) {
-      shouldInvalidateReasoningMaxTokens = true
-    }
-
     await Promise.all(updates)
 
     if (shouldInvalidateBranding) {
@@ -833,10 +813,6 @@ export class SettingsService {
       payload.battle_allow_users !== undefined
     ) {
       this.invalidateBattlePolicyCache()
-    }
-    if (shouldInvalidateContextLimit) {
-      this.invalidateSystemContextTokenLimitCache()
-      this.invalidateContextWindowCache()
     }
     if (shouldInvalidateReasoningMaxTokens || payload.reset_reasoning_tokens_cache) {
       this.invalidateReasoningMaxOutputTokensDefaultCache()

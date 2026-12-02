@@ -80,7 +80,9 @@ vi.mock("./theme/ThemeProvider", () => ({
 vi.mock("./mobile-api-client", () => ({
   MobileApiClient: class {
     constructor(private options: { endpoint: string }) {}
-    getBranding() { return getBranding(this.options.endpoint); }
+    getBranding(options?: { forceRefresh?: boolean }) {
+      return getBranding(this.options.endpoint, options);
+    }
     ensureFreshSession() { return Promise.resolve(false); }
   },
 }));
@@ -138,6 +140,20 @@ describe("应用的服务端品牌同步", () => {
     for (const slot of hooks) slot.cleanup?.();
     hooks.length = 0;
     vi.unstubAllGlobals();
+  });
+
+  it("回到前台强制刷新品牌，连接与恢复保持普通读取", async () => {
+    getBranding.mockResolvedValue({ brand_text: "甲站" });
+    await openApp();
+
+    // 连接 / 恢复：不强制，允许命中 30 秒读缓存。
+    expect(getBranding.mock.calls.length).toBeGreaterThan(0);
+    expect(getBranding.mock.calls.every(([, options]) => options === undefined)).toBe(true);
+
+    getBranding.mockClear();
+    resumeApp();
+    await vi.waitFor(() => expect(getBranding).toHaveBeenCalledTimes(1));
+    expect(getBranding).toHaveBeenCalledWith(alpha.endpoint, { forceRefresh: true });
   });
 
   it("晚到的旧刷新不能把品牌改回去", async () => {

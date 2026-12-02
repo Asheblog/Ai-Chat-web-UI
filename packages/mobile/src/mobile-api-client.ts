@@ -335,6 +335,10 @@ export class MobileApiClient {
   private readonly refreshInFlight = new Map<string, Promise<RefreshOutcome>>();
   private readonly readCache: TtlCache<string, unknown>;
   private readonly inFlight: InFlightDeduper<string, unknown>;
+  /**
+   * 缓存代际：清缓存与单 key 失效都会推进。变更前发起的在途读既不能回填旧值，
+   * 也不会被变更后的新读请求并入（去重键带代际）。只是个计数器，不随 key 增长。
+   */
   private cacheEpoch = 0;
 
   constructor(options: ApiClientOptions) {
@@ -369,20 +373,31 @@ export class MobileApiClient {
   }
 
   invalidateBrandingCache(): void {
-    this.readCache.delete(CACHE_KEYS.branding);
+    this.invalidateKey(CACHE_KEYS.branding);
   }
 
   invalidateKnowledgeBasesCache(): void {
-    this.readCache.delete(CACHE_KEYS.knowledgeBases);
+    this.invalidateKey(CACHE_KEYS.knowledgeBases);
   }
 
   invalidatePersonalSettingsCache(): void {
-    this.readCache.delete(CACHE_KEYS.personalSettings);
+    this.invalidateKey(CACHE_KEYS.personalSettings);
   }
 
   invalidateSessionCache(sessionId: number): void {
-    this.readCache.delete(CACHE_KEYS.sessionSkills(sessionId));
-    this.readCache.delete(CACHE_KEYS.sessionMcp(sessionId));
+    this.invalidateKey(CACHE_KEYS.sessionSkills(sessionId));
+    this.invalidateKey(CACHE_KEYS.sessionMcp(sessionId));
+  }
+
+  /**
+   * 让单个 key 失效：删除它的缓存并推进代际。
+   *
+   * 推进全局代际即可满足两件事——写入前发起的在途读不能把旧值写回、写入后的新读不会被并入旧请求；
+   * 代价只是失效瞬间其他 key 的在途读不再回填（下次读取重新拉取），因此不需要按 key 记录状态。
+   */
+  private invalidateKey(key: string): void {
+    this.readCache.delete(key);
+    this.cacheEpoch += 1;
   }
 
   private async readCached<T>(
@@ -390,18 +405,21 @@ export class MobileApiClient {
     loader: () => Promise<T>,
     forceRefresh = false,
   ): Promise<T> {
-    if (!forceRefresh) {
+    if (forceRefresh) {
+      // 当前代际已有在途读时与它合并（同样是网络结果，绝不算读缓存，保留普通读取去重）；
+      // 否则推进代际，避免并入失效之前发起的旧读。
+      if (!this.inFlight.has(`${this.cacheEpoch}:${key}`)) {
+        this.invalidateKey(key);
+      }
+    } else {
       const cached = this.readCache.get(key) as T | undefined;
       if (cached !== undefined) {
         return cached;
       }
-    } else {
-      this.readCache.delete(key);
     }
 
     const capturedEpoch = this.cacheEpoch;
-    const dedupKey = `${capturedEpoch}:${key}`;
-    return (await this.inFlight.run(dedupKey, async () => {
+    return (await this.inFlight.run(`${capturedEpoch}:${key}`, async () => {
       const value = await loader();
       if (this.cacheEpoch === capturedEpoch) {
         this.readCache.set(key, value);
@@ -1252,7 +1270,8 @@ export class MobileApiClient {
     sessionId: number,
     body: { skillId: number; versionId: number; enabled: boolean },
   ): Promise<void> {
-    this.readCache.delete(CACHE_KEYS.sessionSkills(sessionId));
+    const cacheKey = CACHE_KEYS.sessionSkills(sessionId);
+    this.invalidateKey(cacheKey);
     try {
       await this.request<unknown>(`/api/skills/sessions/${sessionId}`, {
         method: "PUT",
@@ -1260,7 +1279,7 @@ export class MobileApiClient {
         authenticated: true,
       });
     } finally {
-      this.readCache.delete(CACHE_KEYS.sessionSkills(sessionId));
+      this.invalidateKey(cacheKey);
     }
   }
 

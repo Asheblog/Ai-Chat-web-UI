@@ -224,6 +224,30 @@ describe("mobile native media auth & cache cleanup", () => {
     expect(unrelatedFile.deleted).toBe(false);
   });
 
+  it("分享失败后释放临时文件保护，使其能被后续清理回收", async () => {
+    const now = 40_000_000;
+    const failedShareFile = new fsState.MockFile(
+      "file:///app/cache/aichat-img-failed-share.png",
+      "aichat-img-failed-share.png",
+      { lastModified: now - CACHE_TEMP_FILE_TTL_MS * 2 },
+    );
+    fsState.downloadFileAsync.mockResolvedValueOnce(failedShareFile);
+    fsState.shareAsync.mockRejectedValueOnce(new Error("分享失败"));
+
+    await expect(
+      shareImageFile("https://chat.example.com/chat-images/failed.png", {
+        authToken: "secret-jwt",
+        endpoint: "https://chat.example.com",
+      }),
+    ).resolves.toMatchObject({ ok: false });
+
+    // 失败时没有任何外部应用持有这份文件，不能再永久跳过清理。
+    expect(failedShareFile.deleted).toBe(false);
+    fsState.cacheDir.setEntries([failedShareFile]);
+    expect(cleanupStaleMediaCacheFiles({ now })).toBe(1);
+    expect(failedShareFile.deleted).toBe(true);
+  });
+
   it("cleanupPickedCacheFile only removes files inside Paths.cache", () => {
     expect(cleanupPickedCacheFile("content://media/external/file/42")).toBe(false);
     expect(cleanupPickedCacheFile("file:///other/dir/report.pdf")).toBe(false);
