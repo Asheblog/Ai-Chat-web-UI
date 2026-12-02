@@ -94,6 +94,9 @@ function isMessageAttachmentTableMissing(error: unknown): boolean {
 export interface ChatImageServiceDeps {
   prisma: PrismaClient
   storageRoot?: string
+  generatedImageStorage?: {
+    cleanupExpired: (retentionDays: number) => Promise<void>
+  }
 }
 
 export interface PersistOptions {
@@ -107,13 +110,16 @@ export interface PersistOptions {
 export class ChatImageService {
   private prisma: PrismaClient
   private storageRoot: string
+  private generatedImageStorage?: ChatImageServiceDeps['generatedImageStorage']
   private lastCleanupAt = 0
+  private cleanupInFlight: Promise<void> | null = null
   private attachmentUnavailable = false
   private warningPrinted = false
 
   constructor(deps: ChatImageServiceDeps) {
     this.prisma = deps.prisma
     this.storageRoot = deps.storageRoot ?? CHAT_IMAGE_STORAGE_ROOT
+    this.generatedImageStorage = deps.generatedImageStorage
   }
 
   private handleTableMissing(context: string, error: unknown): boolean {
@@ -242,39 +248,61 @@ export class ChatImageService {
 
     if (effectiveDays === 0) return
 
-    const now = Date.now()
-    if (now - this.lastCleanupAt < CLEANUP_INTERVAL_MS) return
-    this.lastCleanupAt = now
-
-    if (this.attachmentUnavailable) {
-      return
+    if (this.cleanupInFlight) {
+      return this.cleanupInFlight
     }
 
-    const cutoff = new Date(now - effectiveDays * 24 * 60 * 60 * 1000)
+    const now = Date.now()
+    if (now - this.lastCleanupAt < CLEANUP_INTERVAL_MS) return
 
-    try {
-      const expiredAttachments = await this.prisma.messageAttachment.findMany({
-        where: {
-          message: {
-            createdAt: { lt: cutoff },
-          },
-        },
-        select: { id: true, relativePath: true },
-      })
+    const run = (async () => {
+      this.lastCleanupAt = now
+      const cutoff = new Date(now - effectiveDays * 24 * 60 * 60 * 1000)
 
-      if (expiredAttachments.length === 0) return
+      if (!this.attachmentUnavailable) {
+        try {
+          const delegate = (this.prisma as any)?.messageAttachment
+          if (delegate && typeof delegate.findMany === 'function') {
+            const expiredAttachments = await delegate.findMany({
+              where: {
+                message: {
+                  createdAt: { lt: cutoff },
+                },
+              },
+              select: { id: true, relativePath: true },
+            })
 
-      for (const attachment of expiredAttachments) {
-        const absolute = path.join(this.storageRoot, attachment.relativePath)
-        await deleteFileQuietly(absolute)
+            if (expiredAttachments.length > 0) {
+              for (const attachment of expiredAttachments) {
+                const absolute = path.join(this.storageRoot, attachment.relativePath)
+                await deleteFileQuietly(absolute)
+              }
+
+              await delegate.deleteMany({
+                where: { id: { in: expiredAttachments.map((a: { id: number }) => a.id) } },
+              })
+            }
+          }
+        } catch (error) {
+          if (!this.handleTableMissing('cleanupExpired', error)) {
+            log.warn('[chat-image-service] failed to remove expired metadata', error)
+          }
+        }
       }
 
-      await this.prisma.messageAttachment.deleteMany({
-        where: { id: { in: expiredAttachments.map((a) => a.id) } },
-      })
-    } catch (error) {
-      if (!this.handleTableMissing('cleanupExpired', error)) {
-        log.warn('[chat-image-service] failed to remove expired metadata', error)
+      if (this.generatedImageStorage) {
+        await this.generatedImageStorage.cleanupExpired(effectiveDays).catch((error) => {
+          log.warn('[chat-image-service] failed to cleanup expired generated images', error)
+        })
+      }
+    })()
+
+    this.cleanupInFlight = run
+    try {
+      await run
+    } finally {
+      if (this.cleanupInFlight === run) {
+        this.cleanupInFlight = null
       }
     }
   }
@@ -286,8 +314,13 @@ export class ChatImageService {
     const uniqueIds = Array.from(new Set(sessionIds.filter((id) => Number.isInteger(id))))
     if (uniqueIds.length === 0) return
 
+    const delegate = (this.prisma as any)?.messageAttachment
+    if (!delegate || typeof delegate.findMany !== 'function') {
+      return
+    }
+
     try {
-      const attachments = await this.prisma.messageAttachment.findMany({
+      const attachments = await delegate.findMany({
         where: {
           message: {
             sessionId: { in: uniqueIds },
@@ -303,8 +336,8 @@ export class ChatImageService {
         await deleteFileQuietly(absolute)
       }
 
-      await this.prisma.messageAttachment.deleteMany({
-        where: { id: { in: attachments.map((item) => item.id) } },
+      await delegate.deleteMany({
+        where: { id: { in: attachments.map((item: { id: number }) => item.id) } },
       })
     } catch (error) {
       if (!this.handleTableMissing('deleteForSessions', error)) {

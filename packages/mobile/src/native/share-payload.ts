@@ -60,6 +60,8 @@ export function extractSharedTextFromUrl(
   return null;
 }
 
+export const MAX_CONSUMED_INITIAL_DEEP_LINKS = 100;
+
 /**
  * expo-sharing 的 Android 原生监听器在收到 SEND intent 时会发出
  * `<scheme>://expo-sharing` 的 URL 事件；这里只识别这一触发信号。
@@ -71,11 +73,19 @@ export function extractSharedTextFromUrl(
 export function takeInitialDeepLinkText(
   url: string | null | undefined,
   consumedUrls: Set<string>,
+  maxEntries: number = MAX_CONSUMED_INITIAL_DEEP_LINKS,
 ): string | null {
   if (!url || consumedUrls.has(url)) return null;
   const text = extractSharedTextFromUrl(url);
   if (!text) return null;
-  consumedUrls.add(url);
+  if (maxEntries > 0) {
+    while (consumedUrls.size >= maxEntries) {
+      const oldest = consumedUrls.values().next().value;
+      if (oldest === undefined) break;
+      consumedUrls.delete(oldest);
+    }
+    consumedUrls.add(url);
+  }
   return text;
 }
 

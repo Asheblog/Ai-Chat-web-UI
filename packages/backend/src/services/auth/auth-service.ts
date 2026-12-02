@@ -456,6 +456,7 @@ export class AuthService {
   async resolveActorContext(actor: Actor, request: Request): Promise<ActorContextResult> {
     const quota = await this.inspectActorQuota(actor)
     let profile: SimpleUser | null = null
+    let userCreatedAt: Date | null = null
     let preferredModel: ModelPreference | null = null
     const actorPayload: Actor =
       actor.type === 'user'
@@ -483,6 +484,7 @@ export class AuthService {
         },
       })
       if (user) {
+        userCreatedAt = user.createdAt ?? null
         profile = {
           id: user.id,
           username: user.username,
@@ -512,7 +514,7 @@ export class AuthService {
             username: profile.username,
             role: profile.role,
             status: profile.status,
-            createdAt: await this.resolveUserCreatedAt(profile.id),
+            createdAt: userCreatedAt ?? this.now(),
             avatarUrl: profile.avatarUrl ?? null,
             personalPrompt: profile.personalPrompt ?? null,
             contextEnabled: profile.contextEnabled ?? true,
@@ -609,14 +611,6 @@ export class AuthService {
         this.determineProfileImageBaseUrl({ request }),
       ) ?? null
     )
-  }
-
-  private async resolveUserCreatedAt(userId: number): Promise<Date> {
-    const record = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: { createdAt: true },
-    })
-    return record?.createdAt ?? new Date()
   }
 }
 

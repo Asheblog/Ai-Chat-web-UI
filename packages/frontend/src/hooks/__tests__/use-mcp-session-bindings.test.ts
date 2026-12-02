@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
-import { useMcpSessionBindings } from '@/hooks/use-mcp-session-bindings'
+import { useMcpSessionBindings, resetMcpSessionBindingsCache } from '@/hooks/use-mcp-session-bindings'
 
 const mockListConnections = vi.fn()
 const mockListBindings = vi.fn()
@@ -77,6 +77,7 @@ describe('useMcpSessionBindings', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    resetMcpSessionBindingsCache()
     mockListConnections.mockReset()
     mockListBindings.mockReset()
     mockListSessionTools.mockReset()

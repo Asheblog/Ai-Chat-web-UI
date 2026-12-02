@@ -325,6 +325,7 @@ export function WorkspaceView({
           searchInputRef.current?.select();
         });
       } else if (cmd === "refresh") {
+        apiClient.clearCache();
         void refreshSessions();
         setRefreshSignal((v) => v + 1);
       }
@@ -333,6 +334,7 @@ export function WorkspaceView({
       unsubscribe?.();
     };
   }, [
+    apiClient,
     handleCreateSession,
     onOpenServers,
     onSetSettingsOpen,

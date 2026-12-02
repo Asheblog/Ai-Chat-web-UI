@@ -25,6 +25,16 @@ export const createSettingsApi = (deps: SettingsApiDeps) => {
   const pythonRuntimeService = deps.pythonRuntimeService
   const settings = new Hono();
 
+  const applyNoStore = async (c: any, next: () => Promise<void>) => {
+    c.header('Cache-Control', 'private, no-store')
+    await next()
+    if (!c.res.headers.has('Cache-Control')) {
+      c.header('Cache-Control', 'private, no-store')
+    }
+  }
+  settings.use('/system', applyNoStore)
+  settings.use('/system/*', applyNoStore)
+
   const handleServiceError = (
     c: any,
     error: unknown,

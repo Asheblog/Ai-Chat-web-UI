@@ -8,7 +8,14 @@ import {
   invalidateQuotaPolicyCache as defaultInvalidateQuotaPolicyCache,
   invalidateBattlePolicyCache as defaultInvalidateBattlePolicyCache,
   invalidateReasoningMaxOutputTokensDefaultCache as defaultInvalidateReasoningMaxOutputTokensDefaultCache,
+  invalidateSystemContextTokenLimitCache as defaultInvalidateSystemContextTokenLimitCache,
+  invalidateMcpGlobalEnabledCache as defaultInvalidateMcpGlobalEnabledCache,
 } from './legacy-utils'
+import { invalidateSiteBaseUrlCache as defaultInvalidateSiteBaseUrlCache } from './system-settings-service'
+import {
+  invalidateContextWindowCache as defaultInvalidateContextWindowCache,
+  invalidateCompletionLimitCache as defaultInvalidateCompletionLimitCache,
+} from '../context/legacy-utils'
 import { invalidateTaskTraceConfig as defaultInvalidateTaskTraceConfig } from '../task-trace/legacy-utils'
 import { syncSharedAnonymousQuota as defaultSyncSharedAnonymousQuota } from '../quota/legacy-utils'
 import {
@@ -68,6 +75,11 @@ export interface SettingsServiceDeps {
   invalidateQuotaPolicyCache?: typeof defaultInvalidateQuotaPolicyCache
   invalidateBattlePolicyCache?: typeof defaultInvalidateBattlePolicyCache
   invalidateReasoningMaxOutputTokensDefaultCache?: typeof defaultInvalidateReasoningMaxOutputTokensDefaultCache
+  invalidateSystemContextTokenLimitCache?: typeof defaultInvalidateSystemContextTokenLimitCache
+  invalidateContextWindowCache?: typeof defaultInvalidateContextWindowCache
+  invalidateCompletionLimitCache?: typeof defaultInvalidateCompletionLimitCache
+  invalidateSiteBaseUrlCache?: typeof defaultInvalidateSiteBaseUrlCache
+  invalidateMcpGlobalEnabledCache?: typeof defaultInvalidateMcpGlobalEnabledCache
   invalidateTaskTraceConfig?: typeof defaultInvalidateTaskTraceConfig
   syncSharedAnonymousQuota?: typeof defaultSyncSharedAnonymousQuota
   replaceProfileImage?: typeof defaultReplaceProfileImage
@@ -92,6 +104,11 @@ export class SettingsService {
   private invalidateQuotaPolicyCache: typeof defaultInvalidateQuotaPolicyCache
   private invalidateBattlePolicyCache: typeof defaultInvalidateBattlePolicyCache
   private invalidateReasoningMaxOutputTokensDefaultCache: typeof defaultInvalidateReasoningMaxOutputTokensDefaultCache
+  private invalidateSystemContextTokenLimitCache: typeof defaultInvalidateSystemContextTokenLimitCache
+  private invalidateContextWindowCache: typeof defaultInvalidateContextWindowCache
+  private invalidateCompletionLimitCache: typeof defaultInvalidateCompletionLimitCache
+  private invalidateSiteBaseUrlCache: typeof defaultInvalidateSiteBaseUrlCache
+  private invalidateMcpGlobalEnabledCache: typeof defaultInvalidateMcpGlobalEnabledCache
   private invalidateTaskTraceConfig: typeof defaultInvalidateTaskTraceConfig
   private syncSharedAnonymousQuota: typeof defaultSyncSharedAnonymousQuota
   private replaceProfileImage: typeof defaultReplaceProfileImage
@@ -108,6 +125,16 @@ export class SettingsService {
     this.invalidateBattlePolicyCache = deps.invalidateBattlePolicyCache ?? defaultInvalidateBattlePolicyCache
     this.invalidateReasoningMaxOutputTokensDefaultCache =
       deps.invalidateReasoningMaxOutputTokensDefaultCache ?? defaultInvalidateReasoningMaxOutputTokensDefaultCache
+    this.invalidateSystemContextTokenLimitCache =
+      deps.invalidateSystemContextTokenLimitCache ?? defaultInvalidateSystemContextTokenLimitCache
+    this.invalidateContextWindowCache =
+      deps.invalidateContextWindowCache ?? defaultInvalidateContextWindowCache
+    this.invalidateCompletionLimitCache =
+      deps.invalidateCompletionLimitCache ?? defaultInvalidateCompletionLimitCache
+    this.invalidateSiteBaseUrlCache =
+      deps.invalidateSiteBaseUrlCache ?? defaultInvalidateSiteBaseUrlCache
+    this.invalidateMcpGlobalEnabledCache =
+      deps.invalidateMcpGlobalEnabledCache ?? defaultInvalidateMcpGlobalEnabledCache
     this.invalidateTaskTraceConfig = deps.invalidateTaskTraceConfig ?? defaultInvalidateTaskTraceConfig
     this.syncSharedAnonymousQuota = deps.syncSharedAnonymousQuota ?? defaultSyncSharedAnonymousQuota
     this.replaceProfileImage = deps.replaceProfileImage ?? defaultReplaceProfileImage
@@ -550,6 +577,15 @@ export class SettingsService {
     }
 
     const updates: Array<Promise<unknown>> = []
+    let shouldInvalidateBranding = false
+    let shouldInvalidateModelAccessDefaults = false
+    let shouldInvalidateQuotaPolicy = false
+    let shouldInvalidateBattlePolicy = false
+    let shouldInvalidateReasoningMaxTokens = false
+    let shouldInvalidateContextLimit = false
+    let shouldInvalidateSiteBaseUrl = false
+    let shouldInvalidateMcpGlobalEnabled = false
+
     const assignIfNumber = (field: string, value: unknown) => {
       if (typeof value === 'number') {
         updates.push(upsert(field, String(value)))
@@ -566,7 +602,7 @@ export class SettingsService {
     }
     if (typeof payload[SYSTEM_SETTINGS_FIELD_MAP.brandText] === 'string') {
       updates.push(upsert(SYSTEM_SETTINGS_FIELD_MAP.brandText, payload[SYSTEM_SETTINGS_FIELD_MAP.brandText]))
-      this.invalidateBrandingCache()
+      shouldInvalidateBranding = true
     }
 
     for (const key of BRAND_THEME_STORAGE_KEYS) {
@@ -574,14 +610,14 @@ export class SettingsService {
       const raw = payload[key]
       if (raw === null || (typeof raw === 'string' && raw.trim() === '')) {
         updates.push(upsert(key, ''))
-        this.invalidateBrandingCache()
+        shouldInvalidateBranding = true
         continue
       }
       if (typeof raw === 'string') {
         const normalized = normalizeBrandHex(raw)
         if (normalized) {
           updates.push(upsert(key, normalized))
-          this.invalidateBrandingCache()
+          shouldInvalidateBranding = true
         }
       }
     }
@@ -652,6 +688,9 @@ export class SettingsService {
     boolFields.forEach((key) => {
       if (typeof payload[key] === 'boolean') {
         updates.push(upsert(key, String(payload[key])))
+        if (key === SYSTEM_SETTINGS_FIELD_MAP.mcpGlobalEnabled) {
+          shouldInvalidateMcpGlobalEnabled = true
+        }
       }
     })
 
@@ -671,7 +710,7 @@ export class SettingsService {
         throw new SettingsServiceError('model access default must be allow or deny', 400)
       }
       updates.push(upsert(key, value))
-      this.invalidateModelAccessDefaultsCache()
+      shouldInvalidateModelAccessDefaults = true
     })
 
     const stringFields: Array<{ key: string; value?: unknown }> = [
@@ -695,6 +734,9 @@ export class SettingsService {
     stringFields.forEach(({ key, value }) => {
       if (typeof value === 'string') {
         updates.push(upsert(key, value))
+        if (key === 'site_base_url') {
+          shouldInvalidateSiteBaseUrl = true
+        }
       }
     })
 
@@ -711,23 +753,23 @@ export class SettingsService {
 
     if (typeof payload.anonymous_retention_days === 'number') {
       updates.push(upsert('anonymous_retention_days', String(payload.anonymous_retention_days)))
-      this.invalidateQuotaPolicyCache()
+      shouldInvalidateQuotaPolicy = true
     }
     if (typeof payload.anonymous_daily_quota === 'number') {
       updates.push(upsert('anonymous_daily_quota', String(payload.anonymous_daily_quota)))
-      this.invalidateQuotaPolicyCache()
+      shouldInvalidateQuotaPolicy = true
     }
     if (typeof payload.default_user_daily_quota === 'number') {
       updates.push(upsert('default_user_daily_quota', String(payload.default_user_daily_quota)))
-      this.invalidateQuotaPolicyCache()
+      shouldInvalidateQuotaPolicy = true
     }
     if (typeof payload.battle_anonymous_daily_quota === 'number') {
       updates.push(upsert('battle_anonymous_daily_quota', String(payload.battle_anonymous_daily_quota)))
-      this.invalidateBattlePolicyCache()
+      shouldInvalidateBattlePolicy = true
     }
     if (typeof payload.battle_user_daily_quota === 'number') {
       updates.push(upsert('battle_user_daily_quota', String(payload.battle_user_daily_quota)))
-      this.invalidateBattlePolicyCache()
+      shouldInvalidateBattlePolicy = true
     }
 
     if (payload.assistant_avatar !== undefined) {
@@ -739,17 +781,17 @@ export class SettingsService {
         throw new SettingsServiceError('Invalid assistant avatar payload', 400)
       }
       updates.push(upsert('assistant_avatar_path', storedPath || ''))
-      this.invalidateBrandingCache()
+      shouldInvalidateBranding = true
     }
 
     if (typeof payload.reasoning_max_output_tokens_default === 'number') {
       updates.push(
         upsert('reasoning_max_output_tokens_default', String(payload.reasoning_max_output_tokens_default)),
       )
-      this.invalidateReasoningMaxOutputTokensDefaultCache()
+      shouldInvalidateReasoningMaxTokens = true
     } else if (payload.reasoning_max_output_tokens_default === null) {
       updates.push(this.prisma.systemSetting.deleteMany({ where: { key: 'reasoning_max_output_tokens_default' } }))
-      this.invalidateReasoningMaxOutputTokensDefaultCache()
+      shouldInvalidateReasoningMaxTokens = true
     }
 
     if (typeof payload.temperature_default === 'number') {
@@ -758,23 +800,56 @@ export class SettingsService {
       updates.push(this.prisma.systemSetting.deleteMany({ where: { key: 'temperature_default' } }))
     }
 
+    if (payload.context_token_limit !== undefined || payload.max_context_tokens !== undefined) {
+      shouldInvalidateContextLimit = true
+    }
+    if (payload.reasoning_max_output_tokens !== undefined) {
+      shouldInvalidateReasoningMaxTokens = true
+    }
+
     await Promise.all(updates)
 
-    if (payload.reset_quota_cache) {
-      this.invalidateQuotaPolicyCache()
-      await this.syncSharedAnonymousQuota()
+    if (shouldInvalidateBranding) {
+      this.invalidateBrandingCache()
     }
-    if (payload.battle_allow_anonymous !== undefined || payload.battle_allow_users !== undefined) {
+    if (shouldInvalidateModelAccessDefaults) {
+      this.invalidateModelAccessDefaultsCache()
+    }
+    if (shouldInvalidateSiteBaseUrl) {
+      this.invalidateSiteBaseUrlCache()
+    }
+    if (shouldInvalidateMcpGlobalEnabled) {
+      this.invalidateMcpGlobalEnabledCache()
+    }
+    if (shouldInvalidateQuotaPolicy || payload.reset_quota_cache) {
+      this.invalidateQuotaPolicyCache()
+      if (payload.reset_quota_cache) {
+        await this.syncSharedAnonymousQuota()
+      }
+    }
+    if (
+      shouldInvalidateBattlePolicy ||
+      payload.battle_allow_anonymous !== undefined ||
+      payload.battle_allow_users !== undefined
+    ) {
       this.invalidateBattlePolicyCache()
     }
-    if (payload.reset_reasoning_tokens_cache) {
+    if (shouldInvalidateContextLimit) {
+      this.invalidateSystemContextTokenLimitCache()
+      this.invalidateContextWindowCache()
+    }
+    if (shouldInvalidateReasoningMaxTokens || payload.reset_reasoning_tokens_cache) {
       this.invalidateReasoningMaxOutputTokensDefaultCache()
+      this.invalidateCompletionLimitCache()
     }
     if (
       payload.task_trace_enabled !== undefined ||
       payload.task_trace_default_on !== undefined ||
       payload.task_trace_admin_only !== undefined ||
-      payload.task_trace_env !== undefined
+      payload.task_trace_env !== undefined ||
+      payload.task_trace_retention_days !== undefined ||
+      payload.task_trace_max_events !== undefined ||
+      payload.task_trace_idle_timeout_ms !== undefined
     ) {
       this.invalidateTaskTraceConfig()
     }

@@ -1,7 +1,10 @@
 import { create } from 'zustand'
 import { shallow } from 'zustand/shallow'
+import { cancelStream } from '@/features/chat/api/streaming'
+import { registerAccountResetHandler } from '@/store/account-reset'
 import type { ChatStore } from './types'
 import { createChatStoreRuntime } from './runtime'
+import { createInitialShareSelection } from './utils'
 import { createSessionSlice } from './slices/session-slice'
 import { createUsageSlice } from './slices/usage-slice'
 import { createMessageSlice } from './slices/message-slice'
@@ -9,7 +12,7 @@ import { createStreamSlice } from './slices/stream-slice'
 import { createShareSlice } from './slices/share-slice'
 
 export const createChatStoreInstance = () =>
-  create<ChatStore>((set, get, api) => {
+  create<ChatStore>((set, get, _api) => {
     const runtime = createChatStoreRuntime(set, get)
     return {
       ...createSessionSlice(set, get, runtime),
@@ -18,10 +21,54 @@ export const createChatStoreInstance = () =>
       ...createStreamSlice(set, get, runtime),
       ...createShareSlice(set, get, runtime),
       clearError: () => set({ error: null }),
+      resetAccountState: () => {
+        runtime.bumpResetEpoch()
+        runtime.abortPendingMessagesFetch()
+        runtime.stopAllMessagePollers()
+        for (const stream of Array.from(runtime.activeStreams.values())) {
+          stream.stopRequested = true
+          try {
+            cancelStream(stream.streamKey)
+          } catch {
+            // ignore
+          }
+          runtime.clearActiveStream(stream)
+        }
+        runtime.resetSessionLru()
+        set({
+          currentSession: null,
+          sessions: [],
+          messageMetas: [],
+          messageBodies: {},
+          messageRenderCache: {},
+          isSessionsLoading: false,
+          isMessagesLoading: false,
+          isStreaming: false,
+          activeStreamSessionId: null,
+          error: null,
+          messageImageCache: {},
+          messagesHydrated: {},
+          messagePaginationBySession: {},
+          usageCurrent: null,
+          usageLastRound: null,
+          usageTotals: null,
+          sessionUsageTotalsMap: {},
+          toolEvents: [],
+          assistantVariantSelections: {},
+          messageMetrics: {},
+          shareSelection: createInitialShareSelection(),
+          streamingSessions: {},
+          activeStreamCount: 0,
+        })
+      },
     }
   })
 
 export const useChatStore = createChatStoreInstance()
+
+registerAccountResetHandler(() => {
+  useChatStore.getState().resetAccountState()
+})
 
 const buildSelector =
   <TSelected,>(selector: (state: ChatStore) => TSelected) =>

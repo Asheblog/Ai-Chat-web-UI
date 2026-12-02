@@ -107,6 +107,16 @@ let nativeActions: NativeActions | null = null;
 let currentScheme: ResolvedColorScheme = "light";
 let menuContext: { connected: boolean; host?: string } = { connected: false };
 let windowStateTimer: NodeJS.Timeout | null = null;
+let lastKnownActiveProfileId: string | null = null;
+let lastKnownProfileIds = new Set<string>();
+let profileCacheBaselineLoaded = false;
+
+async function clearSessionCaches(): Promise<void> {
+  await Promise.allSettled([
+    session.defaultSession.clearCache(),
+    session.fromPartition("desktop-api").clearCache(),
+  ]);
+}
 
 function sendToRenderer(channel: string, ...args: unknown[]): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -191,6 +201,11 @@ async function refreshMenuContext(): Promise<void> {
   if (!desktopStore || !tokenStore) return;
   try {
     const state = await desktopStore.loadServerProfiles();
+    if (!profileCacheBaselineLoaded) {
+      profileCacheBaselineLoaded = true;
+      lastKnownActiveProfileId = state.activeProfileId;
+      lastKnownProfileIds = new Set(state.profiles.map((p) => p.id));
+    }
     const activeProfile = state.activeProfileId
       ? state.profiles.find((p) => p.id === state.activeProfileId) ?? null
       : null;
@@ -395,6 +410,9 @@ function registerIpcHandlers(): void {
 
   handleIpc(IPC_CHANNELS.SERVERS_LOAD_STATE, async () => {
     const state = await desktopStore!.loadServerProfiles();
+    profileCacheBaselineLoaded = true;
+    lastKnownActiveProfileId = state.activeProfileId;
+    lastKnownProfileIds = new Set(state.profiles.map((p) => p.id));
     void refreshMenuContext();
     return state;
   });
@@ -406,7 +424,20 @@ function registerIpcHandlers(): void {
         Array.isArray(payload?.profiles) ? payload.profiles : [],
         typeof payload?.activeProfileId === "string" ? payload.activeProfileId : null,
       );
+      const nextIds = new Set(savedState.profiles.map((p) => p.id));
+      const profileRemoved =
+        profileCacheBaselineLoaded &&
+        Array.from(lastKnownProfileIds).some((id) => !nextIds.has(id));
+      const activeChanged =
+        profileCacheBaselineLoaded && savedState.activeProfileId !== lastKnownActiveProfileId;
+      profileCacheBaselineLoaded = true;
+      lastKnownProfileIds = nextIds;
+      lastKnownActiveProfileId = savedState.activeProfileId;
+
       await pruneOrphanCredentials({ tokenStore: tokenStore!, profiles: savedState.profiles });
+      if (profileRemoved || activeChanged) {
+        await clearSessionCaches();
+      }
       await refreshMenuContext();
     },
   );
@@ -475,7 +506,12 @@ function registerIpcHandlers(): void {
 
   handleIpc(IPC_CHANNELS.AUTH_CLEAR_TOKEN, async (profileId: string) => {
     await tokenStore!.clearToken(profileId);
+    await clearSessionCaches();
     await refreshMenuContext();
+  });
+
+  handleIpc(IPC_CHANNELS.AUTH_CLEAR_SESSION_CACHE, async () => {
+    await clearSessionCaches();
   });
 
   handleIpc(IPC_CHANNELS.API_REQUEST, (req: ProxyRequest) => apiProxy!.request(req));
@@ -576,10 +612,14 @@ if (!app.requestSingleInstanceLock()) {
         tokenStore,
         getProfile: (profileId) => desktopStore!.getServerProfile(profileId),
         onUnauthorized: (event) => {
+          if (event.cleared !== false) {
+            void clearSessionCaches();
+          }
           sendToRenderer(IPC_CHANNELS.AUTH_UNAUTHORIZED, event);
           void refreshMenuContext();
         },
         onCredentialStored: () => {
+          void clearSessionCaches();
           void refreshMenuContext();
         },
         onStreamEvent: (event) => {

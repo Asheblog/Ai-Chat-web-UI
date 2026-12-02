@@ -9,13 +9,16 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { prisma } from '../../db'
 import {
   SystemSettingsService,
+  getSiteBaseUrl as getSiteBaseUrlWithClient,
+  invalidateSiteBaseUrlCache,
   type SystemQuotaPolicy,
   type BattleUsagePolicy,
   type ModelAccessDefaults,
 } from './system-settings-service'
 
-// Re-export type
+// Re-export type and siteBaseUrl helpers
 export type { SystemQuotaPolicy, BattleUsagePolicy, ModelAccessDefaults }
+export { invalidateSiteBaseUrlCache }
 
 type SystemSettingsServiceLike = Pick<
   SystemSettingsService,
@@ -29,6 +32,10 @@ type SystemSettingsServiceLike = Pick<
   | 'invalidateBattlePolicyCache'
   | 'getModelAccessDefaults'
   | 'invalidateModelAccessDefaultsCache'
+  | 'getSiteBaseUrl'
+  | 'invalidateSiteBaseUrlCache'
+  | 'isMcpGlobalEnabled'
+  | 'invalidateMcpGlobalEnabledCache'
 >
 
 interface SystemSettingsUtilsDeps {
@@ -80,6 +87,17 @@ export const getBattlePolicy = (
 
 export const invalidateBattlePolicyCache = (): void =>
   resolveSystemSettingsService().invalidateBattlePolicyCache()
+
+export const getSiteBaseUrl = (
+  client?: PrismaClient | Prisma.TransactionClient,
+): Promise<string | null> =>
+  client ? getSiteBaseUrlWithClient(client) : resolveSystemSettingsService().getSiteBaseUrl()
+
+export const isMcpGlobalEnabled = (): Promise<boolean> =>
+  resolveSystemSettingsService().isMcpGlobalEnabled()
+
+export const invalidateMcpGlobalEnabledCache = (): void =>
+  resolveSystemSettingsService().invalidateMcpGlobalEnabledCache()
 
 export const getBattleQuotaPolicy = async (
   client?: PrismaClient | Prisma.TransactionClient,

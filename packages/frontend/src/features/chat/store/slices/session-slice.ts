@@ -12,6 +12,11 @@ import type { ModelItem } from '@/store/models-store'
 import type { SessionSlice } from '../types'
 import type { ChatSliceCreator } from '../types'
 import { createInitialShareSelection, messageKey } from '../utils'
+import {
+  clearSessionBrowserStorage,
+  pruneSessionsFromChatState,
+} from '../utils/session-memory'
+import { removeSessionCompletionSnapshots } from '../runtime/snapshot-store'
 
 const sortSessions = (sessions: ChatSession[]) => {
   return [...sessions].sort((a, b) => {
@@ -31,6 +36,29 @@ export const createSessionSlice: ChatSliceCreator<SessionSlice & {
   error: string | null
 }> = (set, get, runtime) => {
   let fetchSessionsInFlight: Promise<void> | null = null
+  let fetchSessionsEpoch = -1
+
+  const collectProtectedSessions = (
+    state: {
+      currentSession: ChatSession | null
+      activeStreamSessionId: number | null
+      streamingSessions?: Record<number, number>
+    },
+    extraId?: number,
+  ): Set<number> => {
+    const protectedIds = new Set<number>()
+    if (typeof extraId === 'number' && Number.isFinite(extraId)) protectedIds.add(extraId)
+    if (state.currentSession?.id != null) protectedIds.add(state.currentSession.id)
+    if (state.activeStreamSessionId != null) protectedIds.add(state.activeStreamSessionId)
+    for (const [sidKey, count] of Object.entries(state.streamingSessions || {})) {
+      const sid = Number(sidKey)
+      if (Number.isFinite(sid) && count > 0) protectedIds.add(sid)
+    }
+    for (const stream of runtime.activeStreams.values()) {
+      if (Number.isFinite(stream.sessionId)) protectedIds.add(stream.sessionId)
+    }
+    return protectedIds
+  }
 
   const resumeStreamingMessagesForSession = (sessionId: number) => {
     const state = get()
@@ -55,26 +83,34 @@ export const createSessionSlice: ChatSliceCreator<SessionSlice & {
   error: null,
 
   fetchSessions: async () => {
-    if (fetchSessionsInFlight) return fetchSessionsInFlight
+    const epochAtStart = runtime.getResetEpoch()
+    if (fetchSessionsInFlight && fetchSessionsEpoch === epochAtStart) return fetchSessionsInFlight
     set({ isSessionsLoading: true, error: null })
-    fetchSessionsInFlight = (async () => {
+    fetchSessionsEpoch = epochAtStart
+    let task: Promise<void> | null = null
+    task = (async () => {
       try {
         const response = await getSessions()
+        if (epochAtStart !== runtime.getResetEpoch()) return
         set({
           sessions: sortSessions(response.data || []),
           isSessionsLoading: false,
         })
         get().fetchSessionsUsage().catch(() => {})
       } catch (error: any) {
+        if (epochAtStart !== runtime.getResetEpoch()) return
         set({
           error: error?.response?.data?.error || error?.message || '获取会话列表失败',
           isSessionsLoading: false,
         })
       } finally {
-        fetchSessionsInFlight = null
+        if (fetchSessionsInFlight === task) {
+          fetchSessionsInFlight = null
+        }
       }
     })()
-    return fetchSessionsInFlight
+    fetchSessionsInFlight = task
+    return task
   },
 
   createSession: async (modelId, title, connectionId, rawId, systemPrompt, options) => {
@@ -92,11 +128,10 @@ export const createSessionSlice: ChatSliceCreator<SessionSlice & {
         { reasoningEffort: selectedEffort === 'unset' ? undefined : selectedEffort },
       )
       const newSession = response.data as ChatSession
-      set((state) => ({
-        sessions: sortSessions([newSession, ...state.sessions]),
-        currentSession: newSession,
-        messagesHydrated: { ...state.messagesHydrated, [newSession.id]: true },
-        messagePaginationBySession: {
+      runtime.touchSessionLru(newSession.id)
+      set((state) => {
+        const nextHydrated = { ...state.messagesHydrated, [newSession.id]: true }
+        const nextPaging = {
           ...state.messagePaginationBySession,
           [newSession.id]: {
             oldestLoadedPage: 1,
@@ -106,12 +141,35 @@ export const createSessionSlice: ChatSliceCreator<SessionSlice & {
             hasOlder: false,
             isLoadingOlder: false,
           },
-        },
-        isMessagesLoading: false,
-        isSessionsLoading: false,
-        isStreaming: false,
-        shareSelection: createInitialShareSelection(),
-      }))
+        }
+        const evictIds = runtime.collectEvictableSessions(
+          nextHydrated,
+          collectProtectedSessions(state, newSession.id),
+        )
+        const pruned =
+          evictIds.length > 0
+            ? pruneSessionsFromChatState(
+                {
+                  ...state,
+                  messagesHydrated: nextHydrated,
+                  messagePaginationBySession: nextPaging,
+                },
+                evictIds,
+                { removeImages: false, removeUsageTotals: false },
+              )
+            : {}
+        return {
+          sessions: sortSessions([newSession, ...state.sessions]),
+          currentSession: newSession,
+          messagesHydrated: nextHydrated,
+          messagePaginationBySession: nextPaging,
+          ...pruned,
+          isMessagesLoading: false,
+          isSessionsLoading: false,
+          isStreaming: false,
+          shareSelection: createInitialShareSelection(),
+        }
+      })
       return newSession
     } catch (error: any) {
       set({
@@ -134,6 +192,7 @@ export const createSessionSlice: ChatSliceCreator<SessionSlice & {
     const cachedTotals = snapshot.sessionUsageTotalsMap[sessionId] ?? null
 
     if (alreadyCurrent && alreadyHydrated) {
+      runtime.touchSessionLru(sessionId)
       set(() => ({
         currentSession: session,
         isStreaming: snapshot.activeStreamSessionId === session.id,
@@ -158,6 +217,7 @@ export const createSessionSlice: ChatSliceCreator<SessionSlice & {
     if (shouldFetchMessages) {
       get().fetchMessages(sessionId)
     } else {
+      runtime.touchSessionLru(sessionId)
       resumeStreamingMessagesForSession(sessionId)
     }
   },
@@ -187,37 +247,37 @@ export const createSessionSlice: ChatSliceCreator<SessionSlice & {
       }
 
       await deleteSessionApi(sessionId)
+      runtime.removeSessionLru(sessionId)
+      clearSessionBrowserStorage(sessionId)
+      removeSessionCompletionSnapshots(sessionId)
       set((state) => {
         const newSessions = state.sessions.filter((s) => s.id !== sessionId)
-        const shouldClear = state.currentSession?.id === sessionId
-        const metrics = { ...(state.messageMetrics || {}) }
-        const relatedKeys = state.messageMetas
-          .filter((meta) => meta.sessionId === sessionId)
-          .map((meta) => messageKey(meta.id))
-        relatedKeys.forEach((key) => {
-          delete metrics[key]
+        const isCurrent = state.currentSession?.id === sessionId
+        const pruned = pruneSessionsFromChatState(state, [sessionId], {
+          removeImages: true,
+          removeUsageTotals: true,
         })
-        const nextHydrated = { ...state.messagesHydrated }
-        if (Object.prototype.hasOwnProperty.call(nextHydrated, sessionId)) {
-          delete nextHydrated[sessionId]
-        }
-        const nextPaging = { ...state.messagePaginationBySession }
-        if (Object.prototype.hasOwnProperty.call(nextPaging, sessionId)) {
-          delete nextPaging[sessionId]
-        }
         return {
           sessions: newSessions,
-          currentSession: shouldClear ? null : state.currentSession,
-          messageMetas: shouldClear ? [] : state.messageMetas,
-          assistantVariantSelections: shouldClear ? {} : state.assistantVariantSelections,
-          messageBodies: shouldClear ? {} : state.messageBodies,
-          messageRenderCache: shouldClear ? {} : state.messageRenderCache,
-          messageMetrics: shouldClear ? {} : metrics,
-          messagesHydrated: nextHydrated,
-          messagePaginationBySession: nextPaging,
-          shareSelection: shouldClear ? createInitialShareSelection() : state.shareSelection,
+          currentSession: isCurrent ? null : state.currentSession,
+          ...pruned,
+          ...(isCurrent
+            ? {
+                usageCurrent: null,
+                usageLastRound: null,
+                usageTotals: null,
+                isMessagesLoading: false,
+                isStreaming: false,
+                activeStreamSessionId: null,
+              }
+            : {}),
+          shareSelection:
+            state.shareSelection.sessionId === sessionId
+              ? createInitialShareSelection()
+              : state.shareSelection,
         }
       })
+      runtime.recomputeStreamingState()
       // 删除后重新拉取会话列表，补位后端分页空缺
       get().fetchSessions().catch(() => {})
     } catch (error: any) {
@@ -331,13 +391,31 @@ export const createSessionSlice: ChatSliceCreator<SessionSlice & {
   clearSessions: async (excludePinned) => {
     try {
       const currentSessionId = get().currentSession?.id
+      const previousIds = new Set(get().sessions.map((s) => s.id))
       const resp = await deleteSessionsApi(excludePinned)
       const { deletedCount = 0, failedCount = 0 } = resp?.data ?? {}
 
       await get().fetchSessions()
 
       const state = get()
-      if (currentSessionId && !state.sessions.find((s) => s.id === currentSessionId)) {
+      const remainingIds = new Set(state.sessions.map((s) => s.id))
+      const removedIds = Array.from(previousIds).filter((id) => !remainingIds.has(id))
+      for (const sid of removedIds) {
+        runtime.removeSessionLru(sid)
+        clearSessionBrowserStorage(sid)
+        removeSessionCompletionSnapshots(sid)
+      }
+      if (removedIds.length > 0) {
+        set((curr) => ({
+          ...pruneSessionsFromChatState(curr, removedIds, {
+            removeImages: true,
+            removeUsageTotals: true,
+          }),
+          ...(currentSessionId && !remainingIds.has(currentSessionId)
+            ? { currentSession: null, usageCurrent: null, usageLastRound: null, usageTotals: null }
+            : {}),
+        }))
+      } else if (currentSessionId && !remainingIds.has(currentSessionId)) {
         set({ currentSession: null })
       }
 

@@ -3,6 +3,8 @@
  * 使用 OpenAI 兼容协议
  */
 
+import crypto from 'crypto'
+import { createInFlightDeduper, createTtlCache } from '@aichat/shared'
 import { createLogger } from '../../utils/logger'
 
 const log = createLogger('Embedding')
@@ -183,32 +185,70 @@ export function createEmbeddingProvider(config: EmbeddingConfig): EmbeddingProvi
   }
 }
 
+const DEFAULT_QUERY_CACHE_TTL_MS = 15 * 60 * 1000
+const DEFAULT_QUERY_CACHE_MAX_ENTRIES = 512
+
+export interface EmbeddingServiceOptions {
+  ttlMs?: number
+  maxEntries?: number
+  now?: () => number
+}
+
 /**
  * Embedding 服务类
- * 提供统一的 embedding 接口，支持配置切换
+ * 提供统一的 embedding 接口，支持配置切换、Query Embedding TTL 缓存与并发去重
  */
 export class EmbeddingService {
   private provider: EmbeddingProvider
   private config: EmbeddingConfig
+  private configVersion = 0
+  private queryCache: ReturnType<typeof createTtlCache<string, number[]>>
+  private inFlightQueries = createInFlightDeduper<string, number[]>()
 
-  constructor(config: EmbeddingConfig) {
+  constructor(config: EmbeddingConfig, options: EmbeddingServiceOptions = {}) {
     this.config = config
     this.provider = createEmbeddingProvider(config)
+    this.queryCache = createTtlCache<string, number[]>({
+      ttlMs: options.ttlMs ?? DEFAULT_QUERY_CACHE_TTL_MS,
+      maxEntries: options.maxEntries ?? DEFAULT_QUERY_CACHE_MAX_ENTRIES,
+      now: options.now,
+    })
+  }
+
+  private buildQueryCacheKey(text: string): string {
+    const engine = this.config.engine || ''
+    const model = this.config.model || ''
+    const apiUrl = (this.config.apiUrl || '').trim().replace(/\/+$/, '')
+    const digest = crypto.createHash('sha256').update(text).digest('hex')
+    return `${engine}:${model}:${apiUrl}:${digest}`
   }
 
   /**
    * 更新配置并重新创建提供者
    */
   updateConfig(config: EmbeddingConfig): void {
+    this.configVersion += 1
     this.config = config
     this.provider = createEmbeddingProvider(config)
+    this.queryCache.clear()
+    this.inFlightQueries.clear()
   }
 
   /**
-   * 生成单个文本的 embedding
+   * 生成单个文本的 embedding（带 TTL 缓存与并发请求去重）
    */
   async embed(text: string): Promise<number[]> {
-    return this.provider.embed(text)
+    const key = this.buildQueryCacheKey(text)
+    const cached = this.queryCache.get(key)
+    if (cached !== undefined) {
+      return [...cached]
+    }
+    const version = this.configVersion
+    const vector = await this.inFlightQueries.run(key, () => this.provider.embed(text))
+    if (this.configVersion === version && Array.isArray(vector) && vector.length > 0) {
+      this.queryCache.set(key, [...vector])
+    }
+    return [...vector]
   }
 
   /**

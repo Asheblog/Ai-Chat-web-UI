@@ -52,6 +52,7 @@ export interface StreamUsageSnapshot {
 }
 
 export interface StreamCompletionSnapshot {
+  actorKey?: string
   sessionId: number
   messageId: number | null
   clientMessageId: string | null
@@ -66,6 +67,7 @@ export interface StreamCompletionSnapshot {
   stopReason?: MessageMeta['stopReason']
   finalAnswerGenerated?: MessageMeta['finalAnswerGenerated']
   completedAt: number
+  updatedAt?: number
   metrics?: MessageStreamMetrics | null
 }
 
@@ -205,6 +207,7 @@ export interface ShareSlice {
 
 export interface CommonSlice {
   clearError: () => void
+  resetAccountState: () => void
 }
 
 export type ChatStore = ChatState &
@@ -249,6 +252,18 @@ export interface ChatStoreRuntime {
   ) => void
   getSessionCompletionSnapshots: (sessionId: number) => StreamCompletionSnapshot[]
   snapshotDebug: (...args: any[]) => void
+  touchSessionLru: (sessionId: number) => void
+  removeSessionLru: (sessionId: number) => void
+  resetSessionLru: () => void
+  collectEvictableSessions: (
+    hydrated: Record<number, boolean>,
+    protectedSessionIds: Set<number>,
+    maxSessions?: number,
+  ) => number[]
+  beginMessagesFetchAbortController: () => AbortController
+  abortPendingMessagesFetch: () => void
+  getResetEpoch: () => number
+  bumpResetEpoch: () => number
 }
 
 export type ChatSliceCreator<T> = (

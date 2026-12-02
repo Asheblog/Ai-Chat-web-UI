@@ -8,6 +8,7 @@ import {
   register as registerApi,
 } from '@/features/auth/api'
 import { useModelPreferenceStore } from '@/store/model-preference-store'
+import { runAccountResetHandlers } from '@/store/account-reset'
 import { mergePersistedAuthState } from '@/store/auth-persistence'
 import {
   classifyAuthFailureCode,
@@ -98,6 +99,7 @@ export const useAuthStore = create<AuthStore>()(
           } catch {}
           if (generationAtStart !== getAuthSessionGeneration()) return
           useModelPreferenceStore.getState().clear()
+          runAccountResetHandlers()
           set({
             actor: null,
             user: null,
@@ -152,6 +154,7 @@ export const useAuthStore = create<AuthStore>()(
                 (error?.authRefreshOutcome === 'unauthorized' || terminalCode)
               if (confirmedUnauthorized) {
                 useModelPreferenceStore.getState().clear()
+                runAccountResetHandlers()
                 set({
                   actor: null,
                   user: null,
@@ -187,6 +190,7 @@ export const useAuthStore = create<AuthStore>()(
         setActorContext: (context: ActorContextDTO | null) => {
           if (!context) {
             useModelPreferenceStore.getState().clear()
+            runAccountResetHandlers()
             set({
               actor: null,
               user: null,
@@ -196,6 +200,17 @@ export const useAuthStore = create<AuthStore>()(
               error: null,
             })
             return
+          }
+          const currentState = get()
+          const prevUserId =
+            currentState.user?.id ??
+            (currentState.actor?.type === 'user' ? currentState.actor.id : null)
+          const nextUserId =
+            context.actor.type === 'user'
+              ? (context.user?.id ?? context.actor.id)
+              : null
+          if (prevUserId !== null && prevUserId !== nextUserId) {
+            runAccountResetHandlers()
           }
           const actorState = context.actor.type === 'user' ? 'authenticated' : 'anonymous'
           useModelPreferenceStore.getState().hydrateFromServer(context.preferredModel ?? null)

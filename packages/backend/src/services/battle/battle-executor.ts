@@ -17,6 +17,11 @@ import type { BattleUploadImage } from '@aichat/shared/battle-contract'
 import type { BattleModelInput, BattleModelSkills } from './battle-types'
 import { safeParseJson } from './battle-serialization'
 import { resolveMaxToolIterations, buildUsage } from '../../agent-runtime/stream-utils'
+import {
+  addUsageNumbers,
+  readUsageNumbers,
+  type UsageNumbers,
+} from '../../agent-runtime/usage-numbers'
 import { createSkillRegistry } from '../../modules/skills/skill-registry'
 import { BUILTIN_SKILL_SLUGS, normalizeRequestedSkills, type RequestedSkillsPayload } from '../../modules/skills/types'
 import { createLogger } from '../../utils/logger'
@@ -76,13 +81,13 @@ const normalizeTextOnlyContent = (content: unknown): unknown => {
   }
   const textParts: string[] = []
   for (const part of content) {
-    if (!part || typeof part !== 'object' || (part as any).type !== 'text') {
+    if (!part || typeof part !== 'object' || (part as any).type !== 'text' || 'cache_control' in (part as any)) {
       return content
     }
     const text = (part as any).text
     textParts.push(typeof text === 'string' ? text : '')
   }
-  return textParts.join('')
+  return textParts.filter((part) => part.length > 0).join('\n\n')
 }
 
 const normalizeMessagesForProviderCompatibility = (messages: unknown): unknown => {
@@ -483,8 +488,9 @@ export class BattleExecutor {
       if (payload?.done === true) {
         doneSeen = true
       }
-      if (payload?.usage) {
-        recordUsage(payload)
+      const streamUsage = payload?.usage ?? payload?.response?.usage
+      if (streamUsage) {
+        recordUsage({ usage: streamUsage })
       }
     }
 
@@ -613,6 +619,7 @@ export class BattleExecutor {
     }
     const maxIterations = resolveMaxToolIterations(sysMap)
     let latestUsage: Record<string, any> | null = null
+    const roundUsageTotals = new Map<string, UsageNumbers>()
 
     const orchestration = await runToolOrchestration({
       provider,
@@ -638,10 +645,14 @@ export class BattleExecutor {
           emitDelta({ reasoning: delta })
         }
         : undefined,
-      onUsage: async (usage) => {
+      onUsage: async (usage, usageContext) => {
         latestUsage = usage
+        const parsed = readUsageNumbers(usage)
+        if (parsed) {
+          roundUsageTotals.set(`${usageContext.iteration}:${usageContext.attempt}`, parsed)
+        }
       },
-      requestTurn: async ({ schema, messages, iteration, stream }) => {
+      requestTurn: async ({ schema, messages, iteration, stream, toolsEnabled }) => {
         const { body: chatBody, messages: preparedMessages, textPromptAdded } = buildToolRequest({
           requestData: prepared.baseRequestBody,
           messages,
@@ -649,6 +660,7 @@ export class BattleExecutor {
           schema,
           provider,
           stream,
+          toolsEnabled,
         })
         if (textPromptAdded) {
           messages.splice(0, messages.length, ...preparedMessages)
@@ -710,6 +722,11 @@ export class BattleExecutor {
       throw new Error(`工具调用次数已达上限（${iterationLabel}），未生成最终答案`)
     }
 
+    let cumulativeTotals: UsageNumbers | null = null
+    for (const roundNumbers of roundUsageTotals.values()) {
+      cumulativeTotals = addUsageNumbers(cumulativeTotals, roundNumbers)
+    }
+
     const usage = usageSource
       ? buildUsage(
         { usage: usageSource },
@@ -720,6 +737,24 @@ export class BattleExecutor {
         },
       )
       : {}
+    if (
+      cumulativeTotals &&
+      (usage.prompt_cache_hit_tokens !== undefined ||
+        usage.prompt_cache_miss_tokens !== undefined ||
+        cumulativeTotals.cacheHit > 0 ||
+        cumulativeTotals.cacheMiss > 0 ||
+        cumulativeTotals.cacheCreation !== undefined)
+    ) {
+      usage.prompt_cache_hit_tokens = cumulativeTotals.cacheHit
+      usage.prompt_cache_miss_tokens = cumulativeTotals.cacheMiss
+      usage.cached_tokens = cumulativeTotals.cacheHit
+      if (usage.cache_read_input_tokens !== undefined || cumulativeTotals.cacheCreation !== undefined) {
+        usage.cache_read_input_tokens = cumulativeTotals.cacheHit
+      }
+      if (cumulativeTotals.cacheCreation !== undefined) {
+        usage.cache_creation_input_tokens = cumulativeTotals.cacheCreation
+      }
+    }
     if (emitDelta && !shouldStream) {
       emitDelta({ content: orchestration.content })
     }

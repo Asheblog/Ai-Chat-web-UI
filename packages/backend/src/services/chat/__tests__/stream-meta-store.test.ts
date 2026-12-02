@@ -196,4 +196,29 @@ describe('StreamMetaStore', () => {
     expect(cancelMeta?.cancelled).toBe(true)
     expect(cancelMeta?.runController.signal.aborted).toBe(true)
   })
+
+  test('expires pending cancel markers after 5m TTL and enforces max entry bound', () => {
+    let clock = 1_000
+    const store = new MemoryStreamMetaStore({
+      pendingCancelTtlMs: 300_000,
+      pendingCancelMaxEntries: 3,
+      now: () => clock,
+    })
+
+    store.registerPendingCancelMarker({ sessionId: 1, messageId: 1 })
+    store.registerPendingCancelMarker({ sessionId: 1, messageId: 2 })
+    store.registerPendingCancelMarker({ sessionId: 1, messageId: 3 })
+    expect(store.hasPendingStreamCancelKey(store.buildPendingCancelKeyByMessageId(1, 1))).toBe(true)
+
+    // Adding a 4th key evicts the LRU key (#2 was accessed? No, #1 was accessed above, so #2 is LRU)
+    store.registerPendingCancelMarker({ sessionId: 1, messageId: 4 })
+    expect(store.hasPendingStreamCancelKey(store.buildPendingCancelKeyByMessageId(1, 2))).toBe(false)
+    expect(store.hasPendingStreamCancelKey(store.buildPendingCancelKeyByMessageId(1, 4))).toBe(true)
+
+    // Advance past 5m TTL -> remaining keys expire
+    clock += 300_001
+    expect(store.hasPendingStreamCancelKey(store.buildPendingCancelKeyByMessageId(1, 1))).toBe(false)
+    expect(store.hasPendingStreamCancelKey(store.buildPendingCancelKeyByMessageId(1, 3))).toBe(false)
+    expect(store.hasPendingStreamCancelKey(store.buildPendingCancelKeyByMessageId(1, 4))).toBe(false)
+  })
 })

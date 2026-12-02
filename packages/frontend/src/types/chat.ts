@@ -142,7 +142,7 @@ export interface MessageRenderCacheEntry {
   sourceContent?: string;
   sourceStableKey?: string;
   contentHtml: string | null;
-  reasoningHtml: string | null;
+  reasoningHtml?: string | null;
   contentVersion: number;
   reasoningVersion: number;
   updatedAt: number;

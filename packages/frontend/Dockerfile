@@ -39,9 +39,10 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_OPTIONS="--max-old-space-size=4096"
 ENV BRANDING_FETCH_DISABLED=1
 
-# 复制依赖与源代码
+# 复制依赖与前端构建所需包源码（排除 mobile/desktop/backend 改动击穿缓存）
 COPY --from=deps /app/node_modules ./node_modules
-COPY packages ./packages
+COPY packages/shared ./packages/shared
+COPY packages/frontend ./packages/frontend
 
 # 重新链接前端所需依赖，确保工作区软链未被覆盖
 RUN pnpm install --frozen-lockfile --filter @aichat/frontend... --prod=false
@@ -93,8 +94,8 @@ WORKDIR /app
 
 # 不在运行阶段再次安装依赖：Next.js standalone 已包含所需 node_modules，避免 CI 内存不足（exit 134）
 
-# 复制构建产物（保持与monorepo目录一致，避免 Next.js 找不到 .next/static）
-COPY --from=builder --chown=nextjs:nextjs /app/packages/frontend/public ./public
+# 复制构建产物（保持与monorepo目录一致，与 node packages/frontend/server.js 同层级）
+COPY --from=builder --chown=nextjs:nextjs /app/packages/frontend/public ./packages/frontend/public
 COPY --from=builder --chown=nextjs:nextjs /app/packages/frontend/.next/standalone ./
 COPY --from=builder --chown=nextjs:nextjs /app/packages/frontend/.next/static ./packages/frontend/.next/static
 
@@ -129,7 +130,8 @@ ENV NODE_ENV=development
 
 RUN pnpm install --frozen-lockfile
 
-COPY packages ./packages
+COPY packages/shared ./packages/shared
+COPY packages/frontend ./packages/frontend
 
 WORKDIR /app/packages/frontend
 

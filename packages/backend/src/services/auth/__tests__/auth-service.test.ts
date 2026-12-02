@@ -318,24 +318,22 @@ describe('AuthService', () => {
     expect(grace.graceHit).toBe(true)
   })
 
-  test('resolveActorContext returns merged actor context', async () => {
+  test('resolveActorContext returns merged actor context without redundant user queries', async () => {
     const prisma = createMockPrisma()
     const createdAt = new Date('2024-03-01T00:00:00Z')
-    prisma.user.findUnique
-      .mockResolvedValueOnce({
-        id: 5,
-        username: 'morpheus',
-        role: 'ADMIN',
-        status: 'ACTIVE',
-        createdAt,
-        preferredModelId: 'm1',
-        preferredConnectionId: 2,
-        preferredModelRawId: 'raw',
-        avatarPath: 'icon.png',
-        personalPrompt: null,
-        contextEnabled: false,
-      })
-      .mockResolvedValueOnce({ createdAt })
+    prisma.user.findUnique.mockResolvedValueOnce({
+      id: 5,
+      username: 'morpheus',
+      role: 'ADMIN',
+      status: 'ACTIVE',
+      createdAt,
+      preferredModelId: 'm1',
+      preferredConnectionId: 2,
+      preferredModelRawId: 'raw',
+      avatarPath: 'icon.png',
+      personalPrompt: null,
+      contextEnabled: false,
+    })
     const service = createService(prisma)
 
     const actor = {
@@ -349,7 +347,9 @@ describe('AuthService', () => {
 
     const result = await service.resolveActorContext(actor, new Request('http://localhost'))
 
+    expect(prisma.user.findUnique).toHaveBeenCalledTimes(1)
     expect(result.actor).toMatchObject({ id: 5 })
+    expect(result.user?.createdAt).toEqual(createdAt)
     expect(result.user?.avatarUrl).toBe('http://example.com/icon.png')
     expect(result.user?.personalPrompt).toBeNull()
     expect(result.user?.contextEnabled).toBe(false)

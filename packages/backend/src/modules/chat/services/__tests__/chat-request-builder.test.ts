@@ -719,3 +719,129 @@ describe('ChatRequestBuilder model parameter and timeout contract', () => {
     })
   })
 })
+
+describe('ChatRequestBuilder prompt caching & prefix stability', () => {
+  const prepareWith = async (options: {
+    settings?: Array<{ key: string; value: string }>
+    session?: any
+    payload?: Record<string, any>
+    content?: string
+    images?: Array<{ data: string; mime: string }>
+    ragContext?: string | null
+    personalPrompt?: string | null
+    truncatedMessages?: Array<{ role: string; content: any }>
+  } = {}) => {
+    const { builder, prisma, tokenizer, resolveContextLimit, resolveCompletionLimit } = buildBuilder()
+    prisma.message.findMany.mockResolvedValue([])
+    prisma.systemSetting.findMany.mockResolvedValue(options.settings ?? [])
+    prisma.modelCatalog.findMany.mockResolvedValue([])
+    const content = options.content ?? '你好'
+    tokenizer.truncateMessages.mockResolvedValue(
+      options.truncatedMessages ?? [{ role: 'user', content }],
+    )
+    tokenizer.countConversationTokens.mockResolvedValue(10)
+    resolveContextLimit.mockResolvedValue(4000)
+    resolveCompletionLimit.mockResolvedValue(500)
+    return builder.prepare({
+      session: options.session ?? (baseSession as any),
+      payload: { sessionId: 1, content, ...(options.payload ?? {}) } as any,
+      content,
+      images: options.images ?? [],
+      mode: 'stream',
+      ragContext: options.ragContext ?? null,
+      personalPrompt: options.personalPrompt ?? null,
+    })
+  }
+
+  it('appends [参考文档] and [当前时间: ...] as a trailing text block without mutating the first user block', async () => {
+    const prepared = await prepareWith({
+      content: '请总结重点',
+      ragContext: '第一段参考文档',
+    })
+    const lastMessage = prepared.messagesPayload[prepared.messagesPayload.length - 1]
+    expect(lastMessage.role).toBe('user')
+    expect(Array.isArray(lastMessage.content)).toBe(true)
+    expect(lastMessage.content).toHaveLength(2)
+    expect(lastMessage.content[0]).toEqual({ type: 'text', text: '请总结重点' })
+    expect(lastMessage.content[1].type).toBe('text')
+    expect(lastMessage.content[1].text).toContain('[参考文档]\n第一段参考文档')
+    expect(lastMessage.content[1].text).toContain('[当前时间:')
+  })
+
+  it('appends suffix with double newline when last user message content is a plain string', async () => {
+    const prepared = await prepareWith({
+      content: '',
+      truncatedMessages: [{ role: 'user', content: '纯文本历史问题' }],
+      ragContext: '参考资料',
+    })
+    const lastMessage = prepared.messagesPayload[prepared.messagesPayload.length - 1]
+    expect(lastMessage.role).toBe('user')
+    expect(typeof lastMessage.content).toBe('string')
+    expect(lastMessage.content.startsWith('纯文本历史问题\n\n[参考文档]\n参考资料\n\n[当前时间:')).toBe(true)
+  })
+
+  it('strips both {day time} and {localTime} dynamic timestamps from system prompts', async () => {
+    const prepared = await prepareWith({
+      session: {
+        ...baseSession,
+        systemPrompt: '今天日期是 {day time}，当前时间是 {localTime}，请保持专业回答',
+      },
+      personalPrompt: '时间：{localTime}\n请简洁输出',
+    })
+    const systemMessages = prepared.messagesPayload.filter((msg: any) => msg.role === 'system')
+    expect(systemMessages[0].content).toBe('请保持专业回答')
+    expect(systemMessages[1].content).not.toMatch(/\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}/)
+    expect(systemMessages[1].content).toContain('请简洁输出')
+  })
+
+  it('auto-sets session prompt_cache_key for openai_responses and official OpenAI hosts only', async () => {
+    const responsesPrepared = await prepareWith({
+      session: {
+        ...baseSession,
+        id: 42,
+        connection: { ...baseSession.connection, provider: 'openai_responses', baseUrl: 'https://relay.example.com/v1' },
+      },
+    })
+    expect(responsesPrepared.baseRequestBody.prompt_cache_key).toBe('aichat:session:42')
+
+    const officialOpenAiPrepared = await prepareWith({
+      session: {
+        ...baseSession,
+        id: 77,
+        connection: { ...baseSession.connection, provider: 'openai', baseUrl: 'https://api.openai.com/v1' },
+      },
+    })
+    expect(officialOpenAiPrepared.baseRequestBody.prompt_cache_key).toBe('aichat:session:77')
+
+    const thirdPartyOpenAiPrepared = await prepareWith({
+      session: {
+        ...baseSession,
+        id: 77,
+        connection: { ...baseSession.connection, provider: 'openai', baseUrl: 'https://api.example.com/v1' },
+      },
+    })
+    expect(thirdPartyOpenAiPrepared.baseRequestBody.prompt_cache_key).toBeUndefined()
+  })
+
+  it('respects explicit custom_body.prompt_cache_key override and null deletion', async () => {
+    const customPrepared = await prepareWith({
+      session: {
+        ...baseSession,
+        id: 42,
+        connection: { ...baseSession.connection, provider: 'openai_responses', baseUrl: 'https://api.openai.com/v1' },
+      },
+      payload: { custom_body: { prompt_cache_key: 'manual-key' } },
+    })
+    expect(customPrepared.baseRequestBody.prompt_cache_key).toBe('manual-key')
+
+    const disabledPrepared = await prepareWith({
+      session: {
+        ...baseSession,
+        id: 42,
+        connection: { ...baseSession.connection, provider: 'openai_responses', baseUrl: 'https://api.openai.com/v1' },
+      },
+      payload: { custom_body: { prompt_cache_key: null } },
+    })
+    expect('prompt_cache_key' in disabledPrepared.baseRequestBody).toBe(false)
+  })
+})

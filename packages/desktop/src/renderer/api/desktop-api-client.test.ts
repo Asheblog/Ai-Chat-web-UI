@@ -35,7 +35,7 @@ function createMockApiBridge(overrides: Partial<DesktopBridge["api"]> = {}): Moc
         listeners.delete(cb);
       };
     }),
-    resolveMediaUrl: vi.fn((profileId, rawUrl, endpoint) => {
+    resolveMediaUrl: vi.fn((profileId, rawUrl, endpoint, authEpoch) => {
       if (!rawUrl) return "";
       if (/^(?:data:|blob:)/i.test(rawUrl)) return rawUrl;
       const target = /^(?:https?:)/i.test(rawUrl)
@@ -43,7 +43,8 @@ function createMockApiBridge(overrides: Partial<DesktopBridge["api"]> = {}): Moc
         : rawUrl.startsWith("/")
           ? `${endpoint}${rawUrl}`
           : `${endpoint}/${rawUrl}`;
-      return `aichat-media://asset?profileId=${encodeURIComponent(profileId)}&url=${encodeURIComponent(target)}`;
+      const epochSuffix = authEpoch ? `&authEpoch=${encodeURIComponent(authEpoch)}` : "";
+      return `aichat-media://asset?profileId=${encodeURIComponent(profileId)}&url=${encodeURIComponent(target)}${epochSuffix}`;
     }),
     emitStreamEvent: (event) => {
       for (const listener of Array.from(listeners)) {
@@ -687,4 +688,87 @@ describe("DesktopApiClient", () => {
     );
   });
 
+  it("caches read-only metadata with 30s TTL + in-flight dedup and invalidates on writes/auth boundaries", async () => {
+    let nowMs = 1_000;
+    let resolveKb!: (value: { ok: true; status: number; data: unknown }) => void;
+    const kbGate = new Promise<{ ok: true; status: number; data: unknown }>((resolve) => {
+      resolveKb = resolve;
+    });
+    const request = vi.fn(async (req: { path: string; method?: string }) => {
+      if (req.path === "/api/knowledge-bases") {
+        return kbGate;
+      }
+      if (req.path.startsWith("/api/skills/session-options")) {
+        return { ok: true as const, status: 200, data: { items: [{ id: 1, slug: "s1" }] } };
+      }
+      if (req.path.startsWith("/api/mcp/sessions/")) {
+        return { ok: true as const, status: 200, data: [{ name: "tool-a" }] };
+      }
+      if (req.path === "/api/settings/personal" && req.method === "PUT") {
+        return { ok: true as const, status: 200, data: { personal_prompt: "updated", context_enabled: true } };
+      }
+      if (req.path === "/api/settings/personal") {
+        return { ok: true as const, status: 200, data: { personal_prompt: "v1", context_enabled: true } };
+      }
+      if (req.path === "/api/settings/branding") {
+        return { ok: true as const, status: 200, data: { brand_text: "Brand" } };
+      }
+      return { ok: true as const, status: 200, data: undefined };
+    });
+
+    const client = new DesktopApiClient({
+      profileId: "p1",
+      endpoint: "https://chat.example.com",
+      bridge: createMockApiBridge({ request: request as never }),
+      cacheTtlMs: 30_000,
+      cacheNow: () => nowMs,
+    });
+
+    // 并发 in-flight 去重
+    const kbPromise1 = client.getKnowledgeBases();
+    const kbPromise2 = client.getKnowledgeBases();
+    resolveKb({ ok: true, status: 200, data: [{ id: 1, name: "KB" }] });
+    await expect(Promise.all([kbPromise1, kbPromise2])).resolves.toEqual([
+      [{ id: 1, name: "KB" }],
+      [{ id: 1, name: "KB" }],
+    ]);
+    expect(request).toHaveBeenCalledTimes(1);
+
+    // 30s TTL 内命中缓存，30s 后过期重拉
+    await client.getKnowledgeBases();
+    expect(request).toHaveBeenCalledTimes(1);
+    nowMs += 30_000;
+    await client.getKnowledgeBases();
+    expect(request).toHaveBeenCalledTimes(2);
+
+    // skills / mcp / personalSettings / branding 缓存与精确失效
+    await client.getSessionSkillOptions(7);
+    await client.getSessionSkillOptions(7);
+    await client.getSessionMcpTools(7);
+    await client.getSessionMcpTools(7);
+    await client.getPersonalSettings();
+    await client.getPersonalSettings();
+    await client.getBranding();
+    await client.getBranding();
+    expect(request).toHaveBeenCalledTimes(6);
+
+    await client.updateSessionSkillBinding(7, { skillId: 1, versionId: 1, enabled: true });
+    await client.getSessionSkillOptions(7);
+    expect(request).toHaveBeenCalledTimes(8);
+
+    await client.updatePersonalSettings({ personal_prompt: "updated" });
+    await client.getPersonalSettings();
+    expect(request).toHaveBeenCalledTimes(10);
+
+    // 登出清空全部缓存
+    await client.logout();
+    await client.getBranding();
+    expect(request).toHaveBeenCalledTimes(12);
+
+    // mediaScope 纳入 aichat-media:// URL
+    client.setMediaScope("u9-e2");
+    expect(client.resolveMediaUrl("/chat-images/a.png")).toContain("&authEpoch=u9-e2");
+    client.setMediaScope(null);
+    expect(client.resolveMediaUrl("/chat-images/a.png")).not.toContain("authEpoch=");
+  });
 });

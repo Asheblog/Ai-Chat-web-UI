@@ -102,10 +102,14 @@ services:
     environment:
       - NODE_ENV=production
       - DATABASE_URL=file:/app/data/app.db
+      - APP_DATA_DIR=/app/data
+      - LOG_DIR=/app/logs
+      - TASK_TRACE_LOG_DIR=${TASK_TRACE_LOG_DIR:-/app/logs/task-trace}
+      - CHAT_IMAGE_DIR=/app/storage/chat-images
       - JWT_SECRET=${JWT_SECRET:-replace-with-strong-secret}
       - SECRET_VAULT_MASTER_KEY=${SECRET_VAULT_MASTER_KEY}
       - LOG_LEVEL=${LOG_LEVEL:-info}
-      - NODE_OPTIONS=--max-old-space-size=1024
+      - NODE_OPTIONS=${RAG_WORKER_NODE_OPTIONS:---max-old-space-size=1024}
     volumes:
       - backend_data:/app/data
       - backend_logs:/app/logs
@@ -117,7 +121,7 @@ services:
     networks:
       - ai-chat-web-ui-network
     working_dir: /app/packages/backend
-    command: ["node", "dist/workers/document-worker.js"]
+    command: ["/usr/local/bin/start-backend.sh", "--worker"]
 
   frontend:
     image: ghcr.io/asheblog/aichat-frontend:latest

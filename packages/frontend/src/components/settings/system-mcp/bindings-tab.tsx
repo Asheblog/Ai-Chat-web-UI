@@ -12,12 +12,14 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { McpListHeader, McpEmptyState, McpFormPanel, McpField, McpSelectField } from './mcp-ui'
+import { useMcpTabCache } from './mcp-tab-cache'
 import * as mcpApi from '@/features/mcp/api'
 import type { McpBinding, McpConnection } from '@/types'
 import { Link2, Trash2 } from 'lucide-react'
 
 export function BindingsTab() {
   const { toast } = useToast()
+  const tabCache = useMcpTabCache()
   const [items, setItems] = useState<McpBinding[]>([])
   const [connections, setConnections] = useState<McpConnection[]>([])
   const [loading, setLoading] = useState(true)
@@ -32,16 +34,19 @@ export function BindingsTab() {
   const [formEnabled, setFormEnabled] = useState(true)
   const [saving, setSaving] = useState(false)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     setLoading(true); setError(null)
     try {
-      const [bindRes, connRes] = await Promise.all([mcpApi.listBindings(), mcpApi.listConnections()])
+      const [bindRes, connRes] = await Promise.all([
+        tabCache.listBindings({ force }),
+        tabCache.listConnections({ force }),
+      ])
       setItems(bindRes.data ?? [])
       setConnections(connRes.data ?? [])
     } catch (err: any) {
       setError(err?.response?.data?.error || err?.message || '加载失败')
     } finally { setLoading(false) }
-  }, [])
+  }, [tabCache])
 
   useEffect(() => { load() }, [load])
 
@@ -51,7 +56,7 @@ export function BindingsTab() {
     try {
       await mcpApi.createBinding({ connectionId: Number(formConnId), scopeType: formScopeType, scopeId: formScopeId, enabled: formEnabled })
       toast({ title: '绑定已创建' })
-      setShowForm(false); setFormConnId(''); setFormScopeId(''); setFormEnabled(true); load()
+      setShowForm(false); setFormConnId(''); setFormScopeId(''); setFormEnabled(true); load(true)
     } catch (err: any) {
       toast({ title: '创建失败', description: err?.response?.data?.error || err.message, variant: 'destructive' })
     } finally { setSaving(false) }
@@ -60,6 +65,7 @@ export function BindingsTab() {
   const handleToggle = async (id: number, enabled: boolean) => {
     try {
       await mcpApi.updateBinding(id, { enabled })
+      tabCache.invalidate('bindings')
       setItems((prev) => prev.map((b) => (b.id === id ? { ...b, enabled } : b)))
     } catch (err: any) {
       toast({ title: '操作失败', description: err?.response?.data?.error || err.message, variant: 'destructive' })
@@ -71,7 +77,7 @@ export function BindingsTab() {
     setDeleting(true)
     try {
       await mcpApi.deleteBinding(deleteId)
-      toast({ title: '已删除' }); setDeleteId(null); load()
+      toast({ title: '已删除' }); setDeleteId(null); load(true)
     } catch (err: any) {
       toast({ title: '删除失败', description: err?.response?.data?.error || err.message, variant: 'destructive' })
     } finally { setDeleting(false) }

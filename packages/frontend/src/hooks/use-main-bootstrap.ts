@@ -12,6 +12,7 @@ import { useSettingsStore } from '@/store/settings-store'
  */
 export function useMainBootstrap(enabled: boolean) {
   const actorState = useAuthStore((state) => state.actorState)
+  const userId = useAuthStore((state) => state.user?.id ?? null)
   const fetchSystemSettings = useSettingsStore((state) => state.fetchSystemSettings)
   const fetchPublicBranding = useSettingsStore((state) => state.fetchPublicBranding)
   const fetchSessions = useChatStore((state) => state.fetchSessions)
@@ -22,32 +23,64 @@ export function useMainBootstrap(enabled: boolean) {
     if (!enabled) return
     if (actorState === 'loading') return
 
-    const key = actorState
+    const key = actorState === 'authenticated' ? `authenticated:${userId ?? ''}` : actorState
     if (bootstrappedForActor.current === key) return
     bootstrappedForActor.current = key
 
-    const tasks: Array<Promise<unknown>> = [
-      fetchSessions().catch(() => {}),
-      fetchModels().catch(() => {}),
-    ]
-
-    if (actorState === 'authenticated') {
-      tasks.push(
-        fetchSystemSettings().catch(() => {
-          bootstrappedForActor.current = null
-        }),
-      )
-    } else {
-      tasks.push(
-        fetchPublicBranding().catch(() => {
-          bootstrappedForActor.current = null
-        }),
-      )
+    const resetIfStillCurrent = () => {
+      if (bootstrappedForActor.current === key) {
+        bootstrappedForActor.current = null
+      }
     }
 
-    void Promise.all(tasks)
+    const runSessionsTask = async () => {
+      try {
+        await fetchSessions()
+        if (useChatStore.getState().error) {
+          resetIfStillCurrent()
+        }
+      } catch {
+        resetIfStillCurrent()
+      }
+    }
+
+    const runModelsTask = async () => {
+      try {
+        await fetchModels()
+        if (useModelsStore.getState().error) {
+          resetIfStillCurrent()
+        }
+      } catch {
+        resetIfStillCurrent()
+      }
+    }
+
+    const runSettingsTask = async () => {
+      if (actorState === 'authenticated') {
+        try {
+          await fetchSystemSettings()
+          if (useSettingsStore.getState().error) {
+            resetIfStillCurrent()
+          }
+        } catch {
+          resetIfStillCurrent()
+        }
+      } else {
+        try {
+          const ok = await fetchPublicBranding()
+          if (ok === false) {
+            resetIfStillCurrent()
+          }
+        } catch {
+          resetIfStillCurrent()
+        }
+      }
+    }
+
+    void Promise.all([runSessionsTask(), runModelsTask(), runSettingsTask()])
   }, [
     actorState,
+    userId,
     enabled,
     fetchModels,
     fetchPublicBranding,

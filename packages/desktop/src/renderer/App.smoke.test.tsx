@@ -3,7 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopBridge } from "../shared/ipc-contract";
-import type { ServerProfile } from "../shared/types";
+import type { DesktopUser, ServerProfile } from "../shared/types";
 import { App } from "./App";
 import { DEFAULT_DESKTOP_PREFERENCES } from "./domain/preferences";
 import { applyThemeToDocument, createTheme } from "./domain/theme";
@@ -643,6 +643,129 @@ describe("desktop renderer smoke", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "登录到 聚焦站" })).toBeInTheDocument();
       expect(screen.getByRole("status")).toHaveTextContent("当前设备会话已被注销，请重新登录。");
+    });
+  });
+
+  it("登出与切换/移除服务器时清理会话媒体缓存并隔离 aichat-media authEpoch", async () => {
+    const first = makeProfile("srv-1", "https://one.example.com", "站点一");
+    const second = makeProfile("srv-2", "https://two.example.com", "站点二");
+    const clearSessionCache = vi.fn().mockResolvedValue(undefined);
+    const clearToken = vi.fn().mockResolvedValue(undefined);
+    const resolvedMediaUrls: string[] = [];
+    const resolveMediaUrl = vi.fn((profileId: string, rawUrl: string, endpoint: string, authEpoch?: string) => {
+      const target = rawUrl.startsWith("/") ? `${endpoint}${rawUrl}` : rawUrl;
+      const url = `aichat-media://asset?profileId=${encodeURIComponent(profileId)}&url=${encodeURIComponent(target)}${authEpoch ? `&authEpoch=${encodeURIComponent(authEpoch)}` : ""}`;
+      resolvedMediaUrls.push(url);
+      return url;
+    });
+
+    let currentUser: DesktopUser = alice;
+    const request = vi.fn(async (req: { path: string }) => {
+      if (req.path === "/api/settings/branding") return ok({ brand_text: "站点一" });
+      if (req.path === "/api/auth/me") return ok(currentUser);
+      if (req.path === "/api/auth/login") {
+        currentUser = { id: 2, username: "bob", role: "USER", status: "ACTIVE" };
+        return ok({ user: currentUser, signedIn: true });
+      }
+      if (req.path === "/api/auth/logout") return ok(undefined);
+      if (req.path.startsWith("/api/sessions?")) {
+        return ok({
+          sessions: [
+            {
+              id: 10,
+              title: "缓存测试会话",
+              modelRawId: "gpt-4o",
+              modelLabel: "GPT-4o",
+              createdAt: "2026-11-30T10:00:00.000Z",
+            },
+          ],
+          pagination: { page: 1, limit: 100, total: 1, totalPages: 1 },
+        });
+      }
+      if (req.path === "/api/catalog/models") {
+        return ok([{ id: "gpt-4o", rawId: "gpt-4o", name: "GPT-4o", provider: "openai" }]);
+      }
+      if (req.path === "/api/settings/system") return ok({});
+      if (req.path.includes("/messages?")) {
+        return ok({
+          messages: [
+            {
+              id: 101,
+              role: "assistant",
+              content: "![chart](/chat-images/shared.png)",
+              createdAt: "2026-11-30T10:00:00.000Z",
+            },
+          ],
+          pagination: { page: 1, limit: 100, total: 1, totalPages: 1 },
+        });
+      }
+      if (req.path.startsWith("/api/documents/session/")) return ok([]);
+      if (req.path === "/api/knowledge-bases") return ok([]);
+      if (req.path.startsWith("/api/skills/session-options")) return ok({ items: [] });
+      if (req.path.startsWith("/api/mcp/sessions/")) return ok([]);
+      return NOT_FOUND;
+    });
+
+    window.aichatDesktop = createMockDesktopBridge({
+      servers: serversBridge([first, second], first.id),
+      auth: {
+        ...authBridge(true),
+        clearToken,
+        clearSessionCache,
+      },
+      api: {
+        ...apiBridge(request),
+        resolveMediaUrl,
+      },
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "缓存测试会话" })).toBeInTheDocument();
+    });
+
+    const firstAccountUrls = resolvedMediaUrls.filter((u) => u.includes("shared.png"));
+    expect(firstAccountUrls.length).toBeGreaterThan(0);
+    expect(firstAccountUrls[0]).toMatch(/authEpoch=u1-e\d+/);
+
+    // 打开设置并退出登录
+    fireEvent.click(screen.getByTitle("设置与偏好"));
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: "设置与偏好" })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "账号与服务器" }));
+    fireEvent.click(screen.getByRole("button", { name: "退出当前账号" }));
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "退出当前账号" })).getByRole("button", {
+        name: "退出",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "登录到 站点一" })).toBeInTheDocument();
+    });
+    expect(clearToken).toHaveBeenCalledWith(first.id);
+    expect(clearSessionCache).toHaveBeenCalled();
+
+    // 同站切换另一账号登录后，authEpoch 必须变更
+    fireEvent.change(screen.getByLabelText("用户名"), { target: { value: "bob" } });
+    fireEvent.change(screen.getByLabelText("密码"), { target: { value: "pw" } });
+    fireEvent.click(screen.getByRole("button", { name: "安全登录" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "缓存测试会话" })).toBeInTheDocument();
+    });
+    const secondAccountUrls = resolvedMediaUrls.filter((u) => u.includes("u2-e"));
+    expect(secondAccountUrls.length).toBeGreaterThan(0);
+    expect(secondAccountUrls[0]).not.toBe(firstAccountUrls[0]);
+
+    // 切换服务器也会再次清理缓存
+    const cacheClearCountBeforeSwitch = clearSessionCache.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: /当前服务器：站点一，点击管理/ }));
+    fireEvent.click(screen.getByRole("button", { name: /切换到服务器 站点二/ }));
+    await waitFor(() => {
+      expect(clearSessionCache.mock.calls.length).toBeGreaterThan(cacheClearCountBeforeSwitch);
     });
   });
 });

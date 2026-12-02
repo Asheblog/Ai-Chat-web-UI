@@ -345,4 +345,106 @@ describe('ModelCatalogService', () => {
     expect(byId['claude-opus-4-6']).toEqual(['low', 'medium', 'high', 'max'])
     expect(byId['claude-sonnet-4-5']).toEqual([])
   })
+
+  it('deduplicates concurrent expired refresh calls in listModels', async () => {
+    const { prisma, service, refreshForGroups } = buildService()
+    let releaseRefresh!: () => void
+    const refreshDeferred = new Promise<void>((resolve) => {
+      releaseRefresh = resolve
+    })
+    refreshForGroups.mockImplementationOnce(() => refreshDeferred)
+
+    const group = {
+      id: 11,
+      displayName: 'Prod OpenAI',
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      enable: true,
+      ownerUserId: null,
+      credentials: [],
+    }
+    prisma.connectionGroup.findMany.mockResolvedValue([group])
+    const expiredRow = {
+      modelId: 'gpt-4o',
+      rawId: 'gpt-4o',
+      name: 'gpt-4o',
+      provider: 'openai',
+      connectionGroupId: 11,
+      connectionType: 'external',
+      modelType: 'chat',
+      tagsJson: '[]',
+      metaJson: '{}',
+      capabilitiesJson: '{}',
+      manualOverride: false,
+      expiresAt: new Date('2020-01-01T00:00:00Z'),
+    }
+    const freshRow = { ...expiredRow, expiresAt: new Date('2099-01-01T00:00:00Z') }
+    prisma.modelCatalog.findMany
+      .mockResolvedValueOnce([expiredRow])
+      .mockResolvedValueOnce([expiredRow])
+      .mockResolvedValue([freshRow])
+
+    const actor = {
+      type: 'user',
+      id: 1,
+      username: 'admin',
+      role: 'ADMIN',
+      status: 'ACTIVE',
+      identifier: 'a1',
+    } as any
+
+    const p1 = service.listModels(actor)
+    const p2 = service.listModels(actor)
+    await new Promise((r) => setImmediate(r))
+    expect(refreshForGroups).toHaveBeenCalledTimes(1)
+
+    releaseRefresh()
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(r1).toHaveLength(1)
+    expect(r2).toHaveLength(1)
+  })
+
+  it('uses unified 600s default TTL when saving overrides without MODELS_TTL_S', async () => {
+    const prev = process.env.MODELS_TTL_S
+    delete process.env.MODELS_TTL_S
+    try {
+      const { prisma, service } = buildService()
+      prisma.connectionGroup.findUnique.mockResolvedValue({
+        id: 1,
+        provider: 'openai',
+        prefixId: null,
+      })
+      prisma.modelCatalog.findFirst.mockResolvedValue(null)
+      await service.saveOverride({ connectionId: 1, rawId: 'gpt-4', maxOutputTokens: 1024 })
+      const created = prisma.modelCatalog.create.mock.calls[0][0].data
+      expect(created.expiresAt.getTime() - created.lastFetchedAt.getTime()).toBe(600_000)
+    } finally {
+      if (prev === undefined) delete process.env.MODELS_TTL_S
+      else process.env.MODELS_TTL_S = prev
+    }
+  })
+
+  it('invalidates context and completion caches on fullReset and deleteAll overrides', async () => {
+    const {
+      prisma,
+      service,
+      invalidateCompletionLimitCache,
+      invalidateContextWindowCache,
+    } = buildService()
+    prisma.connectionGroup.findMany.mockResolvedValue([{ id: 1, prefixId: '', provider: 'openai' }])
+    prisma.modelCatalog.deleteMany.mockResolvedValue({ count: 1 })
+
+    await service.deleteOverrides({
+      all: false,
+      items: [{ connectionId: 1, rawId: 'retired-model' }],
+    })
+    expect(invalidateCompletionLimitCache).toHaveBeenCalledWith(1, 'retired-model')
+    expect(invalidateContextWindowCache).toHaveBeenCalledWith(1, 'retired-model')
+
+    invalidateCompletionLimitCache.mockClear()
+    invalidateContextWindowCache.mockClear()
+    await service.deleteOverrides({ all: true })
+    expect(invalidateCompletionLimitCache).toHaveBeenCalledWith()
+    expect(invalidateContextWindowCache).toHaveBeenCalledWith()
+  })
 })

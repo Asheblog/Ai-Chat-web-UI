@@ -248,13 +248,17 @@ describe('UrlReaderToolHandler', () => {
     expect(content).toContain('## 正文内容')
     expect(content).toContain('只有正文，没有任何配图。')
   })
-  it('defaults to current content and passes an explicit history request to the reader', async () => {
+  it('uses bounded cache freshness by default and honors explicit fresh or history requests', async () => {
     const readSpy = jest.spyOn(urlReaderModule, 'readUrlContent').mockResolvedValue({
       title: 'Article', url: 'https://example.com/article', content: '', textContent: '正文内容',
     })
     const handler = new UrlReaderToolHandler({ enabled: true })
     const context = createContext({ modelCapabilities: { vision: false } })
     await handler.handle({ id: 'current' }, { url: 'https://example.com/article' }, context)
+    expect(readSpy).toHaveBeenLastCalledWith('https://example.com/article', expect.objectContaining({
+      purpose: 'current', freshness: 'default',
+    }))
+    await handler.handle({ id: 'fresh' }, { url: 'https://example.com/article', fresh: true }, context)
     expect(readSpy).toHaveBeenLastCalledWith('https://example.com/article', expect.objectContaining({
       purpose: 'current', freshness: 'current',
     }))

@@ -73,7 +73,7 @@ describe('retired provider rejection', () => {
     expect(request.streamMode).toBe('sse')
     expect(request.body).toMatchObject({
       model: 'claude-sonnet-4-5',
-      system: 'be brief',
+      system: [{ type: 'text', text: 'be brief', cache_control: { type: 'ephemeral' } }],
       stream: true,
       messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
     })

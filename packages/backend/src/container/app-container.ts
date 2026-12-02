@@ -45,6 +45,7 @@ import { SystemLogService } from '../services/system-logs/system-log-service'
 import { SystemSettingsService } from '../services/settings/system-settings-service'
 import { AnonymousCleanupService } from '../services/cleanup/anonymous-cleanup-service'
 import { ChatImageService } from '../services/attachment/chat-image-service'
+import { GeneratedImageStorage } from '../services/image-generation/generated-image-storage'
 import { TaskTraceConfigService } from '../services/task-trace/task-trace-config-service'
 import { StreamSettingsService } from '../services/stream'
 import { ImageGenerationService } from '../services/image-generation'
@@ -81,6 +82,9 @@ import {
   invalidateQuotaPolicyCache,
   invalidateBattlePolicyCache,
   invalidateReasoningMaxOutputTokensDefaultCache,
+  invalidateSystemContextTokenLimitCache,
+  invalidateMcpGlobalEnabledCache,
+  invalidateSiteBaseUrlCache,
   configureSystemSettingsUtils,
 } from '../services/settings/legacy-utils'
 import {
@@ -339,7 +343,16 @@ export class AppContainer {
             return parseMcpVaultSecrets(raw)
           },
         }),
+        isMcpGlobalEnabled: () => this.systemSettingsService.isMcpGlobalEnabled(),
         getSystemSetting: async (key: string) => {
+          if (key === 'mcp_global_enabled') {
+            try {
+              const enabled = await this.systemSettingsService.isMcpGlobalEnabled()
+              return enabled ? 'true' : 'false'
+            } catch {
+              return null
+            }
+          }
           try {
             const setting = await this.context.prisma.systemSetting.findUnique({ where: { key } })
             return setting?.value ?? null
@@ -435,6 +448,10 @@ export class AppContainer {
       })
     registry.register(SERVICE_KEYS.artifactService, this.artifactService)
 
+    const generatedImageStorage = new GeneratedImageStorage({
+      prisma: this.context.prisma,
+    })
+
     this.sessionService =
       deps.sessionService ??
       new SessionService({
@@ -442,6 +459,8 @@ export class AppContainer {
         modelResolverService: this.modelResolverService,
         artifactService: this.artifactService,
         workspaceService: this.workspaceService,
+        deleteAttachmentsForSessions: (sessionIds) => this.chatImageService.deleteForSessions(sessionIds),
+        deleteGeneratedImagesForSessions: (sessionIds) => generatedImageStorage.deleteForSessions(sessionIds),
         logger: this.context.logger,
       })
     registry.register(SERVICE_KEYS.sessionService, this.sessionService)
@@ -553,6 +572,11 @@ export class AppContainer {
         invalidateQuotaPolicyCache,
         invalidateBattlePolicyCache,
         invalidateReasoningMaxOutputTokensDefaultCache,
+        invalidateSystemContextTokenLimitCache,
+        invalidateContextWindowCache,
+        invalidateCompletionLimitCache,
+        invalidateSiteBaseUrlCache,
+        invalidateMcpGlobalEnabledCache,
         invalidateTaskTraceConfig,
         syncSharedAnonymousQuota,
         replaceProfileImage,
@@ -617,6 +641,7 @@ export class AppContainer {
       deps.chatImageService ??
       new ChatImageService({
         prisma: this.context.prisma,
+        generatedImageStorage,
       })
     registry.register(SERVICE_KEYS.chatImageService, this.chatImageService)
     configureChatImagesUtils({ chatImageService: this.chatImageService })

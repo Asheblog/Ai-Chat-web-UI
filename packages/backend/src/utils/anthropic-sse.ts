@@ -9,6 +9,8 @@ export interface AnthropicSseState {
   outputTokens: number
   cacheReadTokens: number
   cacheCreationTokens: number
+  cacheReadSeen?: boolean
+  cacheCreationSeen?: boolean
   stopReason: string | null
   model: string | null
   id: string | null
@@ -27,6 +29,8 @@ export function createAnthropicSseState(): AnthropicSseState {
     outputTokens: 0,
     cacheReadTokens: 0,
     cacheCreationTokens: 0,
+    cacheReadSeen: false,
+    cacheCreationSeen: false,
     stopReason: null,
     model: null,
     id: null,
@@ -63,20 +67,45 @@ const buildChunk = (
 
 const buildFinishChunk = (state: AnthropicSseState, finishReason: string): string => {
   state.finishEmitted = true
+  const rawUsage: Record<string, unknown> = {
+    input_tokens: state.inputTokens,
+    output_tokens: state.outputTokens,
+  }
+  if (state.cacheReadSeen || state.cacheReadTokens > 0) {
+    rawUsage.cache_read_input_tokens = state.cacheReadTokens
+  }
+  if (state.cacheCreationSeen || state.cacheCreationTokens > 0) {
+    rawUsage.cache_creation_input_tokens = state.cacheCreationTokens
+  }
   return buildChunk(
     state,
     {},
     finishReason,
-    convertUsage({
-      input_tokens: state.inputTokens,
-      output_tokens: state.outputTokens,
-      cache_read_input_tokens: state.cacheReadTokens,
-      cache_creation_input_tokens: state.cacheCreationTokens,
-    }),
+    convertUsage(rawUsage),
     state.thinkingBlocks.length > 0
       ? { anthropic_thinking_blocks: state.thinkingBlocks }
       : undefined,
   )
+}
+
+const mergeUsageIntoState = (state: AnthropicSseState, usage: unknown): void => {
+  if (!isRecord(usage)) return
+  const input = toNumber(usage.input_tokens)
+  if (input != null) state.inputTokens = input
+  const output = toNumber(usage.output_tokens)
+  if (output != null) state.outputTokens = output
+  const cacheRead =
+    toNumber(usage.cache_read_input_tokens) ??
+    toNumber((usage.prompt_tokens_details as any)?.cached_tokens)
+  if (cacheRead != null) {
+    state.cacheReadTokens = cacheRead
+    state.cacheReadSeen = true
+  }
+  const cacheCreation = toNumber(usage.cache_creation_input_tokens)
+  if (cacheCreation != null) {
+    state.cacheCreationTokens = cacheCreation
+    state.cacheCreationSeen = true
+  }
 }
 
 const processAnthropicEvent = (state: AnthropicSseState, parsed: any): string => {
@@ -86,11 +115,7 @@ const processAnthropicEvent = (state: AnthropicSseState, parsed: any): string =>
       const message = isRecord(parsed.message) ? parsed.message : {}
       if (typeof message.id === 'string') state.id = message.id
       if (typeof message.model === 'string') state.model = message.model
-      state.inputTokens = toNumber(message.usage?.input_tokens) ?? state.inputTokens
-      state.outputTokens = toNumber(message.usage?.output_tokens) ?? state.outputTokens
-      state.cacheReadTokens = toNumber(message.usage?.cache_read_input_tokens) ?? state.cacheReadTokens
-      state.cacheCreationTokens =
-        toNumber(message.usage?.cache_creation_input_tokens) ?? state.cacheCreationTokens
+      mergeUsageIntoState(state, message.usage)
       return buildChunk(state, { role: 'assistant', content: '' }, null)
     }
     case 'content_block_start': {
@@ -186,8 +211,7 @@ const processAnthropicEvent = (state: AnthropicSseState, parsed: any): string =>
     case 'message_delta': {
       const delta = isRecord(parsed.delta) ? parsed.delta : {}
       if (typeof delta.stop_reason === 'string') state.stopReason = delta.stop_reason
-      const output = toNumber(parsed.usage?.output_tokens)
-      if (output != null) state.outputTokens = output
+      mergeUsageIntoState(state, parsed.usage)
       if (!state.finishEmitted) {
         return buildFinishChunk(state, mapStopReason(state.stopReason))
       }

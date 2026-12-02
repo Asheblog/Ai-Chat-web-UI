@@ -1269,9 +1269,12 @@ export class WebSearchToolHandler implements IToolHandler {
             deepseekApiKey,
             timeout: timeoutMs,
             maxContentLength: autoReadMaxContentLength,
-            // 搜索问题默认要当前内容；只有明确的回溯查询才需要 purpose: 'history'
+            // 默认使用有界短缓存；仅显式 fresh=true 时才以 current 绕过缓存
             purpose: 'current',
-            freshness: 'current',
+            freshness:
+              args.fresh === true || (typeof args.fresh === 'string' && args.fresh.trim().toLowerCase() === 'true')
+                ? 'current'
+                : 'default',
             signal,
           }
           const readResult = await readUrlContent(url, readOptions)

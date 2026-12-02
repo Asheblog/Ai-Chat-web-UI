@@ -1,9 +1,11 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createInFlightDeduper, createTtlCache } from '@aichat/shared/cache-utils'
 import * as mcpApi from '@/features/mcp/api'
+import { registerAccountResetHandler } from '@/store/account-reset'
 import { useAuthStore } from '@/store/auth-store'
-import type { McpToolView } from '@/types'
+import type { McpBinding, McpConnection, McpToolView } from '@/types'
 
 export type { McpToolView }
 
@@ -26,6 +28,50 @@ export interface UseMcpSessionBindingsResult {
   toggleBinding: (connectionId: number, enabled: boolean) => Promise<void>
 }
 
+interface CachedSessionMcp {
+  bindings: McpBinding[]
+  tools: McpToolView[]
+}
+
+const MCP_CACHE_TTL_MS = 30_000
+const userConnectionsCache = createTtlCache<string, McpConnection[]>({
+  ttlMs: MCP_CACHE_TTL_MS,
+  maxEntries: 8,
+})
+const userConnectionsDeduper = createInFlightDeduper<string, McpConnection[]>()
+const sessionMcpCache = createTtlCache<string, CachedSessionMcp>({
+  ttlMs: MCP_CACHE_TTL_MS,
+  maxEntries: 32,
+})
+const sessionMcpDeduper = createInFlightDeduper<string, CachedSessionMcp>()
+const mcpResetListeners = new Set<() => void>()
+
+export const resetMcpSessionBindingsCache = (): void => {
+  userConnectionsCache.clear()
+  userConnectionsDeduper.clear()
+  sessionMcpCache.clear()
+  sessionMcpDeduper.clear()
+  for (const listener of mcpResetListeners) {
+    listener()
+  }
+}
+
+registerAccountResetHandler(resetMcpSessionBindingsCache)
+
+const buildConnectionOptions = (
+  connections: McpConnection[],
+  bindings: McpBinding[],
+): McpConnectionOption[] => {
+  const bindMap = new Map(bindings.map((b) => [b.connectionId, b]))
+  return connections.map((c) => ({
+    connectionId: c.id,
+    connectionName: c.name,
+    installationLabel: c.installation?.namespaceKey ?? String(c.installationId),
+    enabled: bindMap.get(c.id)?.enabled ?? false,
+    bindingId: bindMap.get(c.id)?.id,
+  }))
+}
+
 export const useMcpSessionBindings = (
   sessionId?: number | null,
   systemSettings?: { mcpGlobalEnabled?: boolean } | null,
@@ -37,72 +83,116 @@ export const useMcpSessionBindings = (
   const [loadRequested, setLoadRequested] = useState(false)
 
   const actorState = useAuthStore((state) => state.actorState)
+  const actorUserId = useAuthStore((state) => state?.user?.id ?? null)
   const isAuthenticated = actorState === 'authenticated'
   const hasSession = Boolean(sessionId)
   const mcpGlobalEnabled = systemSettings?.mcpGlobalEnabled ?? true
+  const actorScope = actorUserId != null ? `user:${actorUserId}` : 'auth'
+  const sessionCacheKey = sessionId ? `${actorScope}:session:${sessionId}` : null
 
   const optionsRef = useRef(connectionOptions)
   optionsRef.current = connectionOptions
-  const inFlightRef = useRef<Promise<void> | null>(null)
-  const loadedSessionRef = useRef<number | null>(null)
+  const loadedKeyRef = useRef<string | null>(null)
+  const currentSessionKeyRef = useRef<string | null>(sessionCacheKey)
+  currentSessionKeyRef.current = sessionCacheKey
+
+  useEffect(() => {
+    const onAccountReset = () => {
+      loadedKeyRef.current = null
+      setLoadRequested(false)
+      setConnectionOptions([])
+      setSessionTools([])
+      setError(null)
+    }
+    mcpResetListeners.add(onAccountReset)
+    return () => {
+      mcpResetListeners.delete(onAccountReset)
+    }
+  }, [])
 
   useEffect(() => {
     setLoadRequested(false)
-    loadedSessionRef.current = null
-    setConnectionOptions([])
-    setSessionTools([])
     setError(null)
-  }, [sessionId])
-
-  const load = useCallback(async () => {
-    if (!isAuthenticated || !hasSession || !mcpGlobalEnabled || !sessionId) {
+    if (!isAuthenticated || !hasSession || !mcpGlobalEnabled || !sessionCacheKey) {
+      loadedKeyRef.current = null
       setConnectionOptions([])
       setSessionTools([])
       return
     }
-    if (loadedSessionRef.current === sessionId && !inFlightRef.current) {
+    const cachedConns = userConnectionsCache.get(actorScope)
+    const cachedSession = sessionMcpCache.get(sessionCacheKey)
+    if (cachedConns && cachedSession) {
+      setConnectionOptions(buildConnectionOptions(cachedConns, cachedSession.bindings))
+      setSessionTools(cachedSession.tools)
+      loadedKeyRef.current = sessionCacheKey
+    } else {
+      loadedKeyRef.current = null
+      setConnectionOptions([])
+      setSessionTools([])
+    }
+  }, [actorScope, hasSession, isAuthenticated, mcpGlobalEnabled, sessionCacheKey])
+
+  const load = useCallback(async () => {
+    if (!isAuthenticated || !hasSession || !mcpGlobalEnabled || !sessionId || !sessionCacheKey) {
+      setConnectionOptions([])
+      setSessionTools([])
       return
     }
-    if (inFlightRef.current) {
-      await inFlightRef.current
+    const cachedConns = userConnectionsCache.get(actorScope)
+    const cachedSession = sessionMcpCache.get(sessionCacheKey)
+    if (cachedConns && cachedSession) {
+      setConnectionOptions(buildConnectionOptions(cachedConns, cachedSession.bindings))
+      setSessionTools(cachedSession.tools)
+      loadedKeyRef.current = sessionCacheKey
       return
     }
 
     setLoading(true)
     setError(null)
-    const task = (async () => {
-      try {
-        const [connRes, bindRes, toolsRes] = await Promise.all([
-          mcpApi.listConnections({ mine: true }),
-          mcpApi.listBindings({ scopeType: 'session', scopeId: String(sessionId) }),
-          mcpApi.listSessionTools(sessionId),
-        ])
+    try {
+      const connectionsPromise = cachedConns
+        ? Promise.resolve(cachedConns)
+        : userConnectionsDeduper.run(actorScope, async () => {
+            const connRes = await mcpApi.listConnections({ mine: true })
+            const list = connRes.data ?? []
+            userConnectionsCache.set(actorScope, list)
+            return list
+          })
 
-        const connections = connRes.data ?? []
-        const bindings = bindRes.data ?? []
-        const bindMap = new Map(bindings.map((b) => [b.connectionId, b]))
+      const sessionDataPromise = cachedSession
+        ? Promise.resolve(cachedSession)
+        : sessionMcpDeduper.run(sessionCacheKey, async () => {
+            const [bindRes, toolsRes] = await Promise.all([
+              mcpApi.listBindings({ scopeType: 'session', scopeId: String(sessionId) }),
+              mcpApi.listSessionTools(sessionId),
+            ])
+            const payload: CachedSessionMcp = {
+              bindings: bindRes.data ?? [],
+              tools: toolsRes.data ?? [],
+            }
+            sessionMcpCache.set(sessionCacheKey, payload)
+            return payload
+          })
 
-        setConnectionOptions(
-          connections.map((c) => ({
-            connectionId: c.id,
-            connectionName: c.name,
-            installationLabel: c.installation?.namespaceKey ?? String(c.installationId),
-            enabled: bindMap.get(c.id)?.enabled ?? false,
-            bindingId: bindMap.get(c.id)?.id,
-          })),
-        )
-        setSessionTools(toolsRes.data ?? [])
-        loadedSessionRef.current = sessionId
-      } catch (err: any) {
-        setError(err?.response?.data?.error || err?.message || '加载 MCP 数据失败')
-      } finally {
-        setLoading(false)
-        inFlightRef.current = null
+      const [connections, sessionData] = await Promise.all([
+        connectionsPromise,
+        sessionDataPromise,
+      ])
+
+      if (currentSessionKeyRef.current === sessionCacheKey) {
+        setConnectionOptions(buildConnectionOptions(connections, sessionData.bindings))
+        setSessionTools(sessionData.tools)
+        loadedKeyRef.current = sessionCacheKey
       }
-    })()
-    inFlightRef.current = task
-    await task
-  }, [hasSession, isAuthenticated, mcpGlobalEnabled, sessionId])
+    } catch (err: any) {
+      if (currentSessionKeyRef.current === sessionCacheKey) {
+        loadedKeyRef.current = null
+        setError(err?.response?.data?.error || err?.message || '加载 MCP 数据失败')
+      }
+    } finally {
+      setLoading(false)
+    }
+  }, [actorScope, hasSession, isAuthenticated, mcpGlobalEnabled, sessionCacheKey, sessionId])
 
   useEffect(() => {
     if (!loadRequested) return
@@ -126,15 +216,19 @@ export const useMcpSessionBindings = (
     )
 
     try {
+      let nextBindingId = option.bindingId
+      let nextTools: McpToolView[] = []
       if (option.bindingId) {
         const res = await mcpApi.updateBinding(option.bindingId, { enabled })
         const toolsRes = await mcpApi.listSessionTools(sessionId)
-        setSessionTools(toolsRes.data ?? [])
+        nextTools = toolsRes.data ?? []
+        setSessionTools(nextTools)
         const updatedBinding = res.data
+        nextBindingId = updatedBinding?.id ?? option.bindingId
         setConnectionOptions((current) =>
           current.map((o) =>
             o.connectionId === connectionId
-              ? { ...o, enabled, updating: false, bindingId: updatedBinding?.id ?? o.bindingId }
+              ? { ...o, enabled, updating: false, bindingId: nextBindingId }
               : o,
           ),
         )
@@ -146,14 +240,41 @@ export const useMcpSessionBindings = (
           enabled,
         })
         const toolsRes = await mcpApi.listSessionTools(sessionId)
-        setSessionTools(toolsRes.data ?? [])
+        nextTools = toolsRes.data ?? []
+        setSessionTools(nextTools)
+        nextBindingId = res.data?.id
         setConnectionOptions((current) =>
           current.map((o) =>
             o.connectionId === connectionId
-              ? { ...o, enabled, updating: false, bindingId: res.data?.id }
+              ? { ...o, enabled, updating: false, bindingId: nextBindingId }
               : o,
           ),
         )
+      }
+
+      if (sessionCacheKey) {
+        const cached = sessionMcpCache.get(sessionCacheKey)
+        if (cached) {
+          const nextBindings = cached.bindings.some((b) => b.connectionId === connectionId)
+            ? cached.bindings.map((b) =>
+                b.connectionId === connectionId
+                  ? { ...b, enabled, id: nextBindingId ?? b.id }
+                  : b,
+              )
+            : [
+                ...cached.bindings,
+                {
+                  id: nextBindingId ?? 0,
+                  connectionId,
+                  scopeType: 'session' as const,
+                  scopeId: String(sessionId),
+                  enabled,
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                },
+              ]
+          sessionMcpCache.set(sessionCacheKey, { bindings: nextBindings, tools: nextTools })
+        }
       }
     } catch {
       setConnectionOptions(
@@ -162,7 +283,7 @@ export const useMcpSessionBindings = (
         ),
       )
     }
-  }, [sessionId, isAuthenticated])
+  }, [isAuthenticated, sessionCacheKey, sessionId])
 
   return {
     mcpGlobalEnabled,

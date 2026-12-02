@@ -82,7 +82,7 @@ describe('read_url 同任务正文复用与机读摘要', () => {
       'https://example.com/article',
       expect.objectContaining({
         purpose: 'current',
-        freshness: 'current',
+        freshness: 'default',
         providedContent: expect.objectContaining({ content: '搜索命中的正文内容', kind: 'article', source: 'tavily' }),
       }),
     )
@@ -103,7 +103,7 @@ describe('read_url 同任务正文复用与机读摘要', () => {
     expect(summary).toMatchObject({ source: 'provider', read: 1, readFailed: 0 })
   })
 
-  it('skips reuse when the caller asks for fresh original content', async () => {
+  it('skips reuse and forwards current freshness when the caller asks for fresh original content', async () => {
     seedEvidence()
     const readSpy = jest.spyOn(urlReaderModule, 'readUrlContent').mockResolvedValue(page())
 
@@ -115,11 +115,15 @@ describe('read_url 同任务正文复用与机读摘要', () => {
 
     expect(readSpy).toHaveBeenCalledWith(
       'https://example.com/article',
+      expect.objectContaining({ freshness: 'current' }),
+    )
+    expect(readSpy).toHaveBeenCalledWith(
+      'https://example.com/article',
       expect.not.objectContaining({ providedContent: expect.anything() }),
     )
   })
 
-  it('does not reuse structured bodies, which would otherwise be downgraded to article', async () => {
+  it('reuses structured bodies while preserving structured contentKind', async () => {
     recordReadEvidence(buildSearchEvidenceTaskKey({ sessionId: 1, messageId: 10 }), [
       {
         url: 'https://example.com/table',
@@ -129,7 +133,7 @@ describe('read_url 同任务正文复用与机读摘要', () => {
       },
     ])
     const readSpy = jest.spyOn(urlReaderModule, 'readUrlContent').mockResolvedValue(
-      page({ url: 'https://example.com/table' }),
+      page({ url: 'https://example.com/table', contentKind: 'structured', fallbackUsed: 'provided', engine: 'provided' }),
     )
 
     await new UrlReaderToolHandler({ enabled: true }).handle(
@@ -142,7 +146,15 @@ describe('read_url 同任务正文复用与机读摘要', () => {
       .toMatchObject({ contentKind: 'structured' })
     expect(readSpy).toHaveBeenCalledWith(
       'https://example.com/table',
-      expect.not.objectContaining({ providedContent: expect.anything() }),
+      expect.objectContaining({
+        purpose: 'current',
+        freshness: 'default',
+        providedContent: expect.objectContaining({
+          content: '{"rows":[[1,2]]}',
+          kind: 'structured',
+          source: 'tavily',
+        }),
+      }),
     )
   })
 

@@ -371,6 +371,8 @@ export class DocumentService {
       let wasTruncated = false
       let pdfOutline: PDFOutlineItem[] | null = null
       let ocrFallbackError: string | null = null
+      let actualEmbeddingDimension: number | undefined
+      let reusedFromDocumentId: number | undefined
 
       // 批处理缓冲区
       let batchChunks: (TextChunk | PageAwareTextChunk)[] = []
@@ -399,6 +401,9 @@ export class DocumentService {
             log.error(`Invalid embedding at index ${i}:`, embeddings[i])
             throw new Error(`Invalid embedding at chunk ${batchChunks[i].index}: embedding is missing or empty`)
           }
+        }
+        if (actualEmbeddingDimension === undefined && embeddings[0]?.length) {
+          actualEmbeddingDimension = embeddings[0].length
         }
 
         const vectorItems: VectorItem[] = batchChunks.map((chunk, i) => ({
@@ -439,32 +444,7 @@ export class DocumentService {
           }
         })
 
-        try {
-          await this.prisma.documentChunk.createMany({ data: chunkRecords })
-        } catch (e) {
-          // SQLite 下 createMany 不支持 skipDuplicates；并发/断点续跑时也可能触发唯一键冲突
-          if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
-            for (const record of chunkRecords) {
-              await this.prisma.documentChunk.upsert({
-                where: {
-                  documentId_chunkIndex: { documentId: record.documentId, chunkIndex: record.chunkIndex },
-                },
-                create: record,
-                update: {
-                  content: record.content,
-                  tokenCount: record.tokenCount,
-                  pageNumber: record.pageNumber,
-                  pageStart: record.pageStart,
-                  pageEnd: record.pageEnd,
-                  metadata: record.metadata,
-                  vectorId: record.vectorId,
-                },
-              })
-            }
-          } else {
-            throw e
-          }
-        }
+        await this.persistChunkRecords(chunkRecords)
 
         totalChunksProcessed += batchChunks.length
         batchChunks = []
@@ -477,10 +457,35 @@ export class DocumentService {
         })
       }
 
+      // 相同 owner + contentHash + 同 embedding 模型 + 同分块配置时复用既有向量，避免重复解析与 embedding
+      const reusedSummary =
+        startIndex === 0 && document.contentHash && document.collectionName
+          ? await this.tryReuseExistingDocumentEmbeddings({
+              document,
+              embeddingConfig,
+              chunkingConfig,
+              maxPages,
+              batchSize,
+              checkCanceled,
+              report,
+            })
+          : null
+
+      if (reusedSummary) {
+        totalChunksProcessed = reusedSummary.chunkCount
+        totalPages = reusedSummary.totalPages
+        processedPages = reusedSummary.processedPages
+        totalChars = reusedSummary.totalChars
+        hasPageInfo = reusedSummary.hasPageInfo
+        wasTruncated = reusedSummary.wasTruncated
+        actualEmbeddingDimension = reusedSummary.embeddingDimension
+        reusedFromDocumentId = reusedSummary.reusedFromDocumentId
+      }
+
       // 检查文档类型是否支持流式处理（目前只有 PDF 支持）
       const isPdf = document.mimeType === 'application/pdf'
 
-      if (isPdf) {
+      if (!reusedSummary && isPdf) {
         // 使用流式处理 PDF
         await report({ stage: 'parsing', progress: 10, message: '正在流式解析文档...' })
 
@@ -547,7 +552,7 @@ export class DocumentService {
         if (Array.isArray(streamResult.outline)) {
           pdfOutline = streamResult.outline as PDFOutlineItem[]
         }
-      } else {
+      } else if (!reusedSummary) {
         // 非 PDF 使用传统全量加载
         await report({ stage: 'parsing', progress: 10, message: '正在解析文档...' })
         const contents = await loadDocument(document.filePath, document.mimeType)
@@ -782,6 +787,12 @@ export class DocumentService {
           truncated: wasTruncated,
           maxPagesLimit: wasTruncated ? maxPages : undefined,
           hasPageInfo,
+          embeddingEngine: embeddingConfig.engine,
+          embeddingModel: embeddingConfig.model,
+          embeddingDimension: actualEmbeddingDimension ?? this.embeddingService.getDimension(),
+          chunkSize: chunkingConfig.chunkSize,
+          chunkOverlap: chunkingConfig.chunkOverlap,
+          ...(reusedFromDocumentId !== undefined ? { reusedFromDocumentId } : {}),
         }),
       })
 
@@ -1270,6 +1281,315 @@ export class DocumentService {
         })
       }
     }
+  }
+
+  private decodeStoredVector(raw: unknown): number[] | null {
+    if (Array.isArray(raw)) {
+      if (raw.length > 0 && raw.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+        return raw as number[]
+      }
+      return null
+    }
+    if (Buffer.isBuffer(raw) || raw instanceof Uint8Array) {
+      const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+      if (buf.byteLength === 0 || buf.byteLength % 4 !== 0) return null
+      const view = new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4)
+      return view.length > 0 ? Array.from(view) : null
+    }
+    if (typeof raw === 'string') {
+      try {
+        const parsed = JSON.parse(raw)
+        if (
+          Array.isArray(parsed) &&
+          parsed.length > 0 &&
+          parsed.every((n) => typeof n === 'number' && Number.isFinite(n))
+        ) {
+          return parsed as number[]
+        }
+      } catch {
+        return null
+      }
+    }
+    return null
+  }
+
+  private async persistChunkRecords(
+    chunkRecords: Array<{
+      documentId: number
+      chunkIndex: number
+      content: string
+      tokenCount: number
+      pageNumber: number | null
+      pageStart: number | null
+      pageEnd: number | null
+      metadata: string
+      vectorId: string
+    }>,
+  ): Promise<void> {
+    if (chunkRecords.length === 0) return
+    const BATCH_LIMIT = 200
+    for (let offset = 0; offset < chunkRecords.length; offset += BATCH_LIMIT) {
+      const slice = chunkRecords.slice(offset, offset + BATCH_LIMIT)
+      try {
+        await this.prisma.documentChunk.createMany({ data: slice })
+      } catch (e) {
+        // SQLite 下 createMany 不支持 skipDuplicates；并发/断点续跑时也可能触发唯一键冲突
+        if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+          for (const record of slice) {
+            await this.prisma.documentChunk.upsert({
+              where: {
+                documentId_chunkIndex: { documentId: record.documentId, chunkIndex: record.chunkIndex },
+              },
+              create: record,
+              update: {
+                content: record.content,
+                tokenCount: record.tokenCount,
+                pageNumber: record.pageNumber,
+                pageStart: record.pageStart,
+                pageEnd: record.pageEnd,
+                metadata: record.metadata,
+                vectorId: record.vectorId,
+              },
+            })
+          }
+        } else {
+          throw e
+        }
+      }
+    }
+  }
+
+  private async readCollectionVectors(
+    collectionName: string,
+    vectorIds: string[],
+  ): Promise<Map<string, number[]> | null> {
+    if (vectorIds.length === 0) return null
+    const clientAny = this.vectorDB as any
+
+    if (typeof clientAny.getCollectionVectors === 'function') {
+      const raw = await clientAny.getCollectionVectors(collectionName, vectorIds)
+      if (raw instanceof Map) {
+        const result = new Map<string, number[]>()
+        for (const [k, v] of raw.entries()) {
+          const decoded = this.decodeStoredVector(v)
+          if (decoded) result.set(k, decoded)
+        }
+        return result
+      }
+      if (raw && typeof raw === 'object') {
+        const result = new Map<string, number[]>()
+        for (const [k, v] of Object.entries(raw)) {
+          const decoded = this.decodeStoredVector(v)
+          if (decoded) result.set(k, decoded)
+        }
+        return result
+      }
+      return null
+    }
+
+    const dataPath = typeof clientAny.getDataPath === 'function' ? clientAny.getDataPath() : null
+    if (!dataPath || typeof dataPath !== 'string') return null
+
+    const tableName = `vec_${collectionName.replace(/[^a-zA-Z0-9_]/g, '_')}`
+    let db: any = null
+    try {
+      const mod: any = await import('better-sqlite3')
+      const Database = mod?.default ?? mod
+      db = new Database(dataPath, { readonly: true, fileMustExist: true })
+      const exists = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name = ?")
+        .get(tableName)
+      if (!exists) return null
+
+      const result = new Map<string, number[]>()
+      const QUERY_BATCH = 500
+      for (let offset = 0; offset < vectorIds.length; offset += QUERY_BATCH) {
+        const batchIds = vectorIds.slice(offset, offset + QUERY_BATCH)
+        const placeholders = batchIds.map(() => '?').join(',')
+        const rows = db
+          .prepare(`SELECT id, vector FROM "${tableName}" WHERE id IN (${placeholders})`)
+          .all(...batchIds) as Array<{ id: string; vector: unknown }>
+        for (const row of rows) {
+          const decoded = this.decodeStoredVector(row.vector)
+          if (decoded) result.set(row.id, decoded)
+        }
+      }
+      return result
+    } catch (error) {
+      log.debug('[DocumentService] Donor vector read failed, falling back to regular embedding', {
+        collectionName,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      return null
+    } finally {
+      try {
+        db?.close?.()
+      } catch {}
+    }
+  }
+
+  private async tryReuseExistingDocumentEmbeddings(params: {
+    document: Document
+    embeddingConfig: EmbeddingConfig
+    chunkingConfig: { chunkSize: number; chunkOverlap: number }
+    maxPages: number
+    batchSize: number
+    checkCanceled: () => Promise<void>
+    report: (progress: ProcessingProgress) => Promise<void>
+  }): Promise<{
+    chunkCount: number
+    totalPages: number
+    processedPages: number
+    totalChars: number
+    hasPageInfo: boolean
+    wasTruncated: boolean
+    embeddingDimension: number
+    reusedFromDocumentId: number
+  } | null> {
+    const { document, embeddingConfig, chunkingConfig, maxPages, batchSize, checkCanceled, report } = params
+    if (!document.contentHash || !document.collectionName) return null
+
+    const ownerWhere =
+      document.userId != null
+        ? { userId: document.userId }
+        : document.anonymousKey
+          ? { anonymousKey: document.anonymousKey, userId: null }
+          : null
+    if (!ownerWhere) return null
+
+    const donors = await this.prisma.document.findMany({
+      where: {
+        id: { not: document.id },
+        contentHash: document.contentHash,
+        status: 'ready',
+        chunkCount: { gt: 0 },
+        collectionName: { not: null },
+        ...ownerWhere,
+      },
+      orderBy: [{ processingFinishedAt: 'desc' }, { id: 'desc' }],
+      take: 10,
+      select: {
+        id: true,
+        collectionName: true,
+        chunkCount: true,
+        metadata: true,
+      },
+    })
+    if (donors.length === 0) return null
+
+    const expectedConfigDimension = this.embeddingService.getDimension()
+
+    for (const donor of donors) {
+      if (!donor.collectionName) continue
+      const donorMeta = this.safeParseMetadata(donor.metadata)
+      if (donorMeta.embeddingEngine !== embeddingConfig.engine) continue
+      if (donorMeta.embeddingModel !== embeddingConfig.model) continue
+      if (donorMeta.chunkSize !== chunkingConfig.chunkSize) continue
+      if (donorMeta.chunkOverlap !== chunkingConfig.chunkOverlap) continue
+      if (
+        typeof donorMeta.embeddingConfigDimension === 'number' &&
+        expectedConfigDimension > 0 &&
+        donorMeta.embeddingConfigDimension !== expectedConfigDimension
+      ) {
+        continue
+      }
+
+      const donorTruncated = donorMeta.truncated === true
+      if (donorTruncated && donorMeta.maxPagesLimit !== maxPages) continue
+      if (!donorTruncated && typeof donorMeta.pageCount === 'number' && donorMeta.pageCount > maxPages) {
+        continue
+      }
+
+      await checkCanceled()
+      const donorChunks = await this.prisma.documentChunk.findMany({
+        where: { documentId: donor.id },
+        orderBy: { chunkIndex: 'asc' },
+      })
+      if (donorChunks.length === 0) continue
+      if (typeof donor.chunkCount === 'number' && donor.chunkCount > 0 && donorChunks.length !== donor.chunkCount) {
+        continue
+      }
+
+      const vectorIds = donorChunks.map((chunk) => chunk.vectorId || `${donor.id}_${chunk.chunkIndex}`)
+      const vectorMap = await this.readCollectionVectors(donor.collectionName, vectorIds)
+      if (!vectorMap) continue
+
+      const recordedDim =
+        typeof donorMeta.embeddingDimension === 'number' && donorMeta.embeddingDimension > 0
+          ? donorMeta.embeddingDimension
+          : null
+      let resolvedDim = recordedDim
+      let validVectors = true
+      const vectors: number[][] = []
+      for (const vectorId of vectorIds) {
+        const vec = vectorMap.get(vectorId)
+        if (!vec || vec.length === 0) {
+          validVectors = false
+          break
+        }
+        if (resolvedDim === null) {
+          resolvedDim = vec.length
+        } else if (vec.length !== resolvedDim) {
+          validVectors = false
+          break
+        }
+        vectors.push(vec)
+      }
+      if (!validVectors || !resolvedDim) continue
+
+      await report({
+        stage: 'storing',
+        progress: 60,
+        message: `复用已有同模型向量缓存 (${donorChunks.length} 块)...`,
+      })
+
+      const vectorStep = Math.max(50, batchSize)
+      for (let offset = 0; offset < donorChunks.length; offset += vectorStep) {
+        await checkCanceled()
+        const sliceChunks = donorChunks.slice(offset, offset + vectorStep)
+        const items: VectorItem[] = sliceChunks.map((chunk, idx) => {
+          const chunkMeta = this.safeParseMetadata(chunk.metadata)
+          return {
+            id: `${document.id}_${chunk.chunkIndex}`,
+            text: chunk.content,
+            vector: vectors[offset + idx],
+            metadata: {
+              ...chunkMeta,
+              documentId: document.id,
+              chunkIndex: chunk.chunkIndex,
+            },
+          }
+        })
+        await this.vectorDB.insert(document.collectionName, items)
+      }
+
+      const chunkRecords = donorChunks.map((chunk) => ({
+        documentId: document.id,
+        chunkIndex: chunk.chunkIndex,
+        content: chunk.content,
+        tokenCount: chunk.tokenCount,
+        pageNumber: chunk.pageNumber,
+        pageStart: chunk.pageStart,
+        pageEnd: chunk.pageEnd,
+        metadata: chunk.metadata || '{}',
+        vectorId: `${document.id}_${chunk.chunkIndex}`,
+      }))
+      await this.persistChunkRecords(chunkRecords)
+
+      const fallbackChars = donorChunks.reduce((sum, c) => sum + c.content.length, 0)
+      return {
+        chunkCount: donorChunks.length,
+        totalPages: typeof donorMeta.pageCount === 'number' ? donorMeta.pageCount : 0,
+        processedPages: typeof donorMeta.processedPages === 'number' ? donorMeta.processedPages : 0,
+        totalChars: typeof donorMeta.charCount === 'number' ? donorMeta.charCount : fallbackChars,
+        hasPageInfo: typeof donorMeta.hasPageInfo === 'boolean' ? donorMeta.hasPageInfo : false,
+        wasTruncated: donorTruncated,
+        embeddingDimension: resolvedDim,
+        reusedFromDocumentId: donor.id,
+      }
+    }
+
+    return null
   }
 
   private resolveChunkingConfig(document: Document): {

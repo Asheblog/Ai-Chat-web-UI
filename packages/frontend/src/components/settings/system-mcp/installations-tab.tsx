@@ -8,6 +8,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useToast } from '@/components/ui/use-toast'
 import { McpListHeader, McpEmptyState, McpFormPanel, McpField, McpSelectField, McpInlineWarning } from './mcp-ui'
 import { InstallationRequiredEnv } from './installation-required-env'
+import { useMcpTabCache } from './mcp-tab-cache'
 import * as mcpApi from '@/features/mcp/api'
 import type { McpInstallation } from '@/types'
 import { Package, Pencil } from 'lucide-react'
@@ -30,6 +31,7 @@ const EMPTY_FORM: FormState = {
 
 export function InstallationsTab() {
   const { toast } = useToast()
+  const tabCache = useMcpTabCache()
   const [items, setItems] = useState<McpInstallation[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -38,15 +40,15 @@ export function InstallationsTab() {
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [saving, setSaving] = useState(false)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     setLoading(true); setError(null)
     try {
-      const res = await mcpApi.listInstallations()
+      const res = await tabCache.listInstallations({ force })
       setItems(res.data ?? [])
     } catch (err: any) {
       setError(err?.response?.data?.error || err?.message || '加载失败')
     } finally { setLoading(false) }
-  }, [])
+  }, [tabCache])
 
   useEffect(() => { load() }, [load])
 
@@ -90,7 +92,7 @@ export function InstallationsTab() {
         await mcpApi.createInstallation(payload as any)
         toast({ title: '安装模板已创建' })
       }
-      setShowForm(false); load()
+      setShowForm(false); load(true)
     } catch (err: any) {
       toast({ title: editId ? '更新失败' : '创建失败', description: err?.response?.data?.error || err.message, variant: 'destructive' })
     } finally { setSaving(false) }

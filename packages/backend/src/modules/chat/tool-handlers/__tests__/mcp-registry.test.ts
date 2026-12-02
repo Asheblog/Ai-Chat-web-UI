@@ -1,6 +1,7 @@
 import { ToolHandlerRegistry } from '../registry'
 import { McpToolAdapter } from '../../../../services/mcp/mcp-tool-adapter'
 import type { McpService } from '../../../../services/mcp/mcp-service'
+import { createSkillRegistry } from '../../../skills/skill-registry'
 
 describe('ToolHandlerRegistry with McpToolAdapter', () => {
   it('registers McpToolAdapter and exposes meta-tools + pinned tools', async () => {
@@ -63,5 +64,57 @@ describe('ToolHandlerRegistry with McpToolAdapter', () => {
 
     expect(result).not.toBeNull()
     expect(result!.toolName).toBe('mcp_search_tools')
+  })
+
+  it('createSkillRegistry returns deterministically sorted tool definitions and passes orderBy to skill.findMany', async () => {
+    const mcpService = {
+      listToolsForSession: jest.fn().mockResolvedValue([
+        {
+          name: 'mcp_2_zeta', originalName: 'zeta', connectionId: 2,
+          description: 'Zeta', inputSchema: { type: 'object', properties: {} },
+          pinned: true, toolSetRevision: 1,
+        },
+        {
+          name: 'mcp_1_alpha', originalName: 'alpha', connectionId: 1,
+          description: 'Alpha', inputSchema: { type: 'object', properties: {} },
+          pinned: true, toolSetRevision: 1,
+        },
+      ]),
+      callTool: jest.fn(),
+      searchTools: jest.fn().mockResolvedValue([]),
+      getToolDetail: jest.fn().mockResolvedValue({}),
+    } as unknown as jest.Mocked<McpService>
+
+    const prisma = {
+      skill: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      skillBinding: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+    }
+
+    const registry = await createSkillRegistry({
+      prisma: prisma as any,
+      builtins: {
+        urlReader: { enabled: true },
+        webSearch: { enabled: true, engines: ['tavily'], apiKeys: { tavily: 'k' } } as any,
+      },
+      requestedSkills: {
+        builtin: ['web-search', 'url-reader'],
+        enabled: [{ skillId: 1, versionId: 1 }],
+      },
+      sessionId: 42,
+      mcpService,
+    })
+
+    expect(prisma.skill.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderBy: [{ slug: 'asc' }, { id: 'asc' }],
+      }),
+    )
+
+    const names = registry.getToolDefinitions().map((d) => d.function.name)
+    expect(names).toEqual([...names].sort((a, b) => (a === b ? 0 : a < b ? -1 : 1)))
   })
 })

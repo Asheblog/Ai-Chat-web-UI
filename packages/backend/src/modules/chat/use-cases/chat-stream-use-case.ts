@@ -43,6 +43,11 @@ import {
   extractUsageNumbers,
 } from '../../../agent-runtime/stream-utils';
 import {
+  extractCacheMetrics,
+  normalizeProviderUsagePayload,
+  readUsageNumbers,
+} from '../../../agent-runtime/usage-numbers';
+import {
   type ReasoningCompatibilityService,
   type AttemptTracker,
   type ReasoningProtocol,
@@ -928,7 +933,7 @@ export const createChatStreamHandler = (deps: ChatStreamRoutesDeps) => {
       // 提前记录是否已收到厂商 usage（优先使用）
       let providerUsageSeen = false as boolean;
       let providerUsageSnapshot: any = null;
-      // DeepSeek 缓存命中统计
+      // 全厂商缓存命中统计
       let promptCacheHitTokens = 0 as number;
       let promptCacheMissTokens = 0 as number;
       // 兜底：在结束前可统计 completion_tokens
@@ -936,11 +941,13 @@ export const createChatStreamHandler = (deps: ChatStreamRoutesDeps) => {
       const encoder = new TextEncoder();
       const extractCacheHitNumbers = (u: any): { hit: number; miss: number } => {
         try {
-          const hit = Number(u?.prompt_cache_hit_tokens ?? 0) || 0
-          const miss = Number(u?.prompt_cache_miss_tokens ?? 0) || 0
-          return { hit, miss }
+          const metrics = extractCacheMetrics(u);
+          return {
+            hit: metrics.prompt_cache_hit_tokens ?? 0,
+            miss: metrics.prompt_cache_miss_tokens ?? 0,
+          };
         } catch {
-          return { hit: 0, miss: 0 }
+          return { hit: 0, miss: 0 };
         }
       };
       let assistantProgressLastPersistAt = 0;
@@ -1182,14 +1189,15 @@ export const createChatStreamHandler = (deps: ChatStreamRoutesDeps) => {
             appendReasoning(fallbackResult.reasoning);
 
             if (fallbackResult.usage) {
+              const normalizedFallbackUsage = normalizeProviderUsagePayload(fallbackResult.usage) ?? fallbackResult.usage;
               providerUsageSeen = true;
-              providerUsageSnapshot = fallbackResult.usage;
-              const cacheHit = extractCacheHitNumbers(fallbackResult.usage);
+              providerUsageSnapshot = normalizedFallbackUsage;
+              const cacheHit = extractCacheHitNumbers(normalizedFallbackUsage);
               promptCacheHitTokens = cacheHit.hit;
               promptCacheMissTokens = cacheHit.miss;
-              traceMetadataExtras.finalUsage = fallbackResult.usage;
+              traceMetadataExtras.finalUsage = normalizedFallbackUsage;
               traceMetadataExtras.providerUsageSource = 'fallback_non_stream';
-              const usageEvent = `data: ${JSON.stringify({ type: 'usage', usage: fallbackResult.usage })}\n\n`;
+              const usageEvent = `data: ${JSON.stringify({ type: 'usage', usage: normalizedFallbackUsage })}\n\n`;
               emitter.enqueue(usageEvent);
             }
 
@@ -1294,6 +1302,8 @@ export const createChatStreamHandler = (deps: ChatStreamRoutesDeps) => {
                 completionTokens: fallbackUsageNumbers.completion,
                 totalTokens: fallbackUsageNumbers.total,
                 contextLimit,
+                promptCacheHitTokens,
+                promptCacheMissTokens,
               },
               model: session.modelRawId,
               provider: providerHost ?? undefined,
@@ -1721,14 +1731,10 @@ export const createChatStreamHandler = (deps: ChatStreamRoutesDeps) => {
 
 	                  if (responsesEvent.kind === 'done') {
 	                    if (USAGE_EMIT && responsesEvent.usage) {
-	                      const usagePayload = responsesEvent.usage
-	                      const n = (u: any) => ({
-	                        prompt: Number(u?.prompt_tokens ?? u?.input_tokens ?? 0) || 0,
-	                        completion: Number(u?.completion_tokens ?? u?.output_tokens ?? 0) || 0,
-	                        total: Number(u?.total_tokens ?? 0) || 0,
-	                      })
-	                      const nn = n(usagePayload)
-	                      const valid = nn.prompt > 0 || nn.completion > 0 || nn.total > 0
+	                      const usagePayload =
+	                        normalizeProviderUsagePayload(responsesEvent.usage) ?? responsesEvent.usage
+	                      const nn = readUsageNumbers(usagePayload)
+	                      const valid = Boolean(nn && (nn.prompt > 0 || nn.completion > 0 || nn.total > 0))
 	                      if (valid) {
 	                        providerUsageSeen = true
 	                        providerUsageSnapshot = usagePayload
@@ -1824,27 +1830,24 @@ export const createChatStreamHandler = (deps: ChatStreamRoutesDeps) => {
                 // 厂商 usage 透传（优先级更高）
                 if (USAGE_EMIT && parsed.usage) {
                   // 仅当厂商 usage 含有效数值时，才标记为已接收，避免空对象/全0 覆盖本地估算
-                  const n = (u: any) => ({
-                    prompt: Number(u?.prompt_tokens ?? u?.input_tokens ?? 0) || 0,
-                    completion: Number(u?.completion_tokens ?? u?.output_tokens ?? 0) || 0,
-                    total: Number(u?.total_tokens ?? 0) || 0,
-                  });
-                  const nn = n(parsed.usage);
-                  const valid = (nn.prompt > 0) || (nn.completion > 0) || (nn.total > 0);
+                  const normalizedUsage =
+                    normalizeProviderUsagePayload(parsed.usage) ?? parsed.usage;
+                  const nn = readUsageNumbers(normalizedUsage);
+                  const valid = Boolean(nn && (nn.prompt > 0 || nn.completion > 0 || nn.total > 0));
                   if (valid) {
                     providerUsageSeen = true;
-                    providerUsageSnapshot = parsed.usage;
-                    const cacheHit = extractCacheHitNumbers(parsed.usage);
+                    providerUsageSnapshot = normalizedUsage;
+                    const cacheHit = extractCacheHitNumbers(normalizedUsage);
                     promptCacheHitTokens = cacheHit.hit;
                     promptCacheMissTokens = cacheHit.miss;
-                    traceMetadataExtras.finalUsage = parsed.usage;
+                    traceMetadataExtras.finalUsage = normalizedUsage;
                     traceMetadataExtras.providerUsageSource = 'provider';
                   }
                   if (!providerFirstUsageAt) providerFirstUsageAt = now;
                   providerUsageEvents += 1;
                   const providerUsageEvent = `data: ${JSON.stringify({
                     type: 'usage',
-                    usage: parsed.usage,
+                    usage: normalizedUsage,
                   })}\n\n`;
                   safeEnqueue(providerUsageEvent);
                 }
@@ -2054,6 +2057,7 @@ export const createChatStreamHandler = (deps: ChatStreamRoutesDeps) => {
                   0,
                   usageResult.finalUsage.contextLimit - usageResult.finalUsage.prompt,
                 ),
+                ...extractCacheMetrics(providerUsageSnapshot),
               };
               traceMetadataExtras.providerUsageSource = usageResult.providerUsageSource;
 

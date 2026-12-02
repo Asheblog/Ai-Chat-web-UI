@@ -7,6 +7,7 @@ import {
   consumeSharedText,
   extractSharedTextFromUrl,
   isShareIntoUrl,
+  MAX_CONSUMED_INITIAL_DEEP_LINKS,
   takeInitialDeepLinkText,
 } from "./share-payload";
 
@@ -63,7 +64,13 @@ export function useIncomingSharedText(onSharedText: (text: string) => void) {
           return;
         }
 
-        deliver(takeInitialDeepLinkText(initialUrl, consumedInitialDeepLinks));
+        deliver(
+          takeInitialDeepLinkText(
+            initialUrl,
+            consumedInitialDeepLinks,
+            MAX_CONSUMED_INITIAL_DEEP_LINKS,
+          ),
+        );
       })
       .catch(() => {});
 

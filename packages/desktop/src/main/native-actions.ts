@@ -7,7 +7,7 @@ import {
   shell,
   type BrowserWindow,
 } from "electron";
-import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { PickedFile, SaveFileResult } from "../shared/ipc-contract";
 import type { ApiProxy } from "./api-proxy";
@@ -18,6 +18,7 @@ const MAX_PICKED_IMAGE_COUNT = 16;
 const MAX_PICKED_DOCUMENT_BYTES = 100 * 1024 * 1024;
 const MAX_APPROVED_PATHS = 500;
 const MAX_DATA_URL_BYTES = 50 * 1024 * 1024;
+export const MAX_REMOTE_SAVE_BYTES = 256 * 1024 * 1024;
 const REMOTE_IMAGE_TIMEOUT_MS = 30_000;
 
 type RemoteAsset = { profileId: string; endpoint: string; url: string };
@@ -134,6 +135,79 @@ async function writeBufferAtomic(targetPath: string, data: Uint8Array): Promise<
   }
 }
 
+class RemoteFileSizeLimitError extends Error {
+  constructor(maxBytes: number) {
+    const maxMb = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
+    super(`文件体积超过桌面端保存上限（${maxMb} MB）。`);
+    this.name = "RemoteFileSizeLimitError";
+  }
+}
+
+async function streamResponseToFileAtomic(
+  response: Response,
+  targetPath: string,
+  maxBytes: number,
+): Promise<void> {
+  const contentLengthHeader = response.headers.get("Content-Length");
+  const declaredLength = contentLengthHeader ? Number(contentLengthHeader) : Number.NaN;
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    await response.body?.cancel().catch(() => {});
+    throw new RemoteFileSizeLimitError(maxBytes);
+  }
+
+  if (!response.body) {
+    const arrayBuffer = await response.arrayBuffer();
+    if (arrayBuffer.byteLength > maxBytes) {
+      throw new RemoteFileSizeLimitError(maxBytes);
+    }
+    await writeBufferAtomic(targetPath, new Uint8Array(arrayBuffer));
+    return;
+  }
+
+  const tempPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  const reader = response.body.getReader();
+  const handle = await open(tempPath, "w");
+  let totalBytes = 0;
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new RemoteFileSizeLimitError(maxBytes);
+      }
+
+      let offset = 0;
+      while (offset < value.byteLength) {
+        const { bytesWritten } = await handle.write(value, offset, value.byteLength - offset);
+        if (bytesWritten <= 0) {
+          throw new Error("写入本地文件失败。");
+        }
+        offset += bytesWritten;
+      }
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    await handle.close().catch(() => {});
+    await unlink(tempPath).catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+
+  try {
+    await handle.close();
+    await rename(tempPath, targetPath);
+  } catch (error) {
+    await unlink(tempPath).catch(() => {});
+    throw error;
+  }
+}
+
 function decodeDataUrlToBuffer(dataUrl: string): Buffer | null {
   if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:")) return null;
   const commaIndex = dataUrl.indexOf(",");
@@ -162,6 +236,7 @@ function decodeDataUrlToBuffer(dataUrl: string): Buffer | null {
 export type NativeActionsDeps = {
   getWindow: () => BrowserWindow | null;
   apiProxy: Pick<ApiProxy, "fetchMedia">;
+  maxRemoteSaveBytes?: number;
 };
 
 export interface NativeActions {
@@ -184,6 +259,12 @@ export interface NativeActions {
 
 export function createNativeActions(deps: NativeActionsDeps): NativeActions {
   const approvedFilePaths = new Set<string>();
+  const maxRemoteSaveBytes =
+    typeof deps.maxRemoteSaveBytes === "number" &&
+    Number.isFinite(deps.maxRemoteSaveBytes) &&
+    deps.maxRemoteSaveBytes > 0
+      ? Math.floor(deps.maxRemoteSaveBytes)
+      : MAX_REMOTE_SAVE_BYTES;
 
   const approvePath = (filePath: string): string => {
     const resolved = path.resolve(filePath);
@@ -394,6 +475,16 @@ export function createNativeActions(deps: NativeActionsDeps): NativeActions {
         return { ok: false, message: `下载失败，服务端返回 ${response.status}。` };
       }
 
+      const contentLengthHeader = response.headers.get("Content-Length");
+      const declaredLength = contentLengthHeader ? Number(contentLengthHeader) : Number.NaN;
+      if (Number.isFinite(declaredLength) && declaredLength > maxRemoteSaveBytes) {
+        await response.body?.cancel().catch(() => {});
+        return {
+          ok: false,
+          message: new RemoteFileSizeLimitError(maxRemoteSaveBytes).message,
+        };
+      }
+
       const win = deps.getWindow();
       const saveOptions: Electron.SaveDialogOptions = {
         title: "保存文件",
@@ -409,8 +500,7 @@ export function createNativeActions(deps: NativeActionsDeps): NativeActions {
       }
 
       try {
-        const arrayBuffer = await response.arrayBuffer();
-        await writeBufferAtomic(dialogResult.filePath, new Uint8Array(arrayBuffer));
+        await streamResponseToFileAtomic(response, dialogResult.filePath, maxRemoteSaveBytes);
         return { ok: true, filePath: dialogResult.filePath };
       } catch (error) {
         return {

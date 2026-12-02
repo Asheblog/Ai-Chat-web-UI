@@ -57,7 +57,7 @@ export class ModelResolverService {
 
     const cached = await this.repository.findCachedModel(cleanModelId)
 
-    if (cached?.connection && cached.rawId) {
+    if (cached?.connection && cached.connection.enable !== false && cached.rawId) {
       if (!isSupportedProvider(cached.connection.provider)) return null
       return {
         connection: cached.connection,

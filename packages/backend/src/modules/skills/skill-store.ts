@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@prisma/client'
+import { createInFlightDeduper } from '@aichat/shared/cache-utils'
 import { fallbackLicenseInfo, type SkillLicensePolicy } from './skill-license'
 
 export interface CuratedSkillSource {
@@ -242,12 +243,20 @@ export const CURATED_SKILL_SOURCES: CuratedSkillSource[] = [
 
 type CachedCatalog = {
   refreshedAt: number
+  expiresAt: number
   items: SkillStoreItem[]
   sourceStatuses: Record<string, 'live' | 'fallback'>
 }
 
 const CACHE_TTL_MS = 20 * 60 * 1000
+const FALLBACK_CACHE_TTL_MS = 30 * 1000
 let memoryCache: CachedCatalog | null = null
+const catalogDeduper = createInFlightDeduper<string, CachedCatalog>()
+
+export function clearSkillStoreCache(): void {
+  memoryCache = null
+  catalogDeduper.clear()
+}
 
 function githubHeaders(token?: string | null): Record<string, string> {
   const headers: Record<string, string> = {
@@ -326,8 +335,11 @@ async function buildCatalog(token?: string | null): Promise<CachedCatalog> {
   CURATED_SKILL_SOURCES.forEach((source, index) => {
     sourceStatuses[source.key] = results[index].status
   })
+  const hasFallback = Object.values(sourceStatuses).some((status) => status === 'fallback')
+  const refreshedAt = Date.now()
   return {
-    refreshedAt: Date.now(),
+    refreshedAt,
+    expiresAt: refreshedAt + (hasFallback ? FALLBACK_CACHE_TTL_MS : CACHE_TTL_MS),
     items,
     sourceStatuses,
   }
@@ -335,11 +347,17 @@ async function buildCatalog(token?: string | null): Promise<CachedCatalog> {
 
 async function loadCatalog(refresh = false): Promise<CachedCatalog> {
   const now = Date.now()
-  if (!refresh && memoryCache && now - memoryCache.refreshedAt < CACHE_TTL_MS) {
+  if (!refresh && memoryCache && now < memoryCache.expiresAt) {
     return memoryCache
   }
-  memoryCache = await buildCatalog(process.env.GITHUB_SKILL_TOKEN || null)
-  return memoryCache
+  return catalogDeduper.run('catalog', async () => {
+    if (!refresh && memoryCache && Date.now() < memoryCache.expiresAt) {
+      return memoryCache
+    }
+    const next = await buildCatalog(process.env.GITHUB_SKILL_TOKEN || null)
+    memoryCache = next
+    return next
+  })
 }
 
 export async function listSkillStoreCatalog(input?: {

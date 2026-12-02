@@ -79,10 +79,12 @@ export function buildToolRequest(params: {
   schema: ToolSchema
   provider?: string
   stream?: boolean
+  toolsEnabled?: boolean
 }): { body: any; messages: any[]; textPromptAdded: boolean } {
+  const toolsEnabled = params.toolsEnabled !== false
   const { messages, textPromptAdded } =
     params.schema === 'text'
-      ? injectTextProtocolPrompt(params.messages, params.toolDefinitions)
+      ? injectTextProtocolPrompt(params.messages, toolsEnabled ? params.toolDefinitions : [])
       : { messages: params.messages, textPromptAdded: false }
 
   const base = convertOpenAIReasoningPayload({
@@ -99,17 +101,17 @@ export function buildToolRequest(params: {
   delete base.tool_schema
   delete base.toolSchema
 
-  // 无工具定义时不得下发空 tools/functions：停止工具与预算收尾轮走这条路径
+  // 存在工具定义时保留 tools/functions 稳定前缀：收尾禁工具轮通过 tool_choice: 'none' 禁止调用而非移除 tools，避免击穿前缀缓存
   if (params.toolDefinitions.length > 0) {
     if (params.schema === 'functions') {
       base.functions = params.toolDefinitions.map((tool) => tool.function)
-      base.function_call = 'auto'
+      base.function_call = toolsEnabled ? 'auto' : 'none'
     } else if (params.schema === 'tools') {
       const adapter = resolveToolProviderAdapter(params.provider)
       const toolPayload = adapter(params.toolDefinitions)
       Object.assign(base, toolPayload)
-      if (base.tools && typeof base.tool_choice === 'undefined') {
-        base.tool_choice = 'auto'
+      if (base.tools) {
+        base.tool_choice = toolsEnabled ? (typeof base.tool_choice === 'undefined' ? 'auto' : base.tool_choice) : 'none'
       }
     }
   }

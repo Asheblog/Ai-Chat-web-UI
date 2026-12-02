@@ -502,7 +502,7 @@ export const buildRenderCacheEntry = (
   },
 ): MessageRenderCacheEntry => ({
   contentHtml: payload.contentHtml ?? null,
-  reasoningHtml: payload.reasoningHtml ?? null,
+  ...(typeof payload.reasoningHtml === 'string' ? { reasoningHtml: payload.reasoningHtml } : {}),
   contentVersion: payload.contentVersion ?? body.version,
   reasoningVersion: payload.reasoningVersion ?? body.reasoningVersion,
   updatedAt: Date.now(),

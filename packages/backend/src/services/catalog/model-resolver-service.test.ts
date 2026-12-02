@@ -249,4 +249,38 @@ describe('ModelResolverService', () => {
 
     expect(result).toBeNull()
   })
+
+  test('skips disabled cached connection and resolves enabled fallback or returns null', async () => {
+    const disabledGroup = buildGroup({ id: 1, enable: false })
+    const enabledGroup = buildGroup({ id: 2, enable: true, credentialId: 20 })
+    const repository = createRepository({
+      groups: [disabledGroup, enabledGroup],
+      catalog: [
+        {
+          modelId: 'gpt-4o',
+          rawId: 'gpt-4o',
+          connectionId: 1,
+          connection: disabledGroup,
+        },
+      ],
+    })
+    const service = buildService(repository)
+
+    const result = await service.resolveModelIdForUser(1, 'gpt-4o')
+    expect(result?.connection.id).toBe(2)
+
+    const onlyDisabledRepo = createRepository({
+      groups: [disabledGroup],
+      catalog: [
+        {
+          modelId: 'gpt-4o',
+          rawId: 'gpt-4o',
+          connectionId: 1,
+          connection: disabledGroup,
+        },
+      ],
+    })
+    const service2 = buildService(onlyDisabledRepo)
+    expect(await service2.resolveModelIdForUser(1, 'gpt-4o')).toBeNull()
+  })
 })

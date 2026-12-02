@@ -61,7 +61,10 @@ describe("MobileApiClient", () => {
     vi.stubGlobal("fetch", fetchMock);
     const client = new MobileApiClient({ endpoint: "https://chat.example.com", getToken: () => "private" });
 
-    for (const data of responses) await expect(client.getBranding()).resolves.toEqual(data);
+    for (const data of responses) {
+      client.clearCache();
+      await expect(client.getBranding()).resolves.toEqual(data);
+    }
     expect(fetchMock).toHaveBeenCalledWith(
       "https://chat.example.com/api/settings/branding",
       expect.objectContaining({ headers: { Accept: "application/json" } }),
@@ -1473,6 +1476,80 @@ describe("MobileApiClient", () => {
         ),
       );
       await oldRefresh;
+    });
+
+    it("caches metadata reads with 30s TTL + in-flight dedup and invalidates on writes/auth boundaries", async () => {
+      let nowMs = 5_000;
+      const kbGate = Promise.withResolvers<Response>();
+      const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.endsWith("/api/knowledge-bases")) {
+          return kbGate.promise;
+        }
+        if (url.includes("/api/skills/session-options")) {
+          return new Response(JSON.stringify({ success: true, data: { items: [{ id: 1, slug: "skill-1" }] } }));
+        }
+        if (url.includes("/api/mcp/sessions/")) {
+          return new Response(JSON.stringify({ success: true, data: [{ name: "mcp-1" }] }));
+        }
+        if (url.endsWith("/api/settings/personal") && method === "PUT") {
+          return new Response(JSON.stringify({ success: true, data: { personal_prompt: "new", context_enabled: true } }));
+        }
+        if (url.endsWith("/api/settings/personal")) {
+          return new Response(JSON.stringify({ success: true, data: { personal_prompt: "old", context_enabled: true } }));
+        }
+        if (url.endsWith("/api/settings/branding")) {
+          return new Response(JSON.stringify({ success: true, data: { brand_text: "MobileBrand" } }));
+        }
+        return new Response(JSON.stringify({ success: true, data: {} }));
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getToken: () => "token-1",
+        cacheTtlMs: 30_000,
+        cacheNow: () => nowMs,
+      });
+
+      const p1 = client.getKnowledgeBases();
+      const p2 = client.getKnowledgeBases();
+      kbGate.resolve(new Response(JSON.stringify({ success: true, data: [{ id: 1, name: "KB" }] })));
+      await expect(Promise.all([p1, p2])).resolves.toEqual([
+        [{ id: 1, name: "KB" }],
+        [{ id: 1, name: "KB" }],
+      ]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await client.getKnowledgeBases();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      nowMs += 30_000;
+      await client.getKnowledgeBases();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      await client.getSessionSkillOptions(9);
+      await client.getSessionSkillOptions(9);
+      await client.getSessionMcpTools(9);
+      await client.getSessionMcpTools(9);
+      await client.getPersonalSettings();
+      await client.getPersonalSettings();
+      await client.getBranding();
+      await client.getBranding();
+      expect(fetchMock).toHaveBeenCalledTimes(6);
+
+      await client.updateSessionSkillBinding(9, { skillId: 1, versionId: 1, enabled: true });
+      await client.getSessionSkillOptions(9);
+      expect(fetchMock).toHaveBeenCalledTimes(8);
+
+      await client.updatePersonalSettings({ personal_prompt: "new" });
+      await client.getPersonalSettings();
+      expect(fetchMock).toHaveBeenCalledTimes(10);
+
+      await client.logout();
+      await client.getBranding();
+      expect(fetchMock).toHaveBeenCalledTimes(12);
     });
   });
 });

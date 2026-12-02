@@ -55,7 +55,7 @@ describe('WebSearchToolHandler auto-read batch', () => {
     jest.restoreAllMocks()
   })
 
-  test('forwards the complete url reader config and the current-purpose freshness', async () => {
+  test('forwards the complete url reader config with default freshness unless fresh=true', async () => {
     jest.spyOn(webSearchModule, 'runWebSearchParallel').mockResolvedValue(
       searchResult([{ title: 'A', url: 'https://example.com/a', snippet: 's' }]),
     )
@@ -92,6 +92,20 @@ describe('WebSearchToolHandler auto-read batch', () => {
         maxBodyBytes: 4096,
         enableDeepseekFallback: true,
         deepseekApiKey: 'ds-key',
+        freshness: 'default',
+        purpose: 'current',
+      }),
+    )
+
+    await handler.handle(
+      { id: 'call_reader_fresh', function: { name: 'web_search', arguments: '{}' } },
+      { query: '最新 行情', fresh: true },
+      createContext() as any,
+    )
+
+    expect(readSpy).toHaveBeenLastCalledWith(
+      'https://example.com/a',
+      expect.objectContaining({
         freshness: 'current',
         purpose: 'current',
       }),

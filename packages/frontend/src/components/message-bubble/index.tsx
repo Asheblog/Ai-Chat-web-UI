@@ -82,7 +82,15 @@ function MessageBubbleComponent({
     bodyEvents: body.toolEvents,
   })
 
-  const cachedSource = renderCache?.sourceContent
+  const cachedSource =
+    renderCache?.sourceContent !== undefined
+      ? renderCache.sourceContent
+      : renderCache &&
+          !renderCache.isStreaming &&
+          renderCache.contentVersion === body.version &&
+          renderCache.sourceStableKey === body.stableKey
+        ? content
+        : undefined
   const cacheUsable = Boolean(renderCache && cachedSource !== undefined && renderCache.sourceStableKey === body.stableKey && renderCache.contentVersion <= body.version && content.startsWith(cachedSource) &&
     (renderCache.isStreaming || cachedSource === content))
   const strictCacheMatches = Boolean(cacheUsable && cachedSource === content && renderCache?.contentVersion === body.version && renderCache?.isStreaming === Boolean(isStreaming))

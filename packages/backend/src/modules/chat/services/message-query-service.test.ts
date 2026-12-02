@@ -739,3 +739,95 @@ describe('ChatMessageQueryService 无工具记录时的运行结果', () => {
     expect(message.finalAnswerGenerated).toBe(false)
   })
 })
+
+describe('ChatMessageQueryService prompt cache metrics & siteBaseUrl cache', () => {
+  it('selects and exposes promptCacheHitTokens and promptCacheMissTokens on message metrics', async () => {
+    const { prisma, service, actor, request } = buildService()
+    prisma.systemSetting.findUnique.mockResolvedValue({ value: null })
+    prisma.message.findFirst.mockResolvedValue({
+      id: 99,
+      sessionId: 5,
+      messageGroupId: null,
+      role: 'assistant',
+      content: 'cached answer',
+      parentMessageId: null,
+      variantIndex: null,
+      attachments: [],
+      clientMessageId: 'c99',
+      reasoning: null,
+      reasoningDurationSeconds: null,
+      toolLogsJson: null,
+      createdAt: new Date('2024-01-01T00:00:00Z'),
+      updatedAt: new Date('2024-01-01T00:00:00Z'),
+      streamStatus: 'done',
+      streamCursor: 0,
+      streamReasoning: null,
+      streamError: null,
+      usageMetrics: [
+        {
+          promptTokens: 1200,
+          completionTokens: 150,
+          totalTokens: 1350,
+          promptCacheHitTokens: 900,
+          promptCacheMissTokens: 300,
+          firstTokenLatencyMs: 250,
+          responseTimeMs: 1200,
+          tokensPerSecond: 125,
+          createdAt: new Date('2024-01-01T00:00:01Z'),
+        },
+      ],
+      generatedImages: [],
+    })
+
+    const detail = await service.getMessageById({
+      actor,
+      sessionId: 5,
+      messageId: 99,
+      request,
+    })
+
+    expect(prisma.message.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          usageMetrics: expect.objectContaining({
+            select: expect.objectContaining({
+              promptCacheHitTokens: true,
+              promptCacheMissTokens: true,
+            }),
+          }),
+        }),
+      }),
+    )
+    expect(detail?.metrics).toEqual({
+      promptTokens: 1200,
+      completionTokens: 150,
+      totalTokens: 1350,
+      promptCacheHitTokens: 900,
+      promptCacheMissTokens: 300,
+      firstTokenLatencyMs: 250,
+      responseTimeMs: 1200,
+      tokensPerSecond: 125,
+    })
+  })
+
+  it('reuses cached site_base_url across requests until invalidateSiteBaseUrlCache is called', async () => {
+    const { prisma, service, actor, request, determineChatImageBaseUrl } = buildService()
+    prisma.message.count.mockResolvedValue(0)
+    prisma.messageGroup.findMany.mockResolvedValue([])
+    prisma.systemSetting.findUnique
+      .mockResolvedValueOnce({ value: 'https://first.example.com' })
+      .mockResolvedValueOnce({ value: 'https://second.example.com' })
+
+    await service.listMessages({ actor, sessionId: 5, page: 1, limit: 10, request })
+    await service.listMessages({ actor, sessionId: 5, page: 1, limit: 10, request })
+    expect(prisma.systemSetting.findUnique).toHaveBeenCalledTimes(1)
+
+    invalidateSiteBaseUrlCache()
+    await service.listMessages({ actor, sessionId: 5, page: 1, limit: 10, request })
+    expect(prisma.systemSetting.findUnique).toHaveBeenCalledTimes(2)
+    expect(determineChatImageBaseUrl).toHaveBeenLastCalledWith({
+      request,
+      siteBaseUrl: 'https://second.example.com',
+    })
+  })
+})

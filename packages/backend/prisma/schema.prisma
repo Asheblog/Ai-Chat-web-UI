@@ -585,6 +585,7 @@ model ModelCatalog {
   @@unique([connectionGroupId, modelId])
   @@index([connectionGroupId])
   @@index([modelType])
+  @@index([modelId])
   @@map("model_catalog")
 }
 

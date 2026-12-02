@@ -98,4 +98,47 @@ describe('ContextWindowService', () => {
     })
     expect(await svc.resolveCompletionLimit({ provider: 'anthropic', rawModelId: 'claude-sonnet-4-5' })).toBe(32000)
   })
+
+  test('caches limits with TTL, evicts LRU beyond capacity, and invalidates by connection', async () => {
+    let now = 1_000
+    let dbCalls = 0
+    const prisma = {
+      modelCatalog: {
+        findFirst: async () => {
+          dbCalls += 1
+          return { metaJson: JSON.stringify({ context_window: 64000, max_output_tokens: 4096 }) }
+        },
+      },
+    }
+    const svc = new ContextWindowService({
+      prisma: prisma as any,
+      getSystemContextTokenLimit: async () => 32000,
+      getReasoningMaxOutputTokensDefault: async () => 2048,
+      cacheTtlMs: 5 * 60 * 1000,
+      maxCacheEntries: 2,
+      now: () => now,
+    })
+
+    expect(await svc.resolveContextLimit({ connectionId: 1, rawModelId: 'm1' })).toBe(64000)
+    expect(await svc.resolveContextLimit({ connectionId: 1, rawModelId: 'm1' })).toBe(64000)
+    expect(dbCalls).toBe(1)
+
+    // Filling past maxCacheEntries (2) evicts oldest ('1:m1')
+    await svc.resolveContextLimit({ connectionId: 1, rawModelId: 'm2' })
+    await svc.resolveContextLimit({ connectionId: 2, rawModelId: 'm3' })
+    expect(dbCalls).toBe(3)
+
+    await svc.resolveContextLimit({ connectionId: 1, rawModelId: 'm1' })
+    expect(dbCalls).toBe(4)
+
+    // Invalidating by connectionId clears entries for that connection only
+    svc.invalidateContextWindowCache(1)
+    await svc.resolveContextLimit({ connectionId: 2, rawModelId: 'm3' })
+    expect(dbCalls).toBe(4)
+
+    // TTL expiry triggers fresh lookup
+    now += 5 * 60 * 1000 + 1
+    await svc.resolveContextLimit({ connectionId: 2, rawModelId: 'm3' })
+    expect(dbCalls).toBe(5)
+  })
 })

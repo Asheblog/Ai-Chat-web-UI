@@ -57,8 +57,9 @@ ENV NODE_ENV=development
 # 安装所有依赖
 RUN pnpm install --frozen-lockfile
 
-# 复制源代码
-COPY packages ./packages
+# 复制后端构建所需源码（排除 frontend/mobile/desktop 改动击穿缓存）
+COPY packages/shared ./packages/shared
+COPY packages/backend ./packages/backend
 
 # 切换到 backend 包目录运行脚本
 WORKDIR /app/packages/backend
@@ -81,16 +82,20 @@ ENV NODE_ENV=development
 # 安装所有依赖（包括开发依赖用于构建）
 RUN pnpm install --frozen-lockfile
 
-# 复制源代码
-COPY packages ./packages
+# 先仅复制 shared 与 prisma schema 生成客户端，避免仅改 backend 业务源码时重生成并击穿下游缓存
+COPY packages/shared ./packages/shared
+COPY packages/backend/prisma ./packages/backend/prisma
 
 WORKDIR /app/packages/backend
 
-# 显式构建 shared dist（prepare 可能因缓存或过滤安装被跳过）
-RUN pnpm --filter @aichat/shared build
+# 显式构建 shared dist（prepare 可能因缓存或过滤安装被跳过），并预生成 Prisma 客户端
+RUN pnpm --filter @aichat/shared build && \
+    pnpm run db:generate
 
-# 生成Prisma客户端
-RUN pnpm run db:generate
+WORKDIR /app
+COPY packages/backend ./packages/backend
+
+WORKDIR /app/packages/backend
 
 # 构建TypeScript
 RUN pnpm run build
@@ -133,18 +138,11 @@ RUN groupadd --gid 1001 nodejs && \
 # 设置工作目录
 WORKDIR /app
 
-# 保留 workspace 依赖结构，避免 pnpm 软链失效
+# 先仅复制依赖树并安装 Playwright Chromium（与业务源码隔离，避免改动业务代码时重复安装 Chromium）
 COPY --from=build --chown=backend:nodejs /app/node_modules /app/node_modules
 COPY --from=build --chown=backend:nodejs /app/pnpm-workspace.yaml /app/pnpm-workspace.yaml
-COPY --from=build --chown=backend:nodejs /app/packages/shared /app/packages/shared
-COPY --from=build --chown=backend:nodejs /app/packages/backend /app/packages/backend
-
-# 复用构建阶段装好的提取器 venv（只读，非 root 可直接执行）
-COPY --from=base /opt/python-extractor /opt/python-extractor
-
-# 构建时校验提取器真实可用：依赖缺失或解析失败会让镜像构建失败，而不是静默降级
-RUN cd /app/packages/backend/scripts/web-extractor && \
-    /opt/python-extractor/bin/python smoke_test.py
+COPY --from=build --chown=backend:nodejs /app/packages/backend/package.json /app/packages/backend/package.json
+COPY --from=build --chown=backend:nodejs /app/packages/backend/node_modules /app/packages/backend/node_modules
 
 # Install Playwright Chromium matching playwright-core (used by export_pdf + url reader).
 # Prefer this over apt `/usr/bin/chromium`, which often fails CDP launch in containers.
@@ -152,6 +150,18 @@ RUN cd /app/packages/backend/scripts/web-extractor && \
 RUN cd /app/packages/backend && \
     node -e "const {spawnSync}=require('child_process'); const path=require('path'); const cli=path.join(path.dirname(require.resolve('playwright-core/package.json')),'cli.js'); const r=spawnSync(process.execPath,[cli,'install','--with-deps','chromium'],{stdio:'inherit'}); process.exit(r.status ?? 1)" && \
     chown -R backend:nodejs /ms-playwright
+
+# 复用构建阶段装好的提取器 venv（只读，非 root 可直接执行）并在复制业务源码前做 smoke 校验
+COPY --from=base /opt/python-extractor /opt/python-extractor
+COPY --from=build --chown=backend:nodejs /app/packages/backend/scripts/web-extractor /app/packages/backend/scripts/web-extractor
+
+# 构建时校验提取器真实可用：依赖缺失或解析失败会让镜像构建失败，而不是静默降级
+RUN cd /app/packages/backend/scripts/web-extractor && \
+    /opt/python-extractor/bin/python smoke_test.py
+
+# 最后复制 shared 与 backend 构建产物（含 dist、prisma、tsx 脚本所需 src）
+COPY --from=build --chown=backend:nodejs /app/packages/shared /app/packages/shared
+COPY --from=build --chown=backend:nodejs /app/packages/backend /app/packages/backend
 
 # 创建数据和日志目录
 RUN mkdir -p /app/data /app/logs && \

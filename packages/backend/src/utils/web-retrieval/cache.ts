@@ -93,6 +93,15 @@ export class BoundedMemoryStore<T> {
   }
 
   private evictOverflow(): void {
+    if (this.entries.size > this.maxEntries || this.totalBytes > this.maxBytes) {
+      const currentTime = this.now()
+      for (const [key, entry] of this.entries) {
+        if (entry.expiresAt <= currentTime) {
+          this.entries.delete(key)
+          this.totalBytes -= entry.bytes
+        }
+      }
+    }
     while (this.entries.size > this.maxEntries || this.totalBytes > this.maxBytes) {
       const oldest = this.entries.keys().next().value as string | undefined
       if (oldest === undefined) return

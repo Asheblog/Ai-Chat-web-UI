@@ -44,6 +44,7 @@ export interface McpServiceDeps {
   repository?: McpRepository
   runtimeClient?: McpRuntimeClient
   getSystemSetting?: (key: string) => Promise<string | null>
+  isMcpGlobalEnabled?: () => Promise<boolean>
 }
 
 const GLOBAL_GATE_KEY = 'mcp_global_enabled'
@@ -67,6 +68,7 @@ export class McpService {
   private repository: McpRepository
   private runtimeClient?: McpRuntimeClient
   private getSystemSetting: (key: string) => Promise<string | null>
+  private isMcpGlobalEnabled?: () => Promise<boolean>
 
   constructor(deps: McpServiceDeps = {}) {
     const prisma = deps.prisma ?? defaultPrisma
@@ -74,6 +76,7 @@ export class McpService {
     this.repository = deps.repository ?? new PrismaMcpRepository(prisma)
     this.runtimeClient = deps.runtimeClient
     this.getSystemSetting = deps.getSystemSetting ?? (async () => null)
+    this.isMcpGlobalEnabled = deps.isMcpGlobalEnabled
   }
 
   async isSessionOwnedByActor(actor: Actor, sessionId: number): Promise<boolean> {
@@ -93,8 +96,10 @@ export class McpService {
   // --- Global Gate ---
 
   private async checkGlobalGate(): Promise<void> {
-    const value = await this.getSystemSetting(GLOBAL_GATE_KEY)
-    if (value === 'false') {
+    const disabled = this.isMcpGlobalEnabled
+      ? !(await this.isMcpGlobalEnabled())
+      : (await this.getSystemSetting(GLOBAL_GATE_KEY)) === 'false'
+    if (disabled) {
       throw new McpServiceError(
         'MCP 全局总闸已关闭。管理员在系统设置中禁用了 MCP 能力。',
         403,
@@ -301,17 +306,29 @@ export class McpService {
 
     const newRevision = conn.toolSetRevision + 1
 
-    for (const tool of tools) {
-      await this.repository.upsertToolCache({
-        connectionId,
-        originalName: tool.name,
-        description: tool.description ?? null,
-        inputSchemaJson: JSON.stringify(tool.inputSchema),
-        toolSetRevision: newRevision,
-      })
+    const executeRefresh = async (repo: McpRepository) => {
+      for (const tool of tools) {
+        await repo.upsertToolCache({
+          connectionId,
+          originalName: tool.name,
+          description: tool.description ?? null,
+          inputSchemaJson: JSON.stringify(tool.inputSchema),
+          toolSetRevision: newRevision,
+        })
+      }
+
+      if (typeof repo.deleteToolCacheBeforeRevision === 'function') {
+        await repo.deleteToolCacheBeforeRevision(connectionId, newRevision)
+      }
+
+      await repo.updateConnection(connectionId, { toolSetRevision: newRevision })
     }
 
-    await this.repository.updateConnection(connectionId, { toolSetRevision: newRevision })
+    if (typeof this.repository.runTransaction === 'function') {
+      await this.repository.runTransaction(executeRefresh)
+    } else {
+      await executeRefresh(this.repository)
+    }
 
     return newRevision
   }
@@ -354,33 +371,45 @@ export class McpService {
   async searchToolsForSession(sessionId: number, query: string) {
     await this.checkGlobalGate()
     const bindings = await this.repository.listBindings({ scopeType: 'session', scopeId: String(sessionId) })
-    const visibleConnIds = bindings
-      .filter((b) => b.enabled && b.connection.enabled)
-      .map((b) => b.connectionId)
+    const revisionByConnectionId = new Map<number, number>()
+    for (const binding of bindings) {
+      if (binding.enabled && binding.connection.enabled) {
+        revisionByConnectionId.set(binding.connectionId, binding.connection.toolSetRevision)
+      }
+    }
+    const visibleConnIds = Array.from(revisionByConnectionId.keys()).sort((a, b) => a - b)
     if (visibleConnIds.length === 0) return []
 
-    const all = await this.repository.listToolCache({})
+    const entries = await this.repository.listToolCache({ connectionIds: visibleConnIds })
     const lowered = query.toLowerCase()
-    return all.filter(
-      (t) =>
-        visibleConnIds.includes(t.connectionId) &&
-        (t.originalName.toLowerCase().includes(lowered) ||
-          (t.description && t.description.toLowerCase().includes(lowered))),
-    )
+    return entries
+      .filter((t) => {
+        const expectedRev = revisionByConnectionId.get(t.connectionId)
+        if (expectedRev === undefined || t.toolSetRevision !== expectedRev) {
+          return false
+        }
+        return (
+          t.originalName.toLowerCase().includes(lowered) ||
+          Boolean(t.description && t.description.toLowerCase().includes(lowered))
+        )
+      })
+      .sort((a, b) => a.connectionId - b.connectionId || a.originalName.localeCompare(b.originalName))
   }
 
   /** Get tool detail only if the connection is bound to the given session. */
   async getToolDetailForSession(sessionId: number, connectionId: number, originalName: string) {
     await this.checkGlobalGate()
     const bindings = await this.repository.listBindings({ scopeType: 'session', scopeId: String(sessionId) })
-    const boundConnIds = bindings
-      .filter((b) => b.enabled && b.connection.enabled)
-      .map((b) => b.connectionId)
-    if (!boundConnIds.includes(connectionId)) {
+    const targetBinding = bindings.find(
+      (b) => b.connectionId === connectionId && b.enabled && b.connection.enabled,
+    )
+    if (!targetBinding) {
       throw new McpServiceError(`工具 "${originalName}" 不存在或无权访问`, 404)
     }
     const tool = await this.repository.findToolCache(connectionId, originalName)
-    if (!tool) throw new McpServiceError(`工具 "${originalName}" 不存在于连接 #${connectionId} 的缓存中`, 404)
+    if (!tool || tool.toolSetRevision !== targetBinding.connection.toolSetRevision) {
+      throw new McpServiceError(`工具 "${originalName}" 不存在于连接 #${connectionId} 的缓存中`, 404)
+    }
     return tool
   }
 
@@ -406,31 +435,38 @@ export class McpService {
       scopeId: String(sessionId),
     })
 
-    const tools: McpToolView[] = []
-
+    const revisionByConnectionId = new Map<number, number>()
     for (const binding of bindings) {
-      if (!binding.enabled) continue
-      if (!binding.connection.enabled) continue
-
-      const cacheEntries = await this.repository.listToolCache({
-        connectionId: binding.connectionId,
-        pinned: true,
-      })
-
-      for (const entry of cacheEntries) {
-        tools.push({
-          name: McpService.toolPrefix(entry.connectionId, entry.originalName),
-          originalName: entry.originalName,
-          connectionId: entry.connectionId,
-          description: entry.description,
-          inputSchema: this.safeParseJson(entry.inputSchemaJson),
-          pinned: entry.pinned,
-          toolSetRevision: entry.toolSetRevision,
-        })
-      }
+      if (!binding.enabled || !binding.connection.enabled) continue
+      revisionByConnectionId.set(binding.connectionId, binding.connection.toolSetRevision)
     }
 
-    return tools
+    const connectionIds = Array.from(revisionByConnectionId.keys()).sort((a, b) => a - b)
+    if (connectionIds.length === 0) {
+      return []
+    }
+
+    const cacheEntries = await this.repository.listToolCache({
+      connectionIds,
+      pinned: true,
+    })
+
+    return cacheEntries
+      .filter((entry) => {
+        if (!entry.pinned) return false
+        const expectedRev = revisionByConnectionId.get(entry.connectionId)
+        return expectedRev !== undefined && entry.toolSetRevision === expectedRev
+      })
+      .sort((a, b) => a.connectionId - b.connectionId || a.originalName.localeCompare(b.originalName))
+      .map((entry) => ({
+        name: McpService.toolPrefix(entry.connectionId, entry.originalName),
+        originalName: entry.originalName,
+        connectionId: entry.connectionId,
+        description: entry.description,
+        inputSchema: this.safeParseJson(entry.inputSchemaJson),
+        pinned: entry.pinned,
+        toolSetRevision: entry.toolSetRevision,
+      }))
   }
 
   // --- Runtime Tool Call ---

@@ -75,8 +75,11 @@ export function setLogConfig(config: Partial<LogConfig>): void {
   if (config.toFile !== undefined) {
     currentConfig.toFile = config.toFile
   }
-  if (config.logDir) {
+  if (config.logDir && config.logDir !== currentConfig.logDir) {
     currentConfig.logDir = config.logDir
+    logDirEnsured = false
+    currentLogDate = ''
+    currentLogFilePath = ''
   }
   if (config.retentionDays !== undefined && config.retentionDays > 0) {
     currentConfig.retentionDays = config.retentionDays
@@ -264,6 +267,52 @@ export const BackendLogger = log
 // ============================================================================
 
 let configRefreshInterval: NodeJS.Timeout | null = null
+let logRetentionCleanupInterval: NodeJS.Timeout | null = null
+const DEFAULT_LOG_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000
+
+/**
+ * 启动过期日志文件后台清理调度（使用 .unref() 避免阻塞进程退出）
+ */
+export function startLogRetentionCleanup(options: {
+  intervalMs?: number
+  runOnStart?: boolean
+} = {}): () => void {
+  stopLogRetentionCleanup()
+
+  const intervalMs =
+    Number.isFinite(options.intervalMs) && (options.intervalMs as number) > 0
+      ? Math.floor(options.intervalMs as number)
+      : DEFAULT_LOG_CLEANUP_INTERVAL_MS
+
+  const runOnce = () => {
+    try {
+      cleanupOldLogFiles()
+    } catch {
+      // 忽略清理异常，不影响主流程
+    }
+  }
+
+  if (options.runOnStart !== false) {
+    runOnce()
+  }
+
+  logRetentionCleanupInterval = setInterval(runOnce, intervalMs)
+  logRetentionCleanupInterval.unref?.()
+
+  return () => {
+    stopLogRetentionCleanup()
+  }
+}
+
+/**
+ * 停止过期日志文件后台清理调度
+ */
+export function stopLogRetentionCleanup(): void {
+  if (logRetentionCleanupInterval) {
+    clearInterval(logRetentionCleanupInterval)
+    logRetentionCleanupInterval = null
+  }
+}
 
 /**
  * 启动配置自动刷新
@@ -290,6 +339,7 @@ export function startLogConfigRefresh(
   
   // 定时刷新
   configRefreshInterval = setInterval(doRefresh, intervalMs)
+  configRefreshInterval.unref?.()
 }
 
 /**

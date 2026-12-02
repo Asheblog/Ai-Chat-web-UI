@@ -17,6 +17,7 @@ import {
 } from '@/components/ui/sheet'
 import { useToast } from '@/components/ui/use-toast'
 import { formatDate } from '@/lib/utils'
+import { safeStorageGet, safeStorageRemove, safeStorageSet } from '@/lib/safe-storage'
 import { useModelsStore } from '@/store/models-store'
 import { useAuthStore } from '@/store/auth-store'
 import { History, Trash2, Eye, Trophy } from 'lucide-react'
@@ -189,26 +190,25 @@ export function BattlePageClient() {
   useEffect(() => {
     if (restoredRef.current) return
     restoredRef.current = true
-    if (typeof window === 'undefined') return
-    const storedActive = window.sessionStorage.getItem(RUN_STORAGE_KEY)
-    const storedViewed = window.sessionStorage.getItem(LAST_VIEWED_RUN_KEY)
+    const storedActive = safeStorageGet('session', RUN_STORAGE_KEY)
+    const storedViewed = safeStorageGet('session', LAST_VIEWED_RUN_KEY)
     const stored = storedActive || storedViewed
     if (!stored) return
     const runId = Number.parseInt(stored, 10)
     if (!Number.isFinite(runId)) {
-      window.sessionStorage.removeItem(RUN_STORAGE_KEY)
-      window.sessionStorage.removeItem(LAST_VIEWED_RUN_KEY)
+      safeStorageRemove('session', RUN_STORAGE_KEY)
+      safeStorageRemove('session', LAST_VIEWED_RUN_KEY)
       return
     }
     void fetchRunDetail(runId, { silent: true })
   }, [fetchRunDetail])
 
   useEffect(() => {
-    if (!restoredRef.current || typeof window === 'undefined') return
+    if (!restoredRef.current) return
     if (flow.currentRunId && flow.isRunning) {
-      window.sessionStorage.setItem(RUN_STORAGE_KEY, String(flow.currentRunId))
+      safeStorageSet('session', RUN_STORAGE_KEY, String(flow.currentRunId))
     } else {
-      window.sessionStorage.removeItem(RUN_STORAGE_KEY)
+      safeStorageRemove('session', RUN_STORAGE_KEY)
     }
   }, [flow.currentRunId, flow.isRunning])
 
@@ -240,9 +240,7 @@ export function BattlePageClient() {
       toast({ title: '该记录属于“单模型多问题大乱斗”，请在对应模式查看', variant: 'destructive' })
       return
     }
-    if (typeof window !== 'undefined') {
-      window.sessionStorage.setItem(LAST_VIEWED_RUN_KEY, String(runId))
-    }
+    safeStorageSet('session', LAST_VIEWED_RUN_KEY, String(runId))
     setShareLink(null)
     setSelectedNode(null)
     setHistoryOpen(false)
@@ -292,10 +290,8 @@ export function BattlePageClient() {
         return
       }
 
-      if (typeof window !== 'undefined') {
-        window.sessionStorage.removeItem(RUN_STORAGE_KEY)
-        window.sessionStorage.removeItem(LAST_VIEWED_RUN_KEY)
-      }
+      safeStorageRemove('session', RUN_STORAGE_KEY)
+      safeStorageRemove('session', LAST_VIEWED_RUN_KEY)
       setSelectedNode(null)
       setShareLink(null)
       flow.resetBattle()
@@ -329,10 +325,8 @@ export function BattlePageClient() {
   }
 
   const handleNewBattle = useCallback(() => {
-    if (typeof window !== 'undefined') {
-      window.sessionStorage.removeItem(RUN_STORAGE_KEY)
-      window.sessionStorage.removeItem(LAST_VIEWED_RUN_KEY)
-    }
+    safeStorageRemove('session', RUN_STORAGE_KEY)
+    safeStorageRemove('session', LAST_VIEWED_RUN_KEY)
     setSelectedNode(null)
     flow.resetBattle()
   }, [flow.resetBattle])

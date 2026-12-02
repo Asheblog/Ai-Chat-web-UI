@@ -144,6 +144,7 @@ function MobileRoot() {
   // 登录会话与产生它的服务器绑定；双 token 凭证与用户身份永远成套切换。
   const [session, setSession] = useState<AuthedSession | null>(null);
   const sessionRef = useRef<AuthedSession | null>(null);
+  const apiClientRef = useRef<MobileApiClient | null>(null);
   const credentialsRef = useRef<ScopedCredentials | null>(null);
   const [restoredProfileId, setRestoredProfileId] = useState<string | null>(null);
   const [restoreError, setRestoreErrorState] = useState<string | null>(null);
@@ -178,6 +179,7 @@ function MobileRoot() {
 
   const applySession = useCallback((next: AuthedSession | null) => {
     sessionRef.current = next;
+    apiClientRef.current?.clearCache?.();
     credentialsRef.current = next
       ? {
           profileId: next.profileId,
@@ -276,6 +278,7 @@ function MobileRoot() {
           setRestoreError(null);
           setAuthNotice(formatUnauthorizedNotice(info));
         } else if (matchesPendingRestore) {
+          apiClientRef.current?.clearCache?.();
           credentialsRef.current = null;
           setRestoreError(null);
           setAuthNotice(formatUnauthorizedNotice(info));
@@ -310,6 +313,7 @@ function MobileRoot() {
       onUnauthorized: (failedToken, info) => handleUnauthorized(profileId, failedToken, info),
     });
   }, [activeEndpoint, activeProfileId, handleCredentialsRefreshed, handleUnauthorized]);
+  apiClientRef.current = apiClient;
 
   const saveProfiles = useCallback((update: (current: ProfileSelection) => ProfileSelection | null) => {
     // 在队列内用最新档案计算变更，并在写盘成功后再提交内存。
@@ -355,6 +359,10 @@ function MobileRoot() {
 
   useEffect(() => {
     let mounted = true;
+    void import("./native/media")
+      .then(({ cleanupStaleMediaCacheFiles }) => cleanupStaleMediaCacheFiles())
+      .catch(() => undefined);
+
     async function bootstrap() {
       try {
         const [prefs, profileState] = await Promise.all([
@@ -619,6 +627,7 @@ function MobileRoot() {
       setIsEditingEndpoint(false);
       setErrorMessage(null);
       setSuccessMessage(null);
+      apiClientRef.current?.clearCache?.();
     },
     [applyEndpointDraft, replaceEndpointDraft, saveProfiles],
   );
@@ -638,6 +647,7 @@ function MobileRoot() {
         }
         setErrorMessage(null);
         setSuccessMessage(null);
+        apiClientRef.current?.clearCache?.();
         await clearAuthToken(profileId).catch(() => undefined);
       } catch {
         setErrorMessage("无法移除服务器：写入本地配置失败，请重试。");
@@ -706,6 +716,7 @@ function MobileRoot() {
     } catch {
       // 本地清理优先：服务端登出失败不阻塞用户退出。
     } finally {
+      apiClient?.clearCache?.();
       if (profileId) {
         await clearAuthToken(profileId).catch(() => undefined);
       }

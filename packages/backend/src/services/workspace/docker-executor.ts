@@ -435,7 +435,11 @@ export class DockerExecutor {
 
   private async loadCurrentContainerMounts(): Promise<DockerMountPoint[]> {
     const now = Date.now()
-    if (this.mountCache && now - this.mountCache.at < DOCKER_MOUNT_CACHE_MS) {
+    if (
+      this.mountCache &&
+      this.mountCache.mounts.length > 0 &&
+      now - this.mountCache.at < DOCKER_MOUNT_CACHE_MS
+    ) {
       return this.mountCache.mounts
     }
 
@@ -448,9 +452,9 @@ export class DockerExecutor {
     }
 
     // 回退：mountinfo 不可用（非 Linux 容器 / proc 只读等极端环境）时走 docker inspect 自检
+    // 探测失败返回 [] 时不写入负缓存，避免短暂探测异常导致 30s 退化窗口。
     const containerRef = (process.env.HOSTNAME || '').trim()
     if (!containerRef) {
-      this.mountCache = { at: now, mounts: [] }
       return []
     }
 
@@ -463,13 +467,11 @@ export class DockerExecutor {
     )
 
     if (inspectResult.exitCode !== 0) {
-      this.mountCache = { at: now, mounts: [] }
       return []
     }
 
     const raw = inspectResult.stdout.trim()
     if (!raw || raw === 'null') {
-      this.mountCache = { at: now, mounts: [] }
       return []
     }
 
@@ -485,10 +487,11 @@ export class DockerExecutor {
             })
             .filter((item): item is DockerMountPoint => item !== null)
         : []
-      this.mountCache = { at: now, mounts: inspectMounts }
+      if (inspectMounts.length > 0) {
+        this.mountCache = { at: now, mounts: inspectMounts }
+      }
       return inspectMounts
     } catch {
-      this.mountCache = { at: now, mounts: [] }
       return []
     }
   }

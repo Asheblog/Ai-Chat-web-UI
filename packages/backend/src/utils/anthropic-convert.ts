@@ -163,10 +163,10 @@ const convertTools = (tools: unknown): AnthropicContentBlock[] | undefined => {
   return converted.length > 0 ? converted : undefined
 }
 
-const convertToolChoice = (choice: unknown): { toolChoice?: Record<string, unknown>; disableTools?: boolean } => {
+const convertToolChoice = (choice: unknown): { toolChoice?: Record<string, unknown> } => {
   if (typeof choice === 'string') {
     const normalized = choice.trim().toLowerCase()
-    if (normalized === 'none') return { disableTools: true }
+    if (normalized === 'none') return { toolChoice: { type: 'none' } }
     if (normalized === 'required' || normalized === 'any') return { toolChoice: { type: 'any' } }
     if (normalized === 'auto') return { toolChoice: { type: 'auto' } }
     return {}
@@ -177,11 +177,103 @@ const convertToolChoice = (choice: unknown): { toolChoice?: Record<string, unkno
     if (name) return { toolChoice: { type: 'tool', name } }
     if (typeof choice.type === 'string') {
       const type = choice.type.trim().toLowerCase()
-      if (type === 'none') return { disableTools: true }
+      if (type === 'none') return { toolChoice: { type: 'none' } }
       if (type === 'auto' || type === 'any') return { toolChoice: { type } }
     }
   }
   return {}
+}
+
+const isCacheableMessageBlock = (block: AnthropicContentBlock): boolean => {
+  const type = typeof block.type === 'string' ? block.type : ''
+  if (!type || type === 'thinking' || type === 'redacted_thinking') return false
+  if (type === 'text') {
+    return typeof block.text === 'string' && block.text.trim().length > 0
+  }
+  if (type === 'tool_result') {
+    if (typeof block.content === 'string') return block.content.length > 0
+    if (Array.isArray(block.content)) return block.content.length > 0
+    return false
+  }
+  if (type === 'tool_use') {
+    return typeof block.name === 'string' && block.name.length > 0
+  }
+  if (type === 'image' || type === 'document') {
+    return Boolean(block.source)
+  }
+  return false
+}
+
+const isVolatileTimeSuffixBlock = (block: AnthropicContentBlock): boolean =>
+  block.type === 'text' &&
+  typeof block.text === 'string' &&
+  (/\[当前时间:\s*[^\]]+\]/.test(block.text) || block.text.trimStart().startsWith('[参考文档]\n'))
+
+const findLastCacheableBlockIndex = (
+  blocks: AnthropicContentBlock[],
+  maxIndex = blocks.length - 1,
+): number => {
+  for (let i = Math.min(maxIndex, blocks.length - 1); i >= 0; i -= 1) {
+    if (isCacheableMessageBlock(blocks[i])) return i
+  }
+  return -1
+}
+
+const applyAnthropicMessageCacheBreakpoints = (
+  messages: AnthropicMessage[],
+  maxBreakpoints: number,
+): void => {
+  if (maxBreakpoints <= 0 || messages.length === 0) return
+
+  let placed = 0
+  const markedBlocks = new Set<AnthropicContentBlock>()
+  const markBlock = (block: AnthropicContentBlock | undefined): boolean => {
+    if (!block || placed >= maxBreakpoints || markedBlocks.has(block)) return false
+    if (!isCacheableMessageBlock(block)) return false
+    block.cache_control = { type: 'ephemeral' }
+    markedBlocks.add(block)
+    placed += 1
+    return true
+  }
+
+  let markedLastMessage = false
+  const lastMsg = messages[messages.length - 1]
+  if (lastMsg?.role === 'user' && lastMsg.content.length > 0) {
+    for (let i = lastMsg.content.length - 1; i >= 0; i -= 1) {
+      if (lastMsg.content[i]?.type === 'tool_result' && isCacheableMessageBlock(lastMsg.content[i])) {
+        markedLastMessage = markBlock(lastMsg.content[i])
+        break
+      }
+    }
+    if (
+      !markedLastMessage &&
+      lastMsg.content.length >= 2 &&
+      isVolatileTimeSuffixBlock(lastMsg.content[lastMsg.content.length - 1])
+    ) {
+      const idx = findLastCacheableBlockIndex(lastMsg.content, lastMsg.content.length - 2)
+      if (idx >= 0) {
+        markedLastMessage = markBlock(lastMsg.content[idx])
+      }
+    }
+  }
+
+  let firstPriorMarkedIdx = -1
+  for (let i = messages.length - 2; i >= 0 && placed < maxBreakpoints; i -= 1) {
+    const idx = findLastCacheableBlockIndex(messages[i].content)
+    if (idx >= 0 && markBlock(messages[i].content[idx])) {
+      firstPriorMarkedIdx = i
+      break
+    }
+  }
+
+  if (!markedLastMessage && firstPriorMarkedIdx >= 2 && placed < maxBreakpoints) {
+    for (let i = firstPriorMarkedIdx - 2; i >= 0 && placed < maxBreakpoints; i -= 1) {
+      const idx = findLastCacheableBlockIndex(messages[i].content)
+      if (idx >= 0 && markBlock(messages[i].content[idx])) {
+        break
+      }
+    }
+  }
 }
 
 /** 只有调用方显式给出 thinking budget 时才走旧的 enabled+budget_tokens 通道。 */
@@ -285,6 +377,8 @@ export function convertChatCompletionsRequestToAnthropic(requestBody: any): any 
     maxTokens = ANTHROPIC_DEFAULT_MAX_TOKENS
   }
 
+  const enablePromptCache = body.prompt_cache !== false
+
   const next: Record<string, any> = {
     model: typeof body.model === 'string' ? body.model : undefined,
     messages: anthropicMessages,
@@ -292,7 +386,17 @@ export function convertChatCompletionsRequestToAnthropic(requestBody: any): any 
     stream: Boolean(body.stream),
   }
 
-  if (resolvedSystem) next.system = resolvedSystem
+  let usedCacheBreakpoints = 0
+  if (resolvedSystem) {
+    next.system = [
+      enablePromptCache
+        ? { type: 'text', text: resolvedSystem, cache_control: { type: 'ephemeral' } }
+        : { type: 'text', text: resolvedSystem },
+    ]
+    if (enablePromptCache) {
+      usedCacheBreakpoints += 1
+    }
+  }
 
   const temperature = toNumber(body.temperature)
   if (temperature != null) {
@@ -315,11 +419,20 @@ export function convertChatCompletionsRequestToAnthropic(requestBody: any): any 
     next.metadata = { user_id: body.metadata.user_id }
   }
 
-  const { toolChoice, disableTools } = convertToolChoice(body.tool_choice)
-  const tools = disableTools ? undefined : convertTools(body.tools)
+  const { toolChoice } = convertToolChoice(body.tool_choice)
+  const tools = convertTools(body.tools)
   if (tools) {
+    if (enablePromptCache && tools.length > 0) {
+      tools[tools.length - 1].cache_control = { type: 'ephemeral' }
+      usedCacheBreakpoints += 1
+    }
     next.tools = tools
     next.tool_choice = toolChoice ?? { type: 'auto' }
+  }
+
+  if (enablePromptCache) {
+    const maxMessageBreakpoints = Math.min(2, Math.max(0, 4 - usedCacheBreakpoints))
+    applyAnthropicMessageCacheBreakpoints(anthropicMessages, maxMessageBreakpoints)
   }
 
   const explicitThinkingBudget = resolveExplicitThinkingBudget(body)

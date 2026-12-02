@@ -255,4 +255,25 @@ describe("server-store", () => {
     expect(readFileSpy).toHaveBeenCalledTimes(3);
     expect(loaded).toEqual(saved);
   });
+
+  it("caps stored profiles at 50 while retaining the active profile", async () => {
+    const dir = await makeTempDir();
+    const store = createDesktopStore({ userDataDir: dir });
+
+    const profiles = Array.from({ length: 55 }, (_, i) => ({
+      id: `p-${i}`,
+      name: `Server ${i}`,
+      endpoint: `https://s${i}.example.com`,
+      lastConnectedAt: "2026-01-01T00:00:00.000Z",
+    }));
+
+    const saved = await store.saveServerProfiles(profiles, "p-53");
+    expect(saved.profiles).toHaveLength(50);
+    expect(saved.activeProfileId).toBe("p-53");
+    expect(saved.profiles.some((p) => p.id === "p-53")).toBe(true);
+
+    const loaded = await store.loadServerProfiles();
+    expect(loaded.profiles).toHaveLength(50);
+    expect(loaded.activeProfileId).toBe("p-53");
+  });
 });

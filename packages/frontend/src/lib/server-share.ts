@@ -1,6 +1,12 @@
 'use server'
 
+import * as React from 'react'
 import type { ApiResponse, ChatShare, ShareMessagesPage } from '@/types'
+
+const reactCache: <T extends (...args: any[]) => any>(fn: T) => T =
+  typeof (React as { cache?: unknown }).cache === 'function'
+    ? (React as unknown as { cache: <T extends (...args: any[]) => any>(fn: T) => T }).cache
+    : (fn) => fn
 
 const buildShareEndpoint = (): string => {
   const publicApi = process.env.NEXT_PUBLIC_API_URL
@@ -12,7 +18,7 @@ const buildShareEndpoint = (): string => {
   return `http://${backendHost}:${backendPort}/api/shares`
 }
 
-export async function fetchSharedConversation(token: string): Promise<ChatShare | null> {
+const loadSharedConversation = reactCache(async (token: string): Promise<ChatShare | null> => {
   if (!token) return null
   const base = buildShareEndpoint().replace(/\/$/, '')
   const endpoint = `${base}/${encodeURIComponent(token)}?includeMessages=0`
@@ -33,6 +39,10 @@ export async function fetchSharedConversation(token: string): Promise<ChatShare 
     console.warn('[share] failed to fetch shared conversation', error)
     return null
   }
+})
+
+export async function fetchSharedConversation(token: string): Promise<ChatShare | null> {
+  return loadSharedConversation(token)
 }
 
 export async function fetchSharedConversationMessages(

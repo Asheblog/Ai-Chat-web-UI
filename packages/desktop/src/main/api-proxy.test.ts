@@ -1885,4 +1885,114 @@ describe("api-proxy", () => {
       accessToken: "business-access",
     });
   });
+
+  it("forwards If-None-Match / If-Modified-Since in handleMediaProtocol, uses no-store transport, and handles 304 null-body responses", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setToken("profile-a", "media-token-304");
+
+    const seenCalls: Array<{
+      url: string;
+      ifNoneMatch: string | null;
+      ifModifiedSince: string | null;
+      cache: string | undefined;
+    }> = [];
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      fetch: async (input, init) => {
+        const headers = new Headers(init?.headers);
+        seenCalls.push({
+          url: String(input),
+          ifNoneMatch: headers.get("If-None-Match"),
+          ifModifiedSince: headers.get("If-Modified-Since"),
+          cache: (init as (RequestInit & { cache?: string }) | undefined)?.cache,
+        });
+
+        if (String(input).endsWith("/api/catalog/models")) {
+          return Response.json({ success: true, data: [] });
+        }
+
+        const emptyStream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.close();
+          },
+        });
+        return new Response(emptyStream, {
+          status: 200,
+          headers: {
+            "Cache-Control": "private, max-age=604800, immutable",
+            ETag: '"v1-etag"',
+            "Last-Modified": "Wed, 01 Dec 2026 00:00:00 GMT",
+          },
+        });
+      },
+    });
+
+    await proxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/catalog/models",
+      authenticated: true,
+    });
+
+    const proxy304 = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      fetch: async (input, init) => {
+        const headers = new Headers(init?.headers);
+        seenCalls.push({
+          url: String(input),
+          ifNoneMatch: headers.get("If-None-Match"),
+          ifModifiedSince: headers.get("If-Modified-Since"),
+          cache: (init as (RequestInit & { cache?: string }) | undefined)?.cache,
+        });
+        const upstreamStream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.close();
+          },
+        });
+        const res = new Response(upstreamStream, {
+          status: 200,
+          headers: {
+            "Cache-Control": "private, max-age=604800, immutable",
+            ETag: '"v1-etag"',
+            "Last-Modified": "Wed, 01 Dec 2026 00:00:00 GMT",
+          },
+        });
+        Object.defineProperty(res, "status", { value: 304 });
+        Object.defineProperty(res, "statusText", { value: "Not Modified" });
+        return res;
+      },
+    });
+
+    const mediaRes = await proxy304.handleMediaProtocol({
+      url: `aichat-media://asset?profileId=profile-a&url=${encodeURIComponent("/chat-images/a.png")}&authEpoch=u1-e1`,
+      headers: {
+        "If-None-Match": '"v1-etag"',
+        "If-Modified-Since": "Wed, 01 Dec 2026 00:00:00 GMT",
+      },
+    });
+
+    expect(mediaRes.status).toBe(304);
+    expect(mediaRes.body).toBeNull();
+    expect(mediaRes.headers.get("etag")).toBe('"v1-etag"');
+    expect(mediaRes.headers.get("last-modified")).toBe("Wed, 01 Dec 2026 00:00:00 GMT");
+    expect(mediaRes.headers.get("cache-control")).toBe("private, max-age=604800, immutable");
+    expect(seenCalls).toEqual([
+      {
+        url: "https://a.example.test/subpath/api/catalog/models",
+        ifNoneMatch: null,
+        ifModifiedSince: null,
+        cache: "no-store",
+      },
+      {
+        url: "https://a.example.test/subpath/chat-images/a.png",
+        ifNoneMatch: '"v1-etag"',
+        ifModifiedSince: "Wed, 01 Dec 2026 00:00:00 GMT",
+        cache: "no-store",
+      },
+    ]);
+  });
 });

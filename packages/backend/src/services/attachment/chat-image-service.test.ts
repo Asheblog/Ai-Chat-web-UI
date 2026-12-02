@@ -51,4 +51,35 @@ describe('ChatImageService.cleanupExpired 保留语义', () => {
 
     expect(prisma.messageAttachment.findMany).toHaveBeenCalledTimes(1)
   })
+
+  it('并发调用 cleanupExpired 时复用同一在途清理任务并联动清理 generatedImageStorage', async () => {
+    let releaseFindMany!: (rows: Array<{ id: number; relativePath: string }>) => void
+    const deferred = new Promise<Array<{ id: number; relativePath: string }>>((resolve) => {
+      releaseFindMany = resolve
+    })
+    const prisma = {
+      messageAttachment: {
+        findMany: jest.fn(() => deferred),
+        deleteMany: jest.fn(async () => ({ count: 0 })),
+      },
+    } as any
+    const generatedImageStorage = {
+      cleanupExpired: jest.fn(async () => undefined),
+    }
+    const service = new ChatImageService({
+      prisma,
+      storageRoot: '/tmp/does-not-exist',
+      generatedImageStorage,
+    })
+
+    const p1 = service.cleanupExpired(30)
+    const p2 = service.cleanupExpired(30)
+    await new Promise((r) => setImmediate(r))
+
+    expect(prisma.messageAttachment.findMany).toHaveBeenCalledTimes(1)
+    releaseFindMany([])
+    await Promise.all([p1, p2])
+    expect(generatedImageStorage.cleanupExpired).toHaveBeenCalledTimes(1)
+    expect(generatedImageStorage.cleanupExpired).toHaveBeenCalledWith(30)
+  })
 })

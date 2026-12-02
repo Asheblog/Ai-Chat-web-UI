@@ -2,15 +2,25 @@ import { BackendLogger as log } from '../../../utils/logger'
 import { persistAssistantFinalResponse as defaultPersistFinal } from '../assistant-message-service'
 import type { TaskTraceRecorder } from '../../../utils/task-trace'
 import { computeStreamMetrics as computeStreamMetricsShared } from '@aichat/shared/stream-metrics'
+import { extractCacheMetrics, readUsageNumbers } from '../../../agent-runtime/usage-numbers'
 
 export type ProviderUsageSnapshot = {
   prompt_tokens?: number
   input_tokens?: number
+  promptTokenCount?: number
   completion_tokens?: number
   output_tokens?: number
+  candidatesTokenCount?: number
   total_tokens?: number
+  totalTokenCount?: number
   prompt_cache_hit_tokens?: number
   prompt_cache_miss_tokens?: number
+  cached_tokens?: number
+  cache_read_input_tokens?: number
+  cache_creation_input_tokens?: number
+  cachedContentTokenCount?: number
+  prompt_tokens_details?: { cached_tokens?: number }
+  input_tokens_details?: { cached_tokens?: number }
 }
 
 export interface FinalizeParams {
@@ -54,10 +64,9 @@ export const extractUsageNumbers = (
   u: ProviderUsageSnapshot | null,
 ): { prompt: number; completion: number; total: number } => {
   try {
-    const prompt = Number(u?.prompt_tokens ?? u?.input_tokens ?? 0) || 0
-    const completion = Number(u?.completion_tokens ?? u?.output_tokens ?? 0) || 0
-    const total = Number(u?.total_tokens ?? prompt + completion) || prompt + completion
-    return { prompt, completion, total }
+    const parsed = readUsageNumbers(u)
+    if (!parsed) return { prompt: 0, completion: 0, total: 0 }
+    return { prompt: parsed.prompt, completion: parsed.completion, total: parsed.total }
   } catch {
     return { prompt: 0, completion: 0, total: 0 }
   }
@@ -158,6 +167,18 @@ export class StreamUsageService {
 
     const { firstTokenLatencyMs, responseTimeMs, tokensPerSecond } = metrics
 
+    const snapshotCache = params.providerUsageSeen && params.providerUsageSnapshot
+      ? extractCacheMetrics(params.providerUsageSnapshot)
+      : {}
+    const resolvedCacheHit =
+      params.promptCacheHitTokens > 0
+        ? params.promptCacheHitTokens
+        : (snapshotCache.prompt_cache_hit_tokens ?? params.promptCacheHitTokens ?? 0)
+    const resolvedCacheMiss =
+      params.promptCacheMissTokens > 0
+        ? params.promptCacheMissTokens
+        : (snapshotCache.prompt_cache_miss_tokens ?? params.promptCacheMissTokens ?? 0)
+
     let persistedAssistantMessageId = params.assistantMessageId
     const trimmedContent = params.content.trim()
     if (trimmedContent) {
@@ -182,8 +203,8 @@ export class StreamUsageService {
           completionTokens: finalUsage.completion,
           totalTokens: finalUsage.total,
           contextLimit: params.contextLimit,
-          promptCacheHitTokens: params.promptCacheHitTokens,
-          promptCacheMissTokens: params.promptCacheMissTokens,
+          promptCacheHitTokens: resolvedCacheHit,
+          promptCacheMissTokens: resolvedCacheMiss,
         },
         metrics: {
           firstTokenLatencyMs,

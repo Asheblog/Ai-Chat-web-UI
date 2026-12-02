@@ -40,6 +40,7 @@ const bridge: DesktopBridge = {
     ensureFreshSession: (profileId) =>
       ipcRenderer.invoke(IPC_CHANNELS.AUTH_ENSURE_FRESH_SESSION, profileId),
     clearToken: (profileId) => ipcRenderer.invoke(IPC_CHANNELS.AUTH_CLEAR_TOKEN, profileId),
+    clearSessionCache: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_CLEAR_SESSION_CACHE),
     onUnauthorized: (cb) => subscribe(IPC_CHANNELS.AUTH_UNAUTHORIZED, cb),
   },
   api: {
@@ -48,7 +49,7 @@ const bridge: DesktopBridge = {
     streamStart: (req) => ipcRenderer.invoke(IPC_CHANNELS.API_STREAM_START, req),
     streamAbort: (streamId) => ipcRenderer.invoke(IPC_CHANNELS.API_STREAM_ABORT, streamId),
     onStreamEvent: (cb) => subscribe(IPC_CHANNELS.API_STREAM_EVENT, cb),
-    resolveMediaUrl: (profileId, rawUrl, endpoint) => {
+    resolveMediaUrl: (profileId, rawUrl, endpoint, authEpoch) => {
       if (typeof rawUrl !== "string") return "";
       const trimmed = rawUrl.trim();
       if (!trimmed) return "";
@@ -64,7 +65,9 @@ const bridge: DesktopBridge = {
         resolvedUrl = trimmed.startsWith("/") ? `${base}${trimmed}` : `${base}/${trimmed}`;
       }
 
-      return `aichat-media://asset?profileId=${encodeURIComponent(profileId)}&url=${encodeURIComponent(resolvedUrl)}`;
+      const epoch = typeof authEpoch === "string" ? authEpoch.trim() : "";
+      const epochSuffix = epoch ? `&authEpoch=${encodeURIComponent(epoch)}` : "";
+      return `aichat-media://asset?profileId=${encodeURIComponent(profileId)}&url=${encodeURIComponent(resolvedUrl)}${epochSuffix}`;
     },
   },
   native: {

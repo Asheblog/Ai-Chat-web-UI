@@ -50,9 +50,20 @@ const parseJsonColumn = <T = any>(value: string | null | undefined): T | null =>
   }
 }
 
+const DEFAULT_RETENTION_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000
+
+export interface TaskTraceCleanupSchedulerOptions {
+  intervalMs?: number
+  getRetentionDays: () => Promise<number>
+  runOnStart?: boolean
+  onError?: (error: unknown) => void
+}
+
 export class TaskTraceService {
   private prisma: PrismaClient
   private unlink: typeof defaultUnlink
+  private cleanupTimer: NodeJS.Timeout | null = null
+  private cleanupRunning = false
 
   constructor(deps: TaskTraceServiceDeps = {}) {
     this.prisma = deps.prisma ?? defaultPrisma
@@ -294,6 +305,49 @@ export class TaskTraceService {
       targets.flatMap((item) => [item.logFilePath, item.latexTrace?.logFilePath]),
     )
     return { deleted: targets.length, retentionDays }
+  }
+
+  startCleanupScheduler(options: TaskTraceCleanupSchedulerOptions): () => void {
+    this.stopCleanupScheduler()
+    const intervalMs =
+      Number.isFinite(options.intervalMs) && (options.intervalMs as number) > 0
+        ? Math.floor(options.intervalMs as number)
+        : DEFAULT_RETENTION_CLEANUP_INTERVAL_MS
+
+    const runOnce = async () => {
+      if (this.cleanupRunning) return
+      this.cleanupRunning = true
+      try {
+        const retentionDays = await options.getRetentionDays()
+        if (Number.isFinite(retentionDays) && retentionDays > 0) {
+          await this.cleanupTraces(retentionDays)
+        }
+      } catch (error) {
+        options.onError?.(error)
+      } finally {
+        this.cleanupRunning = false
+      }
+    }
+
+    if (options.runOnStart !== false) {
+      void runOnce()
+    }
+
+    this.cleanupTimer = setInterval(() => {
+      void runOnce()
+    }, intervalMs)
+    this.cleanupTimer.unref?.()
+
+    return () => {
+      this.stopCleanupScheduler()
+    }
+  }
+
+  stopCleanupScheduler(): void {
+    if (this.cleanupTimer) {
+      clearInterval(this.cleanupTimer)
+      this.cleanupTimer = null
+    }
   }
 
   private async removeFiles(paths: Array<string | null | undefined>) {

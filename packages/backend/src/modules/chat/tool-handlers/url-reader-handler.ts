@@ -332,11 +332,14 @@ export class UrlReaderToolHandler implements IToolHandler {
     // 按 article 复用会把种类降级掉，因此只复用 article。
     const taskKey = buildSearchEvidenceTaskKey(context)
     const stored = purpose === 'current' && !fresh ? lookupSearchEvidence(taskKey, url) : undefined
-    const cached = stored?.contentKind === 'article' ? stored : undefined
+    const cached =
+      stored && (stored.contentKind === 'article' || stored.contentKind === 'structured')
+        ? stored
+        : undefined
     const providedContent = cached
       ? {
           content: cached.content,
-          kind: 'article' as const,
+          kind: cached.contentKind,
           source: cached.source,
           ...(cached.fetchedAt ? { fetchedAt: cached.fetchedAt } : {}),
         }
@@ -345,7 +348,7 @@ export class UrlReaderToolHandler implements IToolHandler {
     try {
       const result = await readUrlContent(url, {
         purpose,
-        freshness: purpose === 'history' ? 'default' : 'current',
+        freshness: fresh ? 'current' : 'default',
         timeout: this.config.timeout,
         maxContentLength: this.config.maxContentLength,
         maxBodyBytes: this.config.maxBodyBytes,

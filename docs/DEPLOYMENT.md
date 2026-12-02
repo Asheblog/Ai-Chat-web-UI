@@ -356,15 +356,55 @@ docker compose -f docker-compose.dev.yml up -d   # 3000 / 8001 / 9229 / 5555(Pri
 - 1Panel / Nginx 只反代前端端口即可。编排示例见 [docs/deploy/1panel-compose.example.yml](deploy/1panel-compose.example.yml)（`3555` → 容器 3000，并用 `env_file: .env` 透传全部变量）。
 
 ```nginx
-location / {
-    proxy_pass http://127.0.0.1:3000;
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_http_version 1.1;
-    proxy_buffering off;             # 流式响应必须关缓冲，否则首字延迟
-    proxy_read_timeout 3600s;        # 长回答/工具链会长时间不写数据
-    proxy_send_timeout 3600s;
+server {
+    listen 80;
+    server_name chat.example.com;
+
+    # 启用静态与 JSON 响应 gzip 压缩；不压缩 text/event-stream，避免缓冲 SSE 流
+    gzip on;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_types
+        text/plain
+        text/css
+        text/javascript
+        application/javascript
+        application/json
+        application/xml
+        image/svg+xml;
+
+    # Next.js 构建指纹静态资源（文件名含 content hash，可长期强缓存）
+    location /_next/static/ {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_http_version 1.1;
+        proxy_buffering on;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    # 聊天/头像图片（沿用后端返回的 public/private + immutable 缓存策略，避免把私密图片改成 public）
+    location /chat-images/ {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_buffering on;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_buffering off;             # SSE 流式响应必须关缓冲，否则首字延迟
+        proxy_read_timeout 3600s;        # 长回答/工具链会长时间不写数据
+        proxy_send_timeout 3600s;
+    }
 }
 ```
 

@@ -1,4 +1,5 @@
 import type { Connection, ConnectionGroup, Prisma, PrismaClient } from '@prisma/client'
+import { createInFlightDeduper } from '@aichat/shared/cache-utils'
 import { prisma as defaultPrisma } from '../../db'
 import { hasDefinedCapability, parseCapabilityEnvelope as defaultParseCapabilityEnvelope } from '../../utils/capabilities'
 import type { CapabilityEnvelope, CapabilityFlags } from '../../utils/capabilities'
@@ -37,7 +38,14 @@ type ComputeCapabilitiesFn = (rawId: string) => CapabilityFlags
 type DeriveChannelNameFn = (provider: ProviderType, baseUrl?: string) => string
 type NormalizeCapabilityFlagsFn = (input?: Record<string, any> | null) => CapabilityFlags | undefined
 type SerializeCapabilityEnvelopeFn = (input?: CapabilityEnvelope | null) => string
-type InvalidateCacheFn = (connectionGroupId: number, rawId: string) => void
+type InvalidateCacheFn = (connectionGroupId?: number | null, rawId?: string | null) => void
+
+const DEFAULT_CATALOG_TTL_S = 600
+
+const resolveCatalogTtlSeconds = (): number => {
+  const parsed = Number.parseInt(process.env.MODELS_TTL_S || '', 10)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_CATALOG_TTL_S
+}
 type GetModelAccessDefaultsFn = () => Promise<ModelAccessDefaults>
 type ResolveModelAccessPolicyFn = (params: {
   metaJson?: string | null
@@ -128,6 +136,8 @@ export class ModelCatalogService {
   private now: () => Date
   private getModelAccessDefaults: GetModelAccessDefaultsFn
   private resolveModelAccessPolicy: ResolveModelAccessPolicyFn
+  private refreshGroupsDeduper = createInFlightDeduper<string, unknown>()
+  private refreshAllDeduper = createInFlightDeduper<string, unknown>()
 
   constructor(deps: ModelCatalogServiceDeps = {}) {
     this.prisma = deps.prisma ?? defaultPrisma
@@ -196,7 +206,11 @@ export class ModelCatalogService {
 
     if (needsRefresh.length) {
       const targets = groups.filter((group) => needsRefresh.includes(group.id))
-      await this.refreshForGroups(targets)
+      const dedupeKey = targets
+        .map((group) => group.id)
+        .sort((a, b) => a - b)
+        .join(',')
+      await this.refreshGroupsDeduper.run(dedupeKey, () => this.refreshForGroups(targets))
       rows = await loadRows()
     }
 
@@ -281,7 +295,7 @@ export class ModelCatalogService {
   }
 
   async refreshAllModels() {
-    await this.refreshAll()
+    await this.refreshAllDeduper.run('all', () => this.refreshAll())
   }
 
   async saveOverride(payload: SaveOverridePayload) {
@@ -303,7 +317,7 @@ export class ModelCatalogService {
     const capabilitiesJson = hasCapabilitiesPayload
       ? this.serializeCapabilityEnvelopeFn({ flags: capabilityFlags || {}, source: 'manual' })
       : undefined
-    const ttlSec = Number.parseInt(process.env.MODELS_TTL_S || '120', 10) || 120
+    const ttlSec = resolveCatalogTtlSeconds()
     const now = this.now()
     const expiresAt = new Date(now.getTime() + ttlSec * 1000)
     const modelId = (group.prefixId ? `${group.prefixId}.` : '') + rawId
@@ -413,6 +427,8 @@ export class ModelCatalogService {
     if (payload.all) {
       const result = await this.prisma.modelCatalog.deleteMany({ where: { manualOverride: true, connectionGroup: { provider: { in: [...SUPPORTED_PROVIDERS] } } } })
       await this.refreshAll()
+      this.invalidateCompletionLimitCache()
+      this.invalidateContextWindowCache()
       return result.count
     }
     const items = Array.isArray(payload.items) ? payload.items : []
@@ -455,6 +471,10 @@ export class ModelCatalogService {
       const result = await this.prisma.modelCatalog.deleteMany({
         where: { OR: filters, manualOverride: true },
       })
+      for (const item of fullReset) {
+        this.invalidateCompletionLimitCache(item.connectionId, item.rawId)
+        this.invalidateContextWindowCache(item.connectionId, item.rawId)
+      }
       count += result.count
     }
 

@@ -1,5 +1,6 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
+import { registerAccountResetHandler } from "@/store/account-reset"
 
 interface PythonToolPreferenceState {
   lastSelection: boolean | null
@@ -20,3 +21,12 @@ export const usePythonToolPreferenceStore = create<PythonToolPreferenceState>()(
     },
   ),
 )
+
+registerAccountResetHandler(() => {
+  usePythonToolPreferenceStore.getState().clear()
+  try {
+    usePythonToolPreferenceStore.persist?.clearStorage?.()
+  } catch {
+    // ignore
+  }
+})

@@ -187,4 +187,31 @@ describe('TaskTraceService', () => {
     )
     expect(unlink).toHaveBeenCalledWith('/tmp/a')
   })
+
+  it('starts retention cleanup scheduler with unrefed timer and runs cleanupTraces', async () => {
+    const { prisma, service } = buildService()
+    prisma.taskTrace.findMany.mockResolvedValueOnce([])
+    const unrefSpy = jest.fn()
+    const origSetInterval = global.setInterval
+    const setIntervalSpy = jest
+      .spyOn(global, 'setInterval')
+      .mockImplementation(((fn: any, ms: any) => {
+        const handle = origSetInterval(fn, ms)
+        handle.unref = unrefSpy
+        return handle
+      }) as any)
+
+    try {
+      const stop = service.startCleanupScheduler({
+        intervalMs: 60_000,
+        getRetentionDays: async () => 7,
+      })
+      await new Promise((r) => setImmediate(r))
+      expect(unrefSpy).toHaveBeenCalledTimes(1)
+      expect(prisma.taskTrace.findMany).toHaveBeenCalledTimes(1)
+      stop()
+    } finally {
+      setIntervalSpy.mockRestore()
+    }
+  })
 })

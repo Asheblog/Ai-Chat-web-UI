@@ -642,10 +642,22 @@ export interface CreateSkillRegistryParams {
   mcpService?: McpService
 }
 
+function wrapDeterministicToolDefinitions(registry: ToolHandlerRegistry): ToolHandlerRegistry {
+  const originalGetToolDefinitions = registry.getToolDefinitions.bind(registry)
+  registry.getToolDefinitions = () =>
+    [...originalGetToolDefinitions()].sort((a, b) => {
+      const aName = a?.function?.name || ''
+      const bName = b?.function?.name || ''
+      if (aName === bName) return 0
+      return aName < bName ? -1 : 1
+    })
+  return registry
+}
+
 export async function createSkillRegistry(params: CreateSkillRegistryParams): Promise<ToolHandlerRegistry> {
   const prisma = params.prisma ?? defaultPrisma
   const requested = normalizeRequestedSkills(params.requestedSkills)
-  const registry = createToolHandlerRegistry(params.builtins)
+  const registry = wrapDeterministicToolDefinitions(createToolHandlerRegistry(params.builtins))
   const allowDynamicRuntime = params.allowDynamicRuntime !== false
 
   // Register MCP adapter if available
@@ -681,11 +693,19 @@ export async function createSkillRegistry(params: CreateSkillRegistryParams): Pr
       displayName: true,
       defaultVersionId: true,
     },
+    orderBy: [{ slug: 'asc' }, { id: 'asc' }],
   })
 
   if (skills.length === 0) {
     return registry
   }
+
+  const sortedSkills = [...skills].sort((a: any, b: any) => {
+    const slugA = typeof a?.slug === 'string' ? a.slug : ''
+    const slugB = typeof b?.slug === 'string' ? b.slug : ''
+    if (slugA !== slugB) return slugA < slugB ? -1 : 1
+    return Number(a?.id || 0) - Number(b?.id || 0)
+  })
 
   const bindingOr: Array<Record<string, unknown>> = [
     { scopeType: 'system', scopeId: 'global' },
@@ -698,7 +718,7 @@ export async function createSkillRegistry(params: CreateSkillRegistryParams): Pr
     bindingOr.push({ scopeType: 'battle_model', scopeId: String(params.battleRunId) })
   }
 
-  const skillIdList = skills.map((item: any) => item.id)
+  const skillIdList = sortedSkills.map((item: any) => item.id)
   const bindings = await (prisma as any).skillBinding.findMany({
     where: {
       skillId: { in: skillIdList },
@@ -713,6 +733,7 @@ export async function createSkillRegistry(params: CreateSkillRegistryParams): Pr
       scopeId: true,
       policyJson: true,
     },
+    orderBy: [{ id: 'asc' }],
   })
 
   const bindingsBySkill = new Map<number, any[]>()
@@ -723,19 +744,19 @@ export async function createSkillRegistry(params: CreateSkillRegistryParams): Pr
   }
 
   const bindingBySkillId = new Map<number, any | null>()
-  for (const skill of skills) {
+  for (const skill of sortedSkills) {
     const scopedBindings = bindingsBySkill.get(skill.id) ?? []
     bindingBySkillId.set(skill.id, chooseBinding(scopedBindings))
   }
 
   const activeVersionBySkillId = await resolveActiveVersionsBatch({
     prisma,
-    skills,
+    skills: sortedSkills,
     bindingBySkillId,
     requestedVersionBySkillId,
   })
 
-  for (const skill of skills) {
+  for (const skill of sortedSkills) {
     const selectedBinding = bindingBySkillId.get(skill.id) ?? null
     const activeVersion = activeVersionBySkillId.get(skill.id)
     if (!activeVersion || !activeVersion.packagePath) continue

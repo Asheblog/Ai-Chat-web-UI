@@ -5,6 +5,7 @@ import {
   consumeSharedText,
   extractSharedTextFromUrl,
   isShareIntoUrl,
+  MAX_CONSUMED_INITIAL_DEEP_LINKS,
   takeInitialDeepLinkText,
 } from "./share-payload";
 
@@ -79,6 +80,19 @@ describe("系统分享文本解析", () => {
       "second",
     );
     expect(takeInitialDeepLinkText(null, consumed)).toBeNull();
+  });
+
+  it("冷启动 deep link 去重集合按上限做 FIFO 淘汰，防止无限增长", () => {
+    expect(MAX_CONSUMED_INITIAL_DEEP_LINKS).toBe(100);
+    const bounded = new Set<string>();
+    for (let i = 0; i < 105; i += 1) {
+      expect(takeInitialDeepLinkText(`aichat://share?text=msg-${i}`, bounded)).toBe(`msg-${i}`);
+    }
+    expect(bounded.size).toBe(100);
+    expect(bounded.has("aichat://share?text=msg-0")).toBe(false);
+    expect(bounded.has("aichat://share?text=msg-4")).toBe(false);
+    expect(bounded.has("aichat://share?text=msg-5")).toBe(true);
+    expect(bounded.has("aichat://share?text=msg-104")).toBe(true);
   });
 
   it("图片或空载荷不消费、不清空，把机会留给下一次读取", () => {

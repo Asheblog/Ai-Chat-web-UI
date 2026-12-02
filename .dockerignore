@@ -23,3 +23,9 @@ temp
 .env
 .env.*
 *.tsbuildinfo
+
+# Non-runtime design references & desktop/mobile artifacts
+packages/frontend/public/ai-reference
+packages/desktop/dist-electron
+packages/desktop/dist-renderer
+packages/mobile/.expo

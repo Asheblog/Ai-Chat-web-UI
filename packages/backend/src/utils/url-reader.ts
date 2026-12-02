@@ -31,23 +31,35 @@ import {
   resolveReadCacheTtlMs,
 } from './web-retrieval/cache'
 import type {
+  ProvidedContent as BaseProvidedContent,
   UrlReadAttempt,
   UrlReadEngineName,
   UrlReadErrorCode,
   UrlReadImage,
   UrlReadResult,
-  UrlReaderOptions,
+  UrlReaderOptions as BaseUrlReaderOptions,
 } from './web-retrieval/types'
 
+export type ProvidedContent =
+  | BaseProvidedContent
+  | {
+      content: string
+      kind: 'structured'
+      source?: string
+      fetchedAt?: string
+    }
+
+export type UrlReaderOptions = Omit<BaseUrlReaderOptions, 'providedContent'> & {
+  providedContent?: ProvidedContent
+}
+
 export type {
-  ProvidedContent,
   UrlReadAttempt,
   UrlReadContentKind,
   UrlReadEngineName,
   UrlReadErrorCode,
   UrlReadImage,
   UrlReadResult,
-  UrlReaderOptions,
 } from './web-retrieval/types'
 
 
@@ -1874,6 +1886,7 @@ const inFlightReads = new InFlightReads<UrlReadResult>({ maxInFlight: 32 })
 const buildReadCacheKey = (url: string, opts: UrlReaderOptions): string => JSON.stringify([
   url,
   opts.purpose ?? 'current',
+  opts.freshness ?? 'default',
   opts.maxContentLength ?? DEFAULT_MAX_CONTENT_LENGTH,
   opts.enableBrowser !== false ? 'browser' : 'no-browser',
   opts.enableDeepseekFallback ? 'deepseek' : 'no-deepseek',
@@ -1895,11 +1908,12 @@ export async function readUrlContent(
   const maxContentLength = opts.maxContentLength || DEFAULT_MAX_CONTENT_LENGTH
   const provided = opts.providedContent
 
-  if (provided && provided.kind === 'article') {
+  if (provided && (provided.kind === 'article' || provided.kind === 'structured')) {
     try {
       const validated = validatePublicHttpUrl(url)
       const content = normalizeTextContent(provided.content, maxContentLength)
-      if (content.length >= MIN_PROVIDED_CONTENT_CHARS) {
+      const minChars = provided.kind === 'structured' ? 1 : MIN_PROVIDED_CONTENT_CHARS
+      if (content.length >= minChars) {
         return {
           title: '',
           url: validated,
@@ -1910,7 +1924,7 @@ export async function readUrlContent(
           wordCount: countWords(content),
           engine: 'provided',
           fallbackUsed: 'provided',
-          contentKind: 'article',
+          contentKind: provided.kind,
           fetchedAt: provided.fetchedAt,
           attempts: [],
         }
@@ -1972,7 +1986,17 @@ export async function readUrlContent(
   const finalResult = result.error ? result : { ...result, fetchedAt: result.fetchedAt || new Date().toISOString() }
 
   if (!bypassCache && !finalResult.error) {
-    const bytes = Buffer.byteLength(finalResult.textContent || '', 'utf8')
+    let bytes = 0
+    try {
+      bytes = Buffer.byteLength(JSON.stringify(finalResult), 'utf8')
+    } catch {
+      bytes =
+        Buffer.byteLength(finalResult.textContent || '', 'utf8') +
+        Buffer.byteLength(finalResult.content || '', 'utf8') +
+        Buffer.byteLength(finalResult.title || '', 'utf8') +
+        Buffer.byteLength(finalResult.excerpt || '', 'utf8') +
+        Buffer.byteLength(finalResult.url || '', 'utf8')
+    }
     if (bytes > 0 && bytes <= MAX_CACHE_ENTRY_BYTES) {
       resultCache.set(key, finalResult, {
         ttlMs: resolveReadCacheTtlMs(url, opts.cacheTtlMs),

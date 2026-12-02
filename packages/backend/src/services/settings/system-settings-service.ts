@@ -29,6 +29,41 @@ export interface SystemSettingsServiceDeps {
 }
 
 const CACHE_TTL_MS = 30_000
+const SITE_BASE_URL_CACHE_TTL_MS = 60_000
+
+type SiteBaseUrlCacheEntry = {
+  epoch: number
+  value: string | null
+  expiresAt: number
+}
+
+let siteBaseUrlCacheEpoch = 0
+const siteBaseUrlCacheByClient = new WeakMap<object, SiteBaseUrlCacheEntry>()
+
+export async function getSiteBaseUrl(
+  prismaClient: Pick<PrismaClient, 'systemSetting'>,
+  nowMs: number = Date.now(),
+): Promise<string | null> {
+  const cached = siteBaseUrlCacheByClient.get(prismaClient)
+  if (cached && cached.epoch === siteBaseUrlCacheEpoch && cached.expiresAt > nowMs) {
+    return cached.value
+  }
+  const setting = await prismaClient.systemSetting.findUnique({
+    where: { key: 'site_base_url' },
+    select: { value: true },
+  })
+  const value = setting?.value ?? null
+  siteBaseUrlCacheByClient.set(prismaClient, {
+    epoch: siteBaseUrlCacheEpoch,
+    value,
+    expiresAt: nowMs + SITE_BASE_URL_CACHE_TTL_MS,
+  })
+  return value
+}
+
+export function invalidateSiteBaseUrlCache(): void {
+  siteBaseUrlCacheEpoch += 1
+}
 
 const clamp = (value: number, min: number, max: number) => {
   if (Number.isNaN(value)) return min
@@ -70,6 +105,7 @@ export class SystemSettingsService {
   private cachedReasoningMaxTokens: { value: number; expiresAt: number } | null = null
   private cachedModelAccessDefaults: { value: ModelAccessDefaults; expiresAt: number } | null = null
   private cachedBattlePolicy: { value: BattleUsagePolicy; expiresAt: number } | null = null
+  private cachedMcpGlobalEnabled: { value: boolean; expiresAt: number } | null = null
 
   constructor(private deps: SystemSettingsServiceDeps) {}
 
@@ -252,6 +288,38 @@ export class SystemSettingsService {
     this.cachedModelAccessDefaults = null
   }
 
+  async getSiteBaseUrl(
+    client?: PrismaClient | Prisma.TransactionClient,
+  ): Promise<string | null> {
+    return getSiteBaseUrl(client ?? this.deps.prisma)
+  }
+
+  invalidateSiteBaseUrlCache(): void {
+    invalidateSiteBaseUrlCache()
+  }
+
+  async isMcpGlobalEnabled(): Promise<boolean> {
+    const now = Date.now()
+    if (this.cachedMcpGlobalEnabled && this.cachedMcpGlobalEnabled.expiresAt > now) {
+      return this.cachedMcpGlobalEnabled.value
+    }
+
+    const setting = await this.deps.prisma.systemSetting.findUnique({
+      where: { key: 'mcp_global_enabled' },
+      select: { value: true },
+    })
+    const value = parseBooleanFlag(setting?.value ?? process.env.MCP_GLOBAL_ENABLED, true)
+    this.cachedMcpGlobalEnabled = {
+      value,
+      expiresAt: now + CACHE_TTL_MS,
+    }
+    return value
+  }
+
+  invalidateMcpGlobalEnabledCache(): void {
+    this.cachedMcpGlobalEnabled = null
+  }
+
   private parseBattlePolicy(map: Map<string, string>): BattleUsagePolicy {
     const envAllowAnonymous = parseBooleanFlag(process.env.BATTLE_ALLOW_ANONYMOUS ?? 'true', true)
     const envAllowUsers = parseBooleanFlag(process.env.BATTLE_ALLOW_USERS ?? 'true', true)
@@ -282,5 +350,7 @@ export class SystemSettingsService {
     this.cachedContextLimit = null
     this.cachedReasoningMaxTokens = null
     this.cachedBattlePolicy = null
+    this.cachedMcpGlobalEnabled = null
+    invalidateSiteBaseUrlCache()
   }
 }
