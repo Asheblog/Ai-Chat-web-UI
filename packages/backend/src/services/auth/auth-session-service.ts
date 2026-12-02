@@ -84,6 +84,12 @@ export interface AuthSessionServiceDeps {
   resolveRefreshTtl?: (clientType: AuthClientType) => number
 }
 
+/**
+ * 会话仓储的最小端口：既接受 PrismaClient，也接受 $transaction 内的事务客户端，
+ * 供"改密/禁用 + 撤销会话"这类需要同事务提交的调用方复用。
+ */
+export type AuthSessionStore = Pick<PrismaClient, 'authSession'>
+
 export class AuthSessionService {
   private prisma: PrismaClient
   private authUtils: Pick<typeof defaultAuthUtils, 'generateRefreshToken' | 'hashRefreshToken'>
@@ -322,10 +328,15 @@ export class AuthSessionService {
     return result.count > 0
   }
 
-  async revokeAllForUser(userId: number, exceptSessionId?: string | null): Promise<number> {
+  async revokeAllForUser(
+    userId: number,
+    exceptSessionId?: string | null,
+    store?: AuthSessionStore,
+  ): Promise<number> {
+    const db = store ?? this.prisma
     const now = this.now()
     const exceptId = exceptSessionId?.trim() || null
-    const result = await this.prisma.authSession.updateMany({
+    const result = await db.authSession.updateMany({
       where: {
         userId,
         revokedAt: null,

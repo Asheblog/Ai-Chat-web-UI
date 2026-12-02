@@ -558,17 +558,21 @@ export class AuthService {
     }
 
     const hashedNewPassword = await this.authUtils.hashPassword(params.newPassword)
-    await this.prisma.user.update({
-      where: { id: params.userId },
-      data: { hashedPassword: hashedNewPassword },
+    const revokeOtherSessions = this.canUseSessionStore()
+    // 改密与撤销其他设备会话必须同事务提交：撤销失败时不能留下"密码已改、旧会话仍有效"。
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: params.userId },
+        data: { hashedPassword: hashedNewPassword },
+      })
+      if (revokeOtherSessions) {
+        await this.authSessionService.revokeAllForUser(
+          params.userId,
+          params.currentSessionId ?? null,
+          tx,
+        )
+      }
     })
-
-    if (this.canUseSessionStore()) {
-      await this.authSessionService.revokeAllForUser(
-        params.userId,
-        params.currentSessionId ?? null,
-      )
-    }
 
     return {
       user: {

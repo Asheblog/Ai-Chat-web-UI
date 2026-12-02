@@ -476,16 +476,6 @@ export class AppContainer {
       new SystemLogService()
     registry.register(SERVICE_KEYS.systemLogService, this.systemLogService)
 
-    this.userService =
-      deps.userService ??
-      new UserService({
-        prisma: this.context.prisma,
-        authUtils: AuthUtils,
-        inspectActorQuota: (actor, options) => this.quotaService.inspectActorQuota(actor, options as any),
-        logger: this.context.logger,
-      })
-    registry.register(SERVICE_KEYS.userService, this.userService)
-
     this.authSessionService =
       deps.authSessionService ??
       new AuthSessionService({
@@ -493,6 +483,17 @@ export class AppContainer {
         authUtils: AuthUtils,
       })
     registry.register(SERVICE_KEYS.authSessionService, this.authSessionService)
+
+    this.userService =
+      deps.userService ??
+      new UserService({
+        prisma: this.context.prisma,
+        authUtils: AuthUtils,
+        authSessionService: this.authSessionService,
+        inspectActorQuota: (actor, options) => this.quotaService.inspectActorQuota(actor, options as any),
+        logger: this.context.logger,
+      })
+    registry.register(SERVICE_KEYS.userService, this.userService)
 
     this.authContextService =
       deps.authContextService ??

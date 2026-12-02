@@ -1343,4 +1343,546 @@ describe("api-proxy", () => {
     expect(lockedRes).toMatchObject({ ok: false, status: null });
     expect((lockedRes as { unauthorized?: boolean }).unauthorized).toBeUndefined();
   });
+
+  it("treats 403 AUTH_ACCOUNT_DISABLED and 423 AUTH_ACCOUNT_PENDING as terminal for dual-token sessions", async () => {
+    const dir = await makeTempDir();
+    const disabledStore = createTestTokenStore(join(dir, "disabled.json"));
+    await disabledStore.setCredentials("profile-a", {
+      accessToken: "disabled-access",
+      refreshToken: "disabled-refresh",
+      sessionId: "sess-1",
+    });
+    const disabledEvents: AuthUnauthorizedEvent[] = [];
+    const disabledProxy = createApiProxy({
+      tokenStore: disabledStore,
+      getProfile: () => PROFILE_A,
+      onUnauthorized: (event) => disabledEvents.push(event),
+      fetch: async () =>
+        Response.json(
+          { success: false, code: "AUTH_ACCOUNT_DISABLED", error: "Account disabled" },
+          { status: 403 },
+        ),
+    });
+
+    const disabledRes = await disabledProxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/sessions",
+      authenticated: true,
+    });
+    expect(disabledRes).toEqual({
+      ok: false,
+      status: 403,
+      message: "当前账号已被禁用，请联系管理员。",
+      unauthorized: true,
+      code: "AUTH_ACCOUNT_DISABLED",
+    });
+    expect(disabledEvents).toEqual([
+      {
+        profileId: "profile-a",
+        cleared: true,
+        reason: "revoked",
+        message: "当前账号已被禁用，请联系管理员。",
+      },
+    ]);
+    expect(await disabledStore.getCredentials("profile-a")).toBeNull();
+
+    const pendingStore = createTestTokenStore(join(dir, "pending.json"));
+    await pendingStore.setCredentials("profile-a", {
+      accessToken: "pending-access",
+      refreshToken: "pending-refresh",
+      sessionId: "sess-2",
+    });
+    const pendingEvents: AuthUnauthorizedEvent[] = [];
+    const pendingProxy = createApiProxy({
+      tokenStore: pendingStore,
+      getProfile: () => PROFILE_A,
+      onUnauthorized: (event) => pendingEvents.push(event),
+      fetch: async () =>
+        Response.json(
+          { success: false, code: "AUTH_ACCOUNT_PENDING", error: "Account pending approval" },
+          { status: 423 },
+        ),
+    });
+
+    const pendingStart = await pendingProxy.streamStart({
+      streamId: "s-pending",
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/chat/stream",
+      body: {},
+    });
+    expect(pendingStart).toEqual({
+      ok: false,
+      status: 423,
+      message: "当前账号正在等待管理员审核。",
+      unauthorized: true,
+      code: "AUTH_ACCOUNT_PENDING",
+    });
+    expect(pendingEvents).toEqual([
+      {
+        profileId: "profile-a",
+        cleared: true,
+        reason: "revoked",
+        message: "当前账号正在等待管理员审核。",
+      },
+    ]);
+    expect(await pendingStore.getCredentials("profile-a")).toBeNull();
+    expect(pendingProxy.activeStreamCount()).toBe(0);
+  });
+
+  it("passes through a business 401 that survives a successful refresh instead of destroying the session", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setCredentials("profile-a", {
+      accessToken: "expired-access",
+      refreshToken: "refresh-1",
+      sessionId: "sess-1",
+    });
+    const unauthorizedEvents: AuthUnauthorizedEvent[] = [];
+    const seenAuthorizations: (string | null)[] = [];
+    let refreshCalls = 0;
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      onUnauthorized: (event) => unauthorizedEvents.push(event),
+      fetch: async (input, init) => {
+        if (String(input).endsWith("/api/auth/refresh")) {
+          refreshCalls += 1;
+          return Response.json({
+            success: true,
+            data: {
+              user: { id: 1 },
+              token: "fresh-access",
+              refreshToken: "refresh-2",
+              accessExpiresAt: "2099-01-01T00:00:00.000Z",
+              refreshExpiresAt: "2099-02-01T00:00:00.000Z",
+              sessionId: "sess-1",
+            },
+          });
+        }
+        seenAuthorizations.push(new Headers(init?.headers).get("Authorization"));
+        // 首次按过期码触发刷新；重放后服务端改以业务 401 拒绝，不是会话失效。
+        if (seenAuthorizations.length === 1) {
+          return Response.json(
+            { success: false, code: "AUTH_TOKEN_EXPIRED", error: "Access token expired" },
+            { status: 401 },
+          );
+        }
+        return Response.json(
+          { success: false, code: "SKILL_ACCESS_DENIED", error: "Skill 未在当前会话启用" },
+          { status: 401 },
+        );
+      },
+    });
+
+    const res = await proxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/sessions/1/streams",
+      method: "POST",
+      body: {},
+      authenticated: true,
+    });
+
+    expect(refreshCalls).toBe(1);
+    expect(seenAuthorizations).toEqual([
+      "Bearer expired-access",
+      "Bearer fresh-access",
+    ]);
+    expect(res).toEqual({
+      ok: false,
+      status: 401,
+      message: "Skill 未在当前会话启用",
+      code: "SKILL_ACCESS_DENIED",
+    });
+    expect(unauthorizedEvents).toEqual([]);
+    expect(await tokenStore.getCredentials("profile-a")).toMatchObject({
+      accessToken: "fresh-access",
+      refreshToken: "refresh-2",
+      sessionId: "sess-1",
+    });
+  });
+
+  it("does not replay a 401 with credentials that already belong to a different session", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setCredentials("profile-a", {
+      accessToken: "old-account-access",
+      refreshToken: "old-account-refresh",
+      sessionId: "sess-old",
+    });
+    const unauthorizedEvents: AuthUnauthorizedEvent[] = [];
+    let refreshCalls = 0;
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      onUnauthorized: (event) => unauthorizedEvents.push(event),
+      fetch: async (input) => {
+        if (String(input).endsWith("/api/auth/refresh")) {
+          refreshCalls += 1;
+          return Response.json({ success: false, code: "AUTH_REFRESH_INVALID" }, { status: 401 });
+        }
+        // 请求在途期间退出旧账号并登录了新账号：凭据已换成另一个会话。
+        await tokenStore.setCredentials("profile-a", {
+          accessToken: "new-account-access",
+          refreshToken: "new-account-refresh",
+          sessionId: "sess-new",
+        });
+        return Response.json(
+          { success: false, code: "AUTH_TOKEN_EXPIRED", error: "Access token expired" },
+          { status: 401 },
+        );
+      },
+    });
+
+    const res = await proxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/sessions",
+      authenticated: true,
+    });
+
+    expect(refreshCalls).toBe(0);
+    expect(res).toMatchObject({ ok: false, status: 401 });
+    expect((res as { unauthorized?: boolean }).unauthorized).toBeUndefined();
+    expect(unauthorizedEvents).toEqual([]);
+    expect(await tokenStore.getCredentials("profile-a")).toMatchObject({
+      accessToken: "new-account-access",
+      sessionId: "sess-new",
+    });
+
+    // 同一会话内令牌已被其它流程轮换：仍然用当前令牌重放一次。
+    await tokenStore.setCredentials("profile-a", {
+      accessToken: "rotated-access",
+      refreshToken: "rotated-refresh",
+      sessionId: "sess-same",
+    });
+    let rotatedReplayed = 0;
+    const sameSessionProxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      fetch: async (input, init) => {
+        if (String(input).endsWith("/api/auth/refresh")) {
+          throw new Error("must not refresh when the store already rotated");
+        }
+        if (new Headers(init?.headers).get("Authorization") !== "Bearer rotated-next-access") {
+          await tokenStore.setCredentials("profile-a", {
+            accessToken: "rotated-next-access",
+            refreshToken: "rotated-next-refresh",
+            sessionId: "sess-same",
+          });
+          return Response.json(
+            { success: false, code: "AUTH_TOKEN_EXPIRED", error: "Access token expired" },
+            { status: 401 },
+          );
+        }
+        rotatedReplayed += 1;
+        return Response.json({ success: true, data: { ok: true } });
+      },
+    });
+
+    const replayRes = await sameSessionProxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/sessions",
+      authenticated: true,
+    });
+    expect(rotatedReplayed).toBe(1);
+    expect(replayRes).toEqual({ ok: true, status: 200, data: { ok: true } });
+  });
+
+  it("treats 423 AUTH_ACCOUNT_PENDING from /api/auth/refresh as terminal instead of transient", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setCredentials("profile-a", {
+      accessToken: "pending-access",
+      refreshToken: "pending-refresh",
+      sessionId: "sess-pending",
+    });
+    const unauthorizedEvents: AuthUnauthorizedEvent[] = [];
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      onUnauthorized: (event) => unauthorizedEvents.push(event),
+      fetch: async (input) => {
+        if (String(input).endsWith("/api/auth/refresh")) {
+          return Response.json(
+            { success: false, code: "AUTH_ACCOUNT_PENDING", error: "Account pending approval" },
+            { status: 423 },
+          );
+        }
+        return Response.json(
+          { success: false, code: "AUTH_TOKEN_EXPIRED", error: "Access token expired" },
+          { status: 401 },
+        );
+      },
+    });
+
+    const res = await proxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/auth/me",
+      authenticated: true,
+    });
+
+    expect(res).toMatchObject({ ok: false, status: 401, unauthorized: true });
+    expect(unauthorizedEvents).toEqual([
+      {
+        profileId: "profile-a",
+        cleared: true,
+        reason: "revoked",
+        message: "当前账号正在等待管理员审核。",
+      },
+    ]);
+    expect(await tokenStore.getCredentials("profile-a")).toBeNull();
+    expect(await proxy.ensureFreshSession("profile-a")).toEqual({ status: "skipped" });
+  });
+
+  it("still clears the session when a replayed request after a successful refresh reports an explicit expiry", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setCredentials("profile-a", {
+      accessToken: "expired-access",
+      refreshToken: "refresh-1",
+      sessionId: "sess-1",
+    });
+    const unauthorizedEvents: AuthUnauthorizedEvent[] = [];
+    const seenAuthorizations: (string | null)[] = [];
+    let refreshCalls = 0;
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      onUnauthorized: (event) => unauthorizedEvents.push(event),
+      fetch: async (input, init) => {
+        if (String(input).endsWith("/api/auth/refresh")) {
+          refreshCalls += 1;
+          return Response.json({
+            success: true,
+            data: {
+              user: { id: 1 },
+              token: "fresh-access",
+              refreshToken: "refresh-2",
+              accessExpiresAt: "2099-01-01T00:00:00.000Z",
+              refreshExpiresAt: "2099-02-01T00:00:00.000Z",
+              sessionId: "sess-1",
+            },
+          });
+        }
+        seenAuthorizations.push(new Headers(init?.headers).get("Authorization"));
+        // 刚签发的访问令牌仍被判定过期：服务端明确给出的过期码必须按契约终止会话。
+        return Response.json(
+          { success: false, code: "AUTH_TOKEN_EXPIRED", error: "Access token expired" },
+          { status: 401 },
+        );
+      },
+    });
+
+    const res = await proxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/sessions",
+      authenticated: true,
+    });
+
+    expect(refreshCalls).toBe(1);
+    expect(seenAuthorizations).toEqual(["Bearer expired-access", "Bearer fresh-access"]);
+    expect(res).toMatchObject({
+      ok: false,
+      status: 401,
+      unauthorized: true,
+      code: "AUTH_TOKEN_EXPIRED",
+    });
+    expect(unauthorizedEvents).toHaveLength(1);
+    expect(unauthorizedEvents[0]).toMatchObject({
+      profileId: "profile-a",
+      cleared: true,
+      reason: "expired",
+    });
+    expect(await tokenStore.getCredentials("profile-a")).toBeNull();
+  });
+
+  it("keeps a dual-token session alive on a business 401 from a metadata subresource", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setCredentials("profile-a", {
+      accessToken: "dual-access",
+      refreshToken: "dual-refresh",
+      sessionId: "sess-1",
+    });
+    const unauthorizedEvents: AuthUnauthorizedEvent[] = [];
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      onUnauthorized: (event) => unauthorizedEvents.push(event),
+      fetch: async (input) => {
+        if (String(input).endsWith("/api/auth/refresh")) {
+          return Response.json({
+            success: true,
+            data: {
+              user: { id: 1 },
+              token: "rotated-access",
+              refreshToken: "rotated-refresh",
+              accessExpiresAt: "2099-01-01T00:00:00.000Z",
+              refreshExpiresAt: "2099-02-01T00:00:00.000Z",
+              sessionId: "sess-1",
+            },
+          });
+        }
+        // 元数据子资源的业务 401：不是会话失效。
+        return Response.json(
+          { success: false, code: "WORKSPACE_FILE_FORBIDDEN", error: "文件不在当前会话工作区" },
+          { status: 401 },
+        );
+      },
+    });
+
+    const res = await proxy.fetchMedia({
+      profileId: "profile-a",
+      rawUrl: "/api/chat/sessions/1/files?path=meta.json",
+    });
+
+    expect(res).toMatchObject({ ok: false, status: 401 });
+    expect((res as { unauthorized?: boolean }).unauthorized).toBeUndefined();
+    expect(unauthorizedEvents).toEqual([]);
+    expect(await tokenStore.getCredentials("profile-a")).toMatchObject({
+      sessionId: "sess-1",
+    });
+  });
+
+  it("keeps credentials and reports a transient failure when /api/auth/refresh answers without a terminal code", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setCredentials("profile-a", {
+      accessToken: "expired-access",
+      refreshToken: "still-valid-refresh",
+      sessionId: "sess-1",
+    });
+    const unauthorizedEvents: AuthUnauthorizedEvent[] = [];
+
+    for (const refreshReply of [
+      { status: 403, body: { success: false, error: "Forbidden" } },
+      { status: 423, body: { success: false, code: "GATEWAY_SOMETHING_NEW", error: "Locked" } },
+      { status: 401, body: { success: false, error: "Unauthorized" } },
+    ]) {
+      const proxy = createApiProxy({
+        tokenStore,
+        getProfile: () => PROFILE_A,
+        onUnauthorized: (event) => unauthorizedEvents.push(event),
+        fetch: async (input) => {
+          if (String(input).endsWith("/api/auth/refresh")) {
+            return Response.json(refreshReply.body, { status: refreshReply.status });
+          }
+          return Response.json(
+            { success: false, code: "AUTH_TOKEN_EXPIRED", error: "Access token expired" },
+            { status: 401 },
+          );
+        },
+      });
+
+      const res = await proxy.request({
+        profileId: "profile-a",
+        endpoint: PROFILE_A.endpoint,
+        path: "/api/sessions",
+        authenticated: true,
+      });
+      expect(res).toMatchObject({ ok: false, status: refreshReply.status });
+      expect((res as { unauthorized?: boolean }).unauthorized).toBeUndefined();
+    }
+
+    expect(unauthorizedEvents).toEqual([]);
+    expect(await tokenStore.getCredentials("profile-a")).toMatchObject({
+      accessToken: "expired-access",
+      refreshToken: "still-valid-refresh",
+      sessionId: "sess-1",
+    });
+  });
+
+  it("does not fire a refresh or clear the session on business auth codes", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setCredentials("profile-a", {
+      accessToken: "business-access",
+      refreshToken: "business-refresh",
+      sessionId: "sess-1",
+    });
+    const unauthorizedEvents: AuthUnauthorizedEvent[] = [];
+    let refreshCalls = 0;
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      onUnauthorized: (event) => unauthorizedEvents.push(event),
+      fetch: async (input) => {
+        if (String(input).endsWith("/api/auth/refresh")) {
+          refreshCalls += 1;
+          return Response.json({ success: true });
+        }
+        return Response.json(
+          { success: false, code: "AUTH_INVALID_CREDENTIALS", error: "用户名或密码错误" },
+          { status: 401 },
+        );
+      },
+    });
+
+    const res = await proxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/auth/password",
+      method: "PUT",
+      body: { currentPassword: "wrong", newPassword: "next" },
+      authenticated: true,
+    });
+
+    expect(refreshCalls).toBe(0);
+    expect(res).toEqual({
+      ok: false,
+      status: 401,
+      message: "用户名或密码错误",
+      code: "AUTH_INVALID_CREDENTIALS",
+    });
+    expect(unauthorizedEvents).toEqual([]);
+    expect(await tokenStore.getCredentials("profile-a")).toMatchObject({
+      accessToken: "business-access",
+    });
+
+    // 未知结构码同样不触发刷新，直接透出并保留会话。
+    const unknownCodeProxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      onUnauthorized: (event) => unauthorizedEvents.push(event),
+      fetch: async (input) => {
+        if (String(input).endsWith("/api/auth/refresh")) {
+          refreshCalls += 1;
+          return Response.json({ success: true });
+        }
+        return Response.json(
+          { success: false, code: "WORKSPACE_FILE_FORBIDDEN", error: "文件不在当前会话工作区" },
+          { status: 401 },
+        );
+      },
+    });
+    const unknownRes = await unknownCodeProxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/sessions/1/files?path=meta.json",
+      authenticated: true,
+    });
+    expect(refreshCalls).toBe(0);
+    expect(unknownRes).toEqual({
+      ok: false,
+      status: 401,
+      message: "文件不在当前会话工作区",
+      code: "WORKSPACE_FILE_FORBIDDEN",
+    });
+    expect(unauthorizedEvents).toEqual([]);
+    expect(await tokenStore.getCredentials("profile-a")).toMatchObject({
+      accessToken: "business-access",
+    });
+  });
 });

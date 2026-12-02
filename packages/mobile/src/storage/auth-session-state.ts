@@ -96,6 +96,27 @@ export function isMatchingLiveCredentials(
   return true;
 }
 
+/**
+ * 刷新回包是否仍属于发起它的那份凭据：
+ * access / refresh / session 任一不同，就说明同档案已重新登录（换号）或已登出，
+ * 旧回包只能丢弃，绝不能拿新凭据当 CAS 基准把旧 token 写回槽位。
+ */
+export function isSameCredentialSource(
+  current: StoredAuthCredentials | null | undefined,
+  expected: StoredAuthCredentials | null | undefined,
+): boolean {
+  if (!current || !expected) {
+    return false;
+  }
+  if (current.accessToken !== expected.accessToken) {
+    return false;
+  }
+  if ((current.refreshToken ?? null) !== (expected.refreshToken ?? null)) {
+    return false;
+  }
+  return (current.sessionId ?? null) === (expected.sessionId ?? null);
+}
+
 /** 活动服务器的会话恢复是否尚未跑完（决定显示“恢复中”还是登录页）。 */
 export function isRestorePending(
   restoredProfileId: string | null | undefined,

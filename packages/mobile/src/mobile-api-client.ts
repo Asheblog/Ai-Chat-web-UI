@@ -40,7 +40,66 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 const AUTH_REQUEST_TIMEOUT_MS = 10_000;
 const PROACTIVE_REFRESH_WINDOW_MS = 60_000;
 const FOREGROUND_REFRESH_WINDOW_MS = 120_000;
+// 标题总结由后端调用 LLM（服务端上限 60s），不能被移动端通用请求超时截断。
+const SUMMARIZE_TITLE_TIMEOUT_MS = 65_000;
 const DEFAULT_DEVICE_NAME = "AIChat Mobile";
+
+/**
+ * 认证失败码分类（ADR-0054，与桌面端 api-proxy 保持同一套口径）。401/403 必须按 code 分类：
+ * - ACCESS_TOKEN_ERROR_CODES：只有访问令牌本身失效才值得拿刷新令牌兼容刷新；
+ * - TERMINAL_AUTH_ERROR_CODES：服务端已判定会话 / 刷新令牌 / 账号终态，直接终止，不刷新；
+ * - BUSINESS_AUTH_ERROR_CODES：表单业务校验失败（改密、登录凭据错误），绝不触发全局登出；
+ * - ACCOUNT_STATE_ERROR_CODES：账号禁用（403）/ 待审批（423），与 401 同等按终态处理；
+ * - 未识别结构码：原样业务透出，不刷新也不销毁（刷新失败会遮蔽真正的业务错误）；
+ * - 无 code：双令牌会话允许一次兼容刷新；无刷新凭据的旧单令牌服务器沿用「401 即失效」。
+ */
+const ACCESS_TOKEN_ERROR_CODES = new Set([
+  "AUTH_TOKEN_EXPIRED",
+  "AUTH_TOKEN_INVALID",
+  "AUTH_TOKEN_MISSING",
+]);
+const TERMINAL_AUTH_ERROR_CODES = new Set([
+  "AUTH_REFRESH_EXPIRED",
+  "AUTH_REFRESH_INVALID",
+  "AUTH_SESSION_REVOKED",
+  "AUTH_ACCOUNT_DISABLED",
+  "AUTH_ACCOUNT_PENDING",
+]);
+const BUSINESS_AUTH_ERROR_CODES = new Set([
+  "AUTH_PASSWORD_INCORRECT",
+  "AUTH_INVALID_CREDENTIALS",
+]);
+const ACCOUNT_STATE_ERROR_CODES = new Set(["AUTH_ACCOUNT_DISABLED", "AUTH_ACCOUNT_PENDING"]);
+
+function readErrorCode(body: ApiResponse<unknown> | null): string | undefined {
+  return body && typeof body.code === "string" ? body.code : undefined;
+}
+
+function isAccessTokenErrorCode(code: string | undefined): boolean {
+  return typeof code === "string" && ACCESS_TOKEN_ERROR_CODES.has(code);
+}
+
+function isTerminalAuthErrorCode(code: string | undefined): boolean {
+  return typeof code === "string" && TERMINAL_AUTH_ERROR_CODES.has(code);
+}
+
+function isTerminalAccountErrorCode(code: string | undefined): boolean {
+  return typeof code === "string" && ACCOUNT_STATE_ERROR_CODES.has(code);
+}
+
+/**
+ * 凭据库里的会话已经换成别的设备会话（退出后换号登录）时，不能拿新会话令牌重放旧请求，
+ * 也不能因此销毁新会话；缺任一 sessionId（旧服务器）时视为同一会话，保留兼容。
+ */
+function isForeignSession(
+  expected: string | null | undefined,
+  actual: string | null | undefined,
+): boolean {
+  if (!expected || !actual) {
+    return false;
+  }
+  return expected !== actual;
+}
 
 export type UnauthorizedInfo = {
   reason?: string;
@@ -50,6 +109,7 @@ export type UnauthorizedInfo = {
 
 export type RefreshOutcome =
   | { status: "refreshed"; credentials: StoredAuthCredentials }
+  | { status: "superseded"; message: string }
   | { status: "no_refresh_token" }
   | { status: "transient_error"; message: string }
   | { status: "terminal_unauthorized"; message: string; reason?: string };
@@ -61,7 +121,14 @@ export type ApiClientOptions = {
   authTimeoutMs?: number;
   getToken?: () => string | null;
   getCredentials?: () => StoredAuthCredentials | null;
-  onCredentialsRefreshed?: (next: StoredAuthCredentials) => void | Promise<void>;
+  /**
+   * 刷新成功后由持久化层决定是否提交。第二个参数是本次刷新发起时的源凭据，
+   * 用于防止旧回包在“同档案已换号”后用新凭据当 CAS 基准写回；返回 false 表示未提交。
+   */
+  onCredentialsRefreshed?: (
+    next: StoredAuthCredentials,
+    expected: StoredAuthCredentials,
+  ) => void | boolean | Promise<void | boolean>;
   onUnauthorized?: (
     failedToken: string,
     info?: UnauthorizedInfo,
@@ -241,12 +308,13 @@ export class MobileApiClient {
   private readonly authTimeoutMs: number;
   private readonly getToken?: () => string | null;
   private readonly getCredentials?: () => StoredAuthCredentials | null;
-  private readonly onCredentialsRefreshed?: (next: StoredAuthCredentials) => void | Promise<void>;
+  private readonly onCredentialsRefreshed?: ApiClientOptions["onCredentialsRefreshed"];
   private readonly onUnauthorized?: (
     failedToken: string,
     info?: UnauthorizedInfo,
   ) => void | Promise<void>;
-  private refreshInFlight: Promise<RefreshOutcome> | null = null;
+  /** 单飞刷新按「发起时的 accessToken」分槽：换号后的新会话不能复用旧会话的在飞刷新。 */
+  private readonly refreshInFlight = new Map<string, Promise<RefreshOutcome>>();
 
   constructor(options: ApiClientOptions) {
     this.endpoint = options.endpoint.replace(/\/+$/, "");
@@ -299,16 +367,18 @@ export class MobileApiClient {
     if (triggerAccessToken && current.accessToken !== triggerAccessToken) {
       return { status: "refreshed", credentials: current };
     }
-    if (this.refreshInFlight) {
-      return this.refreshInFlight;
+    const flightKey = current.accessToken;
+    const inFlight = this.refreshInFlight.get(flightKey);
+    if (inFlight) {
+      return inFlight;
     }
 
     const promise = this.executeRefresh(current).finally(() => {
-      if (this.refreshInFlight === promise) {
-        this.refreshInFlight = null;
+      if (this.refreshInFlight.get(flightKey) === promise) {
+        this.refreshInFlight.delete(flightKey);
       }
     });
-    this.refreshInFlight = promise;
+    this.refreshInFlight.set(flightKey, promise);
     return promise;
   }
 
@@ -362,8 +432,16 @@ export class MobileApiClient {
       };
     }
 
-    if (response.status === 401 || response.status === 403) {
-      const reason = typeof body.code === "string" ? body.code : undefined;
+    // 只有服务端明确给出的终态码才销毁凭证：刷新令牌失效 / 重放吊销 / 账号终态。
+    // 无结构码或未识别码的 401/403（网关、代理、未知业务）保留凭证，按瞬态失败重试。
+    if (response.status === 401 || response.status === 403 || response.status === 423) {
+      const reason = readErrorCode(body);
+      if (!reason || !TERMINAL_AUTH_ERROR_CODES.has(reason)) {
+        return {
+          status: "transient_error",
+          message: body.error ?? `刷新登录失败，服务端返回 ${response.status}。`,
+        };
+      }
       const message = body.error ?? body.message ?? "登录状态已过期，请重新登录。";
       await this.onUnauthorized?.(current.accessToken, {
         reason,
@@ -393,11 +471,21 @@ export class MobileApiClient {
       sessionId: body.data.sessionId ?? current.sessionId ?? null,
     };
 
-    await this.onCredentialsRefreshed?.(merged);
+    const applied = await this.onCredentialsRefreshed?.(merged, current);
+    if (applied === false) {
+      // 发起刷新的源凭据已被同档案的新登录/登出替换：旧结果不得写盘，也不得返回给调用方重放。
+      return { status: "superseded", message: "登录状态已更新，请重试。" };
+    }
     return { status: "refreshed", credentials: merged };
   }
 
-  private async prepareAuthenticatedToken(skipRefresh = false): Promise<string> {
+  /**
+   * 取本次请求要用的令牌，并快照它的 sessionId：401 时用它判断“凭据是否已换成别的设备会话”，
+   * 避免退出换号后用新会话令牌重放旧请求。
+   */
+  private async prepareAuthenticatedCredentials(
+    skipRefresh = false,
+  ): Promise<{ token: string; sessionId: string | null }> {
     const current = this.getCurrentCredentials();
     if (!current?.accessToken) {
       throw new UnauthorizedApiError();
@@ -410,10 +498,17 @@ export class MobileApiClient {
     ) {
       const outcome = await this.refreshSession(current.accessToken);
       if (outcome.status === "refreshed") {
-        return outcome.credentials.accessToken;
+        return {
+          token: outcome.credentials.accessToken,
+          sessionId: outcome.credentials.sessionId ?? null,
+        };
       }
       if (outcome.status === "terminal_unauthorized") {
         throw new UnauthorizedApiError(outcome.message, outcome.reason);
+      }
+      if (outcome.status === "superseded") {
+        // 主动刷新期间同档案已换号：本次请求属于旧会话，不能拿新凭据继续。
+        throw new MobileApiError(outcome.message);
       }
       if (outcome.status === "transient_error") {
         // 已彻底过期则直接报瞬态错误（保留凭证），避免发注定 401 的请求；
@@ -424,57 +519,133 @@ export class MobileApiClient {
       }
     }
 
-    return current.accessToken;
+    return { token: current.accessToken, sessionId: current.sessionId ?? null };
   }
 
   /**
-   * 统一处理受认证请求返回的 401：
-   * - 非 JSON 响应（如 Wi-Fi 认证页 / 代理 HTML 401）：按瞬态网络异常处理，绝不清空凭证。
-   * - `AUTH_PASSWORD_INCORRECT`：按业务错误抛出，绝不清空凭证。
-   * - 存在 refreshToken 且尚未重试：单飞刷新成功后返回新 token 供调用方重放一次。
-   * - 旧版无 refreshToken 或重放后仍 401：触发 onUnauthorized 并抛出 UnauthorizedApiError。
+   * 统一处理受认证请求返回的 401（与桌面端 api-proxy 同一套 code 分类）：
+   * - 非 JSON 响应（Wi-Fi 认证页 / 代理 HTML 401）：瞬态网络异常，绝不清空凭证；
+   * - 业务码：只透出业务错误，不刷新、不登出；
+   * - 已知终态（会话撤销 / 刷新令牌失效 / 账号态）：首次即终止，不浪费一次刷新；
+   * - 未知结构码：原样业务透出，不刷新（刷新失败会遮蔽真正的业务错误）；
+   * - access 三码或无 code：持有双令牌时兼容刷新一次，成功后返回新 token 与 sessionId；
+   * - 无刷新凭据的旧单令牌服务器：保留「401 即失效」兼容边界。
    */
   private async resolveAuthenticated401(
-    usedToken: string,
+    used: { token: string; sessionId: string | null },
     body: ApiResponse<unknown> | null,
     alreadyRetried: boolean,
     skipRefresh = false,
-  ): Promise<string> {
+  ): Promise<{ token: string; sessionId: string | null }> {
     if (!body) {
       throw new MobileApiError("网络代理或网关认证异常，请检查网络连接后重试。");
     }
 
-    const code = typeof body.code === "string" ? body.code : undefined;
-    if (code === "AUTH_PASSWORD_INCORRECT") {
-      throw new MobileApiError(body.error ?? "当前密码错误。", 401, code);
+    const code = readErrorCode(body);
+    const message = body.error ?? body.message;
+
+    // 业务校验失败（改密当前密码错误、登录凭据错误）只透出业务错误，绝不触发登出。
+    if (code && BUSINESS_AUTH_ERROR_CODES.has(code)) {
+      throw new MobileApiError(message ?? "请求校验未通过。", 401, code);
     }
 
-    if (!alreadyRetried && !skipRefresh) {
-      const outcome = await this.refreshSession(usedToken);
-      if (outcome.status === "refreshed") {
-        return outcome.credentials.accessToken;
+    const liveRefreshToken = this.getCurrentCredentials()?.refreshToken ?? null;
+    const accessTokenFailure = isAccessTokenErrorCode(code);
+
+    // 重放后仍 401：只有服务端明确给出认证终态码才销毁凭证；
+    // 未知结构码与无码（网关 / 代理）保留刚刷新成功的凭证。
+    if (alreadyRetried) {
+      if (code && (accessTokenFailure || isTerminalAuthErrorCode(code))) {
+        await this.onUnauthorized?.(used.token, {
+          reason: code,
+          message,
+          failedRefreshToken: liveRefreshToken,
+        });
+        throw new UnauthorizedApiError(message, code);
       }
-      if (outcome.status === "transient_error") {
-        throw new MobileApiError(outcome.message);
+      throw new MobileApiError(
+        message ?? "服务端返回了无法识别的未授权响应，请检查网络后重试。",
+        401,
+        code,
+      );
+    }
+
+    // 首次已知终态：直接终止，不刷新（会话已撤销 / 刷新令牌已失效 / 账号已终态）。
+    if (isTerminalAuthErrorCode(code)) {
+      await this.onUnauthorized?.(used.token, {
+        reason: code,
+        message,
+        failedRefreshToken: liveRefreshToken,
+      });
+      throw new UnauthorizedApiError(message, code);
+    }
+
+    // 未知结构码：原样业务透出，不刷新、不销毁。
+    if (code && !accessTokenFailure) {
+      throw new MobileApiError(message ?? "请求未被授权。", 401, code);
+    }
+
+    // 无刷新凭据：升级前的单 token 旧服务器。保留既有「401 即失效」兼容边界。
+    if (skipRefresh || !liveRefreshToken) {
+      await this.onUnauthorized?.(used.token, {
+        reason: code,
+        message,
+      });
+      throw new UnauthorizedApiError(message, code);
+    }
+
+    const outcome = await this.refreshSession(used.token);
+    if (outcome.status === "refreshed") {
+      if (isForeignSession(used.sessionId, outcome.credentials.sessionId)) {
+        // 退出换号后凭据已属于另一个设备会话：不重放旧请求，也不销毁新会话。
+        throw new MobileApiError(message ?? "登录状态已更新，请重试。", 401, code);
       }
-      if (outcome.status === "terminal_unauthorized") {
-        throw new UnauthorizedApiError(outcome.message, outcome.reason);
-      }
-      // no_refresh_token：旧版服务端单 token 模式，直接走失效回调。
+      return {
+        token: outcome.credentials.accessToken,
+        sessionId: outcome.credentials.sessionId ?? null,
+      };
+    }
+    if (outcome.status === "transient_error") {
+      throw new MobileApiError(outcome.message);
+    }
+    if (outcome.status === "terminal_unauthorized") {
+      throw new UnauthorizedApiError(outcome.message, outcome.reason);
+    }
+    if (outcome.status === "superseded") {
+      // 旧会话的刷新结果已被判为过期（同档案已换号/登出）：不重放、不销毁新会话。
+      throw new MobileApiError(outcome.message, 401, code);
+    }
+    // no_refresh_token：并发清理后凭据已被移除，按旧服务器失效边界处理。
+    await this.onUnauthorized?.(used.token, {
+      reason: code,
+      message,
+    });
+    throw new UnauthorizedApiError(message, code);
+  }
+
+  /**
+   * 已认证响应返回账号终态（403 禁用 / 423 待审批）时统一按登出处理。
+   * 返回 null 表示不是账号终态，调用方继续走原有业务错误分支；
+   * 其余 403 / 423（管理员权限、网关、业务拒绝）绝不销毁凭证。
+   */
+  private async rejectTerminalAccountState(
+    usedToken: string,
+    body: ApiResponse<unknown> | null,
+    skipUnauthorizedCallback = false,
+  ): Promise<UnauthorizedApiError | null> {
+    const code = readErrorCode(body);
+    if (!isTerminalAccountErrorCode(code)) {
+      return null;
+    }
+    const message = body?.error ?? body?.message;
+    if (!skipUnauthorizedCallback) {
       await this.onUnauthorized?.(usedToken, {
         reason: code,
-        message: body.error ?? body.message,
+        message,
+        failedRefreshToken: this.getCurrentCredentials()?.refreshToken ?? null,
       });
-      throw new UnauthorizedApiError(body.error, code);
     }
-
-    const current = this.getCurrentCredentials();
-    await this.onUnauthorized?.(usedToken, {
-      reason: code,
-      message: body.error ?? body.message,
-      failedRefreshToken: current?.refreshToken ?? null,
-    });
-    throw new UnauthorizedApiError(body.error, code);
+    return new UnauthorizedApiError(message, code);
   }
 
   async getBranding(): Promise<BrandingInfo> {
@@ -670,6 +841,7 @@ export class MobileApiClient {
     return this.request<{ title: string }>(`/api/chat/sessions/${sessionId}/summarize-title`, {
       method: "POST",
       authenticated: true,
+      timeoutMs: SUMMARIZE_TITLE_TIMEOUT_MS,
       body: { content },
     });
   }
@@ -697,7 +869,7 @@ export class MobileApiClient {
   }
 
   async *streamMessage(options: StreamRequestOptions): AsyncGenerator<ChatStreamChunk, void, unknown> {
-    let token = await this.prepareAuthenticatedToken();
+    let auth = await this.prepareAuthenticatedCredentials();
     let response: Response | null = null;
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -706,7 +878,7 @@ export class MobileApiClient {
           method: "POST",
           headers: {
             Accept: "text/event-stream",
-            Authorization: `Bearer ${token}`,
+            Authorization: `Bearer ${auth.token}`,
             "Content-Type": "application/json",
           },
           body: JSON.stringify(options.body),
@@ -719,13 +891,24 @@ export class MobileApiClient {
         throw new MobileApiError("无法连接服务端，请确认网络和服务端地址。");
       }
 
-      if (response.status === 401) {
+      if (response.status === 401 || response.status === 403 || response.status === 423) {
         const body = await readJsonObject<ApiResponse>(response);
-        token = await this.resolveAuthenticated401(token, body, attempt > 0);
-        if (options.signal?.aborted) {
-          throw createAbortError();
+        if (response.status === 401) {
+          auth = await this.resolveAuthenticated401(auth, body, attempt > 0);
+          if (options.signal?.aborted) {
+            throw createAbortError();
+          }
+          continue;
         }
-        continue;
+        const terminalError = await this.rejectTerminalAccountState(auth.token, body);
+        if (terminalError) {
+          throw terminalError;
+        }
+        throw new MobileApiError(
+          body?.error ?? `发送失败，服务端返回 ${response.status}。`,
+          response.status,
+          readErrorCode(body),
+        );
       }
 
       break;
@@ -864,7 +1047,7 @@ export class MobileApiClient {
     fallbackErrorPrefix: string,
     signal?: AbortSignal,
   ): Promise<T> {
-    let token = await this.prepareAuthenticatedToken();
+    let auth = await this.prepareAuthenticatedCredentials();
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       let response: Response;
@@ -873,7 +1056,7 @@ export class MobileApiClient {
           method: "POST",
           headers: {
             Accept: "application/json",
-            Authorization: `Bearer ${token}`,
+            Authorization: `Bearer ${auth.token}`,
           },
           body: formData,
           signal,
@@ -888,11 +1071,16 @@ export class MobileApiClient {
       const body = await readJsonObject<ApiResponse<T>>(response);
 
       if (response.status === 401) {
-        token = await this.resolveAuthenticated401(token, body, attempt > 0);
+        auth = await this.resolveAuthenticated401(auth, body, attempt > 0);
         if (signal?.aborted) {
           throw createAbortError();
         }
         continue;
+      }
+
+      const terminalError = await this.rejectTerminalAccountState(auth.token, body);
+      if (terminalError) {
+        throw terminalError;
       }
 
       if (!response.ok || body?.success === false || !body?.data) {
@@ -970,8 +1158,8 @@ export class MobileApiClient {
 
   private async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
     const timeoutMs = options.timeoutMs ?? this.requestTimeoutMs;
-    let token = options.authenticated
-      ? await this.prepareAuthenticatedToken(options.skipRefresh)
+    let auth = options.authenticated
+      ? await this.prepareAuthenticatedCredentials(options.skipRefresh)
       : null;
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -984,8 +1172,8 @@ export class MobileApiClient {
         headers["Content-Type"] = "application/json";
       }
 
-      if (options.authenticated && token) {
-        headers.Authorization = `Bearer ${token}`;
+      if (options.authenticated && auth) {
+        headers.Authorization = `Bearer ${auth.token}`;
       }
 
       const timed = createTimedSignal(timeoutMs);
@@ -1010,7 +1198,7 @@ export class MobileApiClient {
       const body = await readJsonObject<ApiResponse<T>>(response);
 
       if (response.status === 401) {
-        if (!options.authenticated || !token) {
+        if (!options.authenticated || !auth) {
           throw new UnauthorizedApiError(
             body?.error,
             typeof body?.code === "string" ? body.code : undefined,
@@ -1022,13 +1210,25 @@ export class MobileApiClient {
             typeof body?.code === "string" ? body.code : undefined,
           );
         }
-        token = await this.resolveAuthenticated401(
-          token,
+        auth = await this.resolveAuthenticated401(
+          auth,
           body,
           attempt > 0,
           options.skipRefresh,
         );
         continue;
+      }
+
+      // 未认证请求（登录 / 注册）返回账号终态属于表单业务错误，不触发全局登出。
+      if (options.authenticated && auth) {
+        const terminalError = await this.rejectTerminalAccountState(
+          auth.token,
+          body,
+          options.skipUnauthorizedCallback,
+        );
+        if (terminalError) {
+          throw terminalError;
+        }
       }
 
       if (!response.ok || body?.success === false) {

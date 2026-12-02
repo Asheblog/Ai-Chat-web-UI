@@ -279,4 +279,33 @@ describe('AuthContextService', () => {
       expect(generateToken).not.toHaveBeenCalled()
     })
   })
+
+  describe('session store availability', () => {
+    test('fails closed when the AuthSession store is missing for a sid token', async () => {
+      // 生产装配下 prisma.authSession 一定存在；缺失说明 Prisma Client 未按新 schema 生成。
+      // 此时若放行带 sid 的令牌，撤销能力会静默失效，因此必须失败关闭。
+      const prisma = {
+        user: {
+          findUnique: jest
+            .fn()
+            .mockResolvedValue({ id: 1, username: 'alice', role: 'USER', status: 'ACTIVE' }),
+        },
+      }
+      const service = createService(prisma, {
+        authUtils: {
+          ...mockAuthUtils,
+          verifyTokenDetailed: jest.fn(() => ({
+            ok: true as const,
+            payload: { userId: 1, username: 'alice', role: 'USER', sid: 'sess-without-store' },
+          })),
+        } as any,
+      })
+
+      const result = await service.resolveActor({ authHeader: 'Bearer dual-jwt' })
+
+      expect(result.actor).toBeNull()
+      expect(result.status).toBe(401)
+      expect(result.code).toBe('AUTH_SESSION_REVOKED')
+    })
+  })
 })

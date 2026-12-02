@@ -3,6 +3,7 @@ import type { UsageQuotaSnapshot } from '../../types'
 import { prisma as defaultPrisma } from '../../db'
 import { AuthUtils as defaultAuthUtils } from '../../utils/auth'
 import { inspectActorQuota as defaultInspectActorQuota } from '../quota/legacy-utils'
+import { AuthSessionService } from '../auth/auth-session-service'
 
 export class UserServiceError extends Error {
   statusCode: number
@@ -81,6 +82,7 @@ export interface UpdateQuotaOptions {
 export interface UserServiceDeps {
   prisma?: PrismaClient
   authUtils?: Pick<typeof defaultAuthUtils, 'validateUsername' | 'validatePassword' | 'hashPassword'>
+  authSessionService?: AuthSessionService
   inspectActorQuota?: typeof defaultInspectActorQuota
   now?: () => Date
   logger?: Pick<typeof console, 'warn' | 'error'>
@@ -96,6 +98,7 @@ const ensurePositive = (value: number) => (Number.isFinite(value) && value > 0 ?
 export class UserService {
   private prisma: PrismaClient
   private authUtils: UserServiceAuthUtils
+  private authSessionService: AuthSessionService
   private inspectActorQuota: typeof defaultInspectActorQuota
   private now: () => Date
   private logger: Pick<typeof console, 'warn' | 'error'>
@@ -105,6 +108,9 @@ export class UserService {
     this.authUtils = deps.authUtils ?? defaultAuthUtils
     this.inspectActorQuota = deps.inspectActorQuota ?? defaultInspectActorQuota
     this.now = deps.now ?? (() => new Date())
+    this.authSessionService =
+      deps.authSessionService ??
+      new AuthSessionService({ prisma: this.prisma, authUtils: defaultAuthUtils, now: this.now })
     this.logger = deps.logger ?? console
   }
 
@@ -339,17 +345,20 @@ export class UserService {
       updateData.rejectionReason = trimmed
     }
 
-    const updated = await this.prisma.user.update({
-      where: { id: targetId },
-      data: updateData,
-      select: basicUserSelect,
+    // 状态变更与撤销会话必须同事务提交：撤销失败时不能留下"已禁用、旧会话仍有效"。
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.user.update({
+        where: { id: targetId },
+        data: updateData,
+        select: basicUserSelect,
+      })
+
+      if (status === 'DISABLED') {
+        await this.authSessionService.revokeAllForUser(targetId, null, tx)
+      }
+
+      return updated
     })
-
-    if (status === 'DISABLED') {
-      await this.revokeAllUserSessions(targetId)
-    }
-
-    return updated
   }
 
   async resetPassword(targetId: number, password: string, actorId: number): Promise<void> {
@@ -361,8 +370,11 @@ export class UserService {
     }
     await this.ensureUser(targetId, { id: true })
     const hashedPassword = await this.authUtils.hashPassword(password)
-    await this.prisma.user.update({ where: { id: targetId }, data: { hashedPassword } })
-    await this.revokeAllUserSessions(targetId)
+    // 重置密码与撤销会话必须同事务提交，避免密码已变而旧会话仍有效。
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({ where: { id: targetId }, data: { hashedPassword } })
+      await this.authSessionService.revokeAllForUser(targetId, null, tx)
+    })
   }
 
   async deleteUser(targetId: number, actorId: number): Promise<void> {
@@ -486,18 +498,6 @@ export class UserService {
       throw new UserServiceError('User not found', 404)
     }
     return user
-  }
-
-  private async revokeAllUserSessions(userId: number): Promise<void> {
-    const authSessionRepo = (this.prisma as unknown as {
-      authSession?: { updateMany?: (args: any) => Promise<unknown> }
-    })?.authSession
-    if (authSessionRepo && typeof authSessionRepo.updateMany === 'function') {
-      await authSessionRepo.updateMany({
-        where: { userId, revokedAt: null },
-        data: { revokedAt: this.now() },
-      })
-    }
   }
 
   private async ensureAnotherActiveAdmin(excludeUserId: number) {

@@ -4,11 +4,18 @@ import type {
   InternalAxiosRequestConfig,
 } from 'axios'
 import { FrontendLogger as log } from '@/lib/logger'
-import { refreshWebSession, type WebRefreshResult } from './auth-refresh'
+import {
+  classifyAuthFailureCode,
+  getAuthSessionGeneration,
+  refreshWebSession,
+  type WebRefreshResult,
+} from './auth-refresh'
 
 type MetadataConfig = InternalAxiosRequestConfig & {
   metadata?: { start: number }
   _authRetried?: boolean
+  /** 请求发起时的会话代际，用于丢弃登录/登出后的过期回复 */
+  _authSessionGeneration?: number
 }
 
 export interface InterceptorHooks {
@@ -41,6 +48,7 @@ export const applyDefaultInterceptors = (
     (config: InternalAxiosRequestConfig) => {
       const withMeta = config as MetadataConfig
       withMeta.metadata = { start: Date.now() }
+      withMeta._authSessionGeneration = getAuthSessionGeneration()
       try {
         log.debug(
           'HTTP Request',
@@ -97,15 +105,48 @@ export const applyDefaultInterceptors = (
       } catch {
         // ignore logging failures
       }
-      if (error?.response?.status === 401) {
+      const status = error?.response?.status
+      if (status === 401 || status === 403 || status === 423) {
         const config = error?.config as MetadataConfig | undefined
         const errorCode = error?.response?.data?.code
+        const requestGeneration = config?._authSessionGeneration
+        if (
+          typeof requestGeneration === 'number' &&
+          requestGeneration !== getAuthSessionGeneration()
+        ) {
+          // 登录/登出已切换会话：旧会话的 401 不再刷新，也不能触发全局登出
+          return Promise.reject(error)
+        }
+        if (status !== 401) {
+          // 403/423 只消费已知终态码（禁用、待审批）；网关、登录/注册等业务 403 保持原样
+          if (
+            !shouldSkipAuthRefresh(config?.url, errorCode) &&
+            classifyAuthFailureCode(errorCode) === 'terminal'
+          ) {
+            annotateAuthOutcome(error, 'unauthorized')
+            hooks?.onUnauthorized?.()
+          }
+          return Promise.reject(error)
+        }
         if (shouldSkipAuthRefresh(config?.url, errorCode)) {
+          return Promise.reject(error)
+        }
+        const failureKind = classifyAuthFailureCode(errorCode)
+        if (failureKind === 'business' || failureKind === 'unknown') {
+          // 业务校验失败或未知结构码：交还调用方，不刷新也不登出（参照桌面端）
+          return Promise.reject(error)
+        }
+        if (failureKind === 'terminal') {
+          annotateAuthOutcome(error, 'unauthorized')
+          hooks?.onUnauthorized?.()
           return Promise.reject(error)
         }
         if (config && !config._authRetried) {
           config._authRetried = true
           const outcome = await refreshWebSession(config.baseURL || instance.defaults.baseURL)
+          if (config._authSessionGeneration !== getAuthSessionGeneration()) {
+            return Promise.reject(error)
+          }
           if (outcome === 'refreshed') {
             return instance.request(config)
           }
@@ -113,6 +154,15 @@ export const applyDefaultInterceptors = (
           if (outcome === 'unauthorized') {
             hooks?.onUnauthorized?.()
           }
+          return Promise.reject(error)
+        }
+        const retryFailureKind = classifyAuthFailureCode(errorCode)
+        if (
+          retryFailureKind === 'business' ||
+          retryFailureKind === 'unknown' ||
+          retryFailureKind === 'legacy'
+        ) {
+          // 刷新成功后的重放仍无明确 token/终态码：保留会话，不做全局登出
           return Promise.reject(error)
         }
         annotateAuthOutcome(error, 'unauthorized')

@@ -10,7 +10,10 @@ import {
 import { useModelPreferenceStore } from '@/store/model-preference-store'
 import { mergePersistedAuthState } from '@/store/auth-persistence'
 import {
+  classifyAuthFailureCode,
+  getAuthSessionGeneration,
   isTransientAuthRefreshError,
+  notifyAuthSessionChanged,
   refreshWebSession,
 } from '@/lib/http/auth-refresh'
 
@@ -18,7 +21,7 @@ interface AuthStore extends AuthState {
   login: (username: string, password: string) => Promise<void>
   register: (username: string, password: string) => Promise<RegisterResponse>
   logout: () => Promise<void>
-  fetchActor: () => Promise<void>
+  fetchActor: (options?: { force?: boolean }) => Promise<void>
   setActorContext: (context: ActorContextDTO | null) => void
   updateQuota: (quota: ActorContextDTO['quota']) => void
   setError: (error: string | null) => void
@@ -41,8 +44,11 @@ export const useAuthStore = create<AuthStore>()(
         login: async (username: string, password: string) => {
           set({ isLoading: true, error: null })
           try {
+            // 先等旧会话在途刷新结算，再发登录请求，避免迟到的刷新 Set-Cookie 覆盖新会话
+            await notifyAuthSessionChanged()
             await loginApi(username, password)
-            await get().fetchActor()
+            // 账号可能已切换：强制按新会话重取 actor
+            await get().fetchActor({ force: true })
           } catch (error: any) {
             const status = error.response?.data?.data?.status
             const rejectionReason = error.response?.data?.data?.rejectionReason
@@ -65,9 +71,10 @@ export const useAuthStore = create<AuthStore>()(
         register: async (username: string, password: string) => {
           set({ isLoading: true, error: null })
           try {
+            await notifyAuthSessionChanged()
             const result = await registerApi(username, password)
             if (result.token) {
-              await get().fetchActor()
+              await get().fetchActor({ force: true })
             } else {
               set({ isLoading: false })
             }
@@ -83,9 +90,13 @@ export const useAuthStore = create<AuthStore>()(
         },
 
         logout: async () => {
+          // 先等旧会话在途刷新结算，再发登出请求，保证清理 Cookie 的响应最后生效
+          await notifyAuthSessionChanged()
+          const generationAtStart = getAuthSessionGeneration()
           try {
             await logoutApi()
           } catch {}
+          if (generationAtStart !== getAuthSessionGeneration()) return
           useModelPreferenceStore.getState().clear()
           set({
             actor: null,
@@ -97,17 +108,24 @@ export const useAuthStore = create<AuthStore>()(
           })
         },
 
-        fetchActor: async () => {
-          if (fetchActorInFlight) return fetchActorInFlight
+        fetchActor: async (options) => {
+          const force = options?.force === true
+          if (!force && fetchActorInFlight) return fetchActorInFlight
+          const generation = getAuthSessionGeneration()
+          const isCurrentSession = () => generation === getAuthSessionGeneration()
           const hadUserSnapshot = get().actor?.type === 'user' || get().user !== null
           set({ isLoading: true })
-          fetchActorInFlight = (async () => {
+          let task: Promise<void> | null = null
+          task = (async () => {
             try {
               let context = await fetchActorContext()
+              if (!isCurrentSession()) return
               if (context.actor.type === 'anonymous' && hadUserSnapshot) {
                 const refreshOutcome = await refreshWebSession()
+                if (!isCurrentSession()) return
                 if (refreshOutcome === 'refreshed') {
                   context = await fetchActorContext()
+                  if (!isCurrentSession()) return
                 } else if (refreshOutcome === 'transient_error') {
                   set((state) => ({
                     actorState:
@@ -122,10 +140,16 @@ export const useAuthStore = create<AuthStore>()(
               }
               get().setActorContext(context)
             } catch (error: any) {
+              if (!isCurrentSession()) return
               console.error('Failed to fetch actor:', error)
-              const status = error?.response?.status ?? error?.status
+              // 真实终态由 interceptor 标注 unauthorized（含 404/405 旧版回落），
+              // 或响应携带已知终态码（含 423 待审批）；业务/网关/无码/未知码 401/403
+              // 由 interceptor 原样透出，不能清掉本地登录态。
+              const terminalCode =
+                classifyAuthFailureCode(error?.response?.data?.code) === 'terminal'
               const confirmedUnauthorized =
-                !isTransientAuthRefreshError(error) && (status === 401 || status === 403)
+                !isTransientAuthRefreshError(error) &&
+                (error?.authRefreshOutcome === 'unauthorized' || terminalCode)
               if (confirmedUnauthorized) {
                 useModelPreferenceStore.getState().clear()
                 set({
@@ -151,10 +175,13 @@ export const useAuthStore = create<AuthStore>()(
                 error: errorMessage,
               }))
             } finally {
-              fetchActorInFlight = null
+              if (task !== null && fetchActorInFlight === task) {
+                fetchActorInFlight = null
+              }
             }
           })()
-          return fetchActorInFlight
+          fetchActorInFlight = task
+          return task
         },
 
         setActorContext: (context: ActorContextDTO | null) => {

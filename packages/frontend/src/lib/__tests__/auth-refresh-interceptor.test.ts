@@ -1,7 +1,10 @@
 import { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHttpClient } from '@/lib/http/client'
-import { resetWebRefreshStateForTests } from '@/lib/http/auth-refresh'
+import {
+  notifyAuthSessionChanged,
+  resetWebRefreshStateForTests,
+} from '@/lib/http/auth-refresh'
 
 function makeAxiosResponse(
   config: InternalAxiosRequestConfig,
@@ -237,6 +240,158 @@ describe('Axios 401 single-flight refresh interceptor', () => {
     }
 
     expect(fetchSpy).not.toHaveBeenCalled()
+    expect(onUnauthorized).not.toHaveBeenCalled()
+  })
+
+  it('skips refresh for terminal session codes but still clears the session', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    const onUnauthorized = vi.fn()
+    const client = createHttpClient({ baseURL: '/api' }, { onUnauthorized })
+    client.defaults.adapter = async (config) => {
+      throw makeAxios401(config, {
+        success: false,
+        code: 'AUTH_SESSION_REVOKED',
+        error: 'Session has been revoked',
+      })
+    }
+
+    await expect(client.get('/sessions')).rejects.toMatchObject({ response: { status: 401 } })
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(onUnauthorized).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores 401 responses from requests issued before the auth session changed', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    const onUnauthorized = vi.fn()
+    const client = createHttpClient({ baseURL: '/api' }, { onUnauthorized })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let markStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve
+    })
+
+    client.defaults.adapter = async (config) => {
+      markStarted()
+      await gate
+      throw makeAxios401(config)
+    }
+
+    const pending = client.get('/sessions')
+    await started
+    await notifyAuthSessionChanged()
+    release()
+
+    await expect(pending).rejects.toBeInstanceOf(AxiosError)
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(onUnauthorized).not.toHaveBeenCalled()
+  })
+
+  it('clears the session on terminal account-state 403 without refreshing, but leaves plain 403 alone', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    const onUnauthorized = vi.fn()
+    const client = createHttpClient({ baseURL: '/api' }, { onUnauthorized })
+    client.defaults.adapter = async (config) => {
+      if (config.url === '/admin/users') {
+        throw new AxiosError(
+          'Request failed with status code 403',
+          'ERR_BAD_REQUEST',
+          config,
+          undefined,
+          makeAxiosResponse(config, 403, { success: false, error: 'Admin access required' }) as any,
+        )
+      }
+      if (config.url === '/auth/login') {
+        throw new AxiosError(
+          'Request failed with status code 423',
+          'ERR_BAD_REQUEST',
+          config,
+          undefined,
+          makeAxiosResponse(config, 423, {
+            success: false,
+            code: 'AUTH_ACCOUNT_PENDING',
+            error: 'Account pending approval',
+          }) as any,
+        )
+      }
+      throw new AxiosError(
+        'Request failed with status code 403',
+        'ERR_BAD_REQUEST',
+        config,
+        undefined,
+        makeAxiosResponse(config, 403, {
+          success: false,
+          code: 'AUTH_ACCOUNT_DISABLED',
+          error: 'Account disabled',
+        }) as any,
+      )
+    }
+
+    await expect(client.get('/sessions')).rejects.toBeInstanceOf(AxiosError)
+    expect(onUnauthorized).toHaveBeenCalledTimes(1)
+
+    await expect(client.get('/admin/users')).rejects.toBeInstanceOf(AxiosError)
+    expect(onUnauthorized).toHaveBeenCalledTimes(1)
+
+    // 登录表单的待审批 423 由表单消费，不应触发全局登出
+    await expect(client.post('/auth/login', {})).rejects.toBeInstanceOf(AxiosError)
+    expect(onUnauthorized).toHaveBeenCalledTimes(1)
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('does not refresh or clear the session for an unknown structured 401 code', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    const onUnauthorized = vi.fn()
+    const client = createHttpClient({ baseURL: '/api' }, { onUnauthorized })
+    client.defaults.adapter = async (config) => {
+      throw makeAxios401(config, {
+        success: false,
+        code: 'AUTH_FUTURE_CODE',
+        error: 'Unknown auth code',
+      })
+    }
+
+    await expect(client.get('/sessions')).rejects.toBeInstanceOf(AxiosError)
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(onUnauthorized).not.toHaveBeenCalled()
+  })
+
+  it('does not clear the session when the replayed request still 401s without a terminal code', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    const onUnauthorized = vi.fn()
+    const client = createHttpClient({ baseURL: '/api' }, { onUnauthorized })
+    let noCodeCalls = 0
+    let unknownCalls = 0
+    client.defaults.adapter = async (config) => {
+      if (config.url === '/no-code') {
+        noCodeCalls += 1
+        throw makeAxios401(config, { success: false, error: 'expired' })
+      }
+      unknownCalls += 1
+      if (unknownCalls === 1) {
+        // 初次 401 无码：允许兼容刷新一次，重放时才拿到未知结构码
+        throw makeAxios401(config, { success: false, error: 'expired' })
+      }
+      throw makeAxios401(config, {
+        success: false,
+        code: 'AUTH_FUTURE_CODE',
+        error: 'Unknown auth code',
+      })
+    }
+
+    await expect(client.get('/no-code')).rejects.toBeInstanceOf(AxiosError)
+    expect(noCodeCalls).toBe(2)
+    expect(onUnauthorized).not.toHaveBeenCalled()
+
+    await expect(client.get('/unknown-code')).rejects.toBeInstanceOf(AxiosError)
+    expect(unknownCalls).toBe(2)
     expect(onUnauthorized).not.toHaveBeenCalled()
   })
 })

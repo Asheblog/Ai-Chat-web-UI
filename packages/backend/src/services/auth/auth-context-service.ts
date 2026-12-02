@@ -81,7 +81,9 @@ export class AuthContextService {
       authSession?: { findUnique?: (args: any) => Promise<any> }
     })?.authSession
     if (!repo || typeof repo.findUnique !== 'function') {
-      return true
+      // 装配层始终注入 AuthSessionService；走到这里说明 Prisma Client 未按新 schema 生成。
+      // 放行带 sid 的令牌会让撤销能力静默失效，因此失败关闭（由调用方清理双 Cookie）。
+      return false
     }
     const row = await repo.findUnique({
       where: { id: sessionId },

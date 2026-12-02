@@ -20,7 +20,10 @@ const clientState = {
     endpoint: string;
     deviceName?: string;
     getCredentials?: () => StoredAuthCredentials | null;
-    onCredentialsRefreshed?: (next: StoredAuthCredentials) => Promise<void> | void;
+    onCredentialsRefreshed?: (
+      next: StoredAuthCredentials,
+      expected?: StoredAuthCredentials,
+    ) => Promise<boolean | void> | boolean | void;
     onUnauthorized?: (
       failedToken: string,
       info?: { reason?: string; message?: string; failedRefreshToken?: string | null },
@@ -278,6 +281,9 @@ describe("App 认证恢复、前台保活与状态机防竞态", () => {
         accessToken: "at-fresh",
         refreshToken: "rt-2",
         accessExpiresAt: "2099-01-01T00:00:00.000Z",
+      }, {
+        accessToken: "at-expired",
+        refreshToken: "rt-1",
       });
       return alice;
     });
@@ -371,5 +377,98 @@ describe("App 认证恢复、前台保活与状态机防竞态", () => {
     expect(betaWorkspace.type).toBe(WorkspaceScreen);
     expect((betaWorkspace.props.activeServer as ServerProfile).id).toBe("beta");
     expect(clearAuthToken).toHaveBeenCalledWith("alpha");
+  });
+
+  it("会话已失效（登出或终态 401）后迟到的刷新结果不得把凭证写回内存", async () => {
+    loadAuthCredentialsResult.mockResolvedValueOnce({
+      status: "found",
+      credentials: { accessToken: "at-1", refreshToken: "rt-1" },
+    });
+
+    render();
+    await vi.waitFor(() => expect(render().screen.type).toBe(WorkspaceScreen));
+
+    const options = clientState.lastOptions!;
+    // 服务端判定会话终态：内存与存储同时清空。
+    await options.onUnauthorized?.("at-1", {
+      reason: "AUTH_SESSION_REVOKED",
+      message: "Session revoked",
+      failedRefreshToken: "rt-1",
+    });
+    expect(render().screen.type).toBe(AuthScreen);
+
+    // 此时登出前发出的刷新响应才到达，不得让凭证复活。
+    await options.onCredentialsRefreshed?.({
+      accessToken: "at-late",
+      refreshToken: "rt-late",
+    });
+
+    expect(options.getCredentials?.()).toBeNull();
+    expect(render().screen.type).toBe(AuthScreen);
+  });
+
+  it("恢复失败页上收到同一份凭证的终态 401 时转为登录页并显示过期原因", async () => {
+    loadAuthCredentialsResult.mockResolvedValueOnce({
+      status: "found",
+      credentials: { accessToken: "at-1", refreshToken: "rt-1" },
+    });
+    clientState.getCurrentUser.mockRejectedValueOnce(new Error("网络超时"));
+
+    render();
+    await vi.waitFor(() => {
+      expect((render().screen.type as { name?: string }).name).toBe("RestoreFailureView");
+    });
+
+    // 恢复请求超时的同时，另一条在途请求收到了终态 401。
+    await clientState.lastOptions?.onUnauthorized?.("at-1", {
+      reason: "AUTH_TOKEN_EXPIRED",
+      message: "Access token expired",
+      failedRefreshToken: "rt-1",
+    });
+
+    const screen = render().screen;
+    expect(screen.type).toBe(AuthScreen);
+    expect(screen.props.noticeMessage).toContain("登录状态已过期");
+  });
+
+  it("同档案换号后旧刷新回包不得用新凭据作基准写回，也不得覆盖新会话", async () => {
+    loadAuthCredentialsResult.mockResolvedValueOnce({
+      status: "found",
+      credentials: { accessToken: "at-old", refreshToken: "rt-old", sessionId: "sess-old" },
+    });
+
+    render();
+    await vi.waitFor(() => expect(render().screen.type).toBe(WorkspaceScreen));
+    const oldClient = clientState.lastOptions!;
+
+    // 退出并用另一个账号重新登录同一档案。
+    const workspace = render().screen.props as { onLogout: () => void };
+    workspace.onLogout();
+    await vi.waitFor(() => expect(render().screen.type).toBe(AuthScreen));
+    const authScreen = render().screen.props as {
+      onAuthenticated: (session: AuthSession) => Promise<void>;
+    };
+    await authScreen.onAuthenticated({
+      token: "at-new",
+      refreshToken: "rt-new",
+      sessionId: "sess-new",
+      user: alice,
+    });
+    await vi.waitFor(() => expect(render().screen.type).toBe(WorkspaceScreen));
+    expect(oldClient.getCredentials?.()).toMatchObject({ accessToken: "at-new" });
+
+    // 旧会话的刷新回包此时才到达：必须以发起时的源凭据为准，拒绝写入。
+    const accepted = await oldClient.onCredentialsRefreshed?.(
+      { accessToken: "at-old-2", refreshToken: "rt-old-2", sessionId: "sess-old" },
+      { accessToken: "at-old", refreshToken: "rt-old", sessionId: "sess-old" },
+    );
+
+    expect(accepted).toBe(false);
+    expect(updateAuthCredentialsIfCurrent).not.toHaveBeenCalled();
+    expect(oldClient.getCredentials?.()).toMatchObject({
+      accessToken: "at-new",
+      refreshToken: "rt-new",
+      sessionId: "sess-new",
+    });
   });
 });

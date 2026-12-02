@@ -2,7 +2,7 @@ import { AuthService, AuthServiceError } from '../auth-service'
 import type { AuthSessionService } from '../auth-session-service'
 
 const createMockPrisma = () => {
-  return {
+  const prisma = {
     user: {
       count: jest.fn(),
       findUnique: jest.fn(),
@@ -12,7 +12,10 @@ const createMockPrisma = () => {
     systemSetting: {
       findUnique: jest.fn(),
     },
-  }
+  } as any
+  // 事务替身：把事务客户端指回同一组替身，便于断言"事务内"的写入与撤销
+  prisma.$transaction = (fn: (tx: any) => unknown) => fn(prisma)
+  return prisma
 }
 
 const mockAuthUtils = {
@@ -220,7 +223,7 @@ describe('AuthService', () => {
       where: { id: 4 },
       data: { hashedPassword: 'hashed:newpass123' },
     })
-    expect(authSessionService.revokeAllForUser).toHaveBeenCalledWith(4, 'sess-current')
+    expect(authSessionService.revokeAllForUser).toHaveBeenCalledWith(4, 'sess-current', prisma)
   })
 
   test('logout revokes by refreshToken and verified accessToken sid even when expired', async () => {

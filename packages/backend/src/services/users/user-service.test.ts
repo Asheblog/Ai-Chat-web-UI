@@ -15,9 +15,13 @@ const buildService = () => {
       upsert: jest.fn(),
     },
     authSession: {
-      updateMany: jest.fn(),
+      // AuthSessionService.revokeAllForUser 会读取 updateMany 的 count
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
-  }
+  } as any
+
+  // 事务替身：把事务客户端指回同一组替身
+  prisma.$transaction = (fn: (tx: any) => unknown) => fn(prisma)
 
   const authUtils = {
     validateUsername: jest.fn(() => true),

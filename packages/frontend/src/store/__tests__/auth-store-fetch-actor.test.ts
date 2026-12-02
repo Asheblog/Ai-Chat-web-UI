@@ -10,6 +10,11 @@ const mockAuthApi = vi.hoisted(() => ({
 
 const mockRefresh = vi.hoisted(() => ({
   refreshWebSession: vi.fn(),
+  notifyAuthSessionChanged: vi.fn(),
+}))
+
+const actualRefresh = vi.hoisted(() => ({
+  notify: null as null | (() => Promise<void>),
 }))
 
 vi.mock('@/features/auth/api', () => mockAuthApi)
@@ -18,9 +23,11 @@ vi.mock('@/lib/http/auth-refresh', async () => {
   const actual = await vi.importActual<typeof import('@/lib/http/auth-refresh')>(
     '@/lib/http/auth-refresh',
   )
+  actualRefresh.notify = actual.notifyAuthSessionChanged
   return {
     ...actual,
     refreshWebSession: mockRefresh.refreshWebSession,
+    notifyAuthSessionChanged: mockRefresh.notifyAuthSessionChanged,
   }
 })
 
@@ -57,10 +64,44 @@ const userContext: ActorContextDTO = {
   user: hydratedUser,
 }
 
+const bobActor: UserActorProfile = {
+  type: 'user',
+  id: 8,
+  username: 'bob',
+  role: 'USER',
+  status: 'ACTIVE',
+  identifier: 'user:8',
+}
+
+const bobUser: User = {
+  id: 8,
+  username: 'bob',
+  role: 'USER',
+  status: 'ACTIVE',
+  createdAt: '2026-01-02T00:00:00.000Z',
+}
+
+const bobContext: ActorContextDTO = {
+  actor: bobActor,
+  quota: null,
+  user: bobUser,
+}
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
 describe('useAuthStore.fetchActor transient vs unauthorized handling', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
     vi.spyOn(console, 'error').mockImplementation(() => {})
+    mockRefresh.notifyAuthSessionChanged.mockImplementation(() => actualRefresh.notify!())
     useAuthStore.setState({
       actor: hydratedActor,
       user: hydratedUser,
@@ -106,7 +147,7 @@ describe('useAuthStore.fetchActor transient vs unauthorized handling', () => {
     expect(state.isLoading).toBe(false)
   })
 
-  it('resets user and transitions to anonymous on confirmed 401 or 403', async () => {
+  it('resets user and transitions to anonymous on unauthorized outcome or explicit terminal codes', async () => {
     mockAuthApi.getActorContext.mockRejectedValueOnce({
       message: 'Unauthorized',
       response: { status: 401 },
@@ -128,7 +169,10 @@ describe('useAuthStore.fetchActor transient vs unauthorized handling', () => {
     })
     mockAuthApi.getActorContext.mockRejectedValueOnce({
       message: 'Forbidden',
-      response: { status: 403 },
+      response: {
+        status: 403,
+        data: { code: 'AUTH_ACCOUNT_DISABLED', error: 'Account disabled' },
+      },
     })
 
     await useAuthStore.getState().fetchActor()
@@ -136,6 +180,62 @@ describe('useAuthStore.fetchActor transient vs unauthorized handling', () => {
     state = useAuthStore.getState()
     expect(state.user).toBeNull()
     expect(state.actorState).toBe('anonymous')
+
+    useAuthStore.setState({
+      actor: hydratedActor,
+      user: hydratedUser,
+      actorState: 'authenticated',
+    })
+    mockAuthApi.getActorContext.mockRejectedValueOnce({
+      message: 'Account pending approval',
+      response: {
+        status: 423,
+        data: { code: 'AUTH_ACCOUNT_PENDING', error: 'Account pending approval' },
+      },
+    })
+
+    await useAuthStore.getState().fetchActor()
+
+    state = useAuthStore.getState()
+    expect(state.user).toBeNull()
+    expect(state.actorState).toBe('anonymous')
+  })
+
+  it('preserves hydrated user for business, no-code and unknown-code 401/403', async () => {
+    const cases = [
+      {
+        message: 'Current password is incorrect',
+        response: {
+          status: 401,
+          data: { code: 'AUTH_PASSWORD_INCORRECT', error: 'Current password is incorrect' },
+        },
+      },
+      {
+        message: 'Forbidden',
+        response: { status: 403, data: { error: 'Forbidden' } },
+      },
+      {
+        message: 'Unauthorized',
+        response: { status: 401, data: { code: 'AUTH_FUTURE_CODE', error: 'Unknown auth code' } },
+      },
+      {
+        message: 'Forbidden',
+        response: { status: 403, data: { code: 'AUTH_FUTURE_CODE', error: 'Unknown auth code' } },
+      },
+    ]
+
+    for (const error of cases) {
+      mockAuthApi.getActorContext.mockRejectedValueOnce(error)
+
+      await useAuthStore.getState().fetchActor()
+
+      const state = useAuthStore.getState()
+      expect(state.user).toEqual(hydratedUser)
+      expect(state.actor).toEqual(hydratedActor)
+      expect(state.actorState).toBe('authenticated')
+      expect(state.isLoading).toBe(false)
+      expect(state.error).toBeTruthy()
+    }
   })
 
   it('silently refreshes when guest-enabled /auth/actor returns anonymous for a previously signed-in user', async () => {
@@ -206,5 +306,77 @@ describe('useAuthStore.fetchActor transient vs unauthorized handling', () => {
       { username: 'alice', password: 'pass1234' },
       { headers: { 'X-Client-Type': 'web' } },
     )
+  })
+
+  it('keeps the newly logged-in account when a pre-login actor probe resolves late', async () => {
+    const pendingProbe = createDeferred<ActorContextDTO>()
+    mockAuthApi.getActorContext.mockReturnValueOnce(pendingProbe.promise)
+    const probe = useAuthStore.getState().fetchActor()
+
+    mockAuthApi.login.mockResolvedValueOnce({ user: bobUser })
+    mockAuthApi.getActorContext.mockResolvedValueOnce(bobContext)
+
+    const login = useAuthStore.getState().login('bob', 'pass1234')
+    pendingProbe.resolve(anonymousContext)
+    await Promise.all([probe, login])
+
+    const state = useAuthStore.getState()
+    expect(state.user?.username).toBe('bob')
+    expect(state.actorState).toBe('authenticated')
+    expect(state.error).toBeNull()
+  })
+
+  it('ignores a late actor probe that resolves after logout', async () => {
+    const pendingProbe = createDeferred<ActorContextDTO>()
+    mockAuthApi.getActorContext.mockReturnValueOnce(pendingProbe.promise)
+    const probe = useAuthStore.getState().fetchActor()
+
+    mockAuthApi.logout.mockResolvedValueOnce(undefined)
+    await useAuthStore.getState().logout()
+
+    pendingProbe.resolve(userContext)
+    await probe
+
+    const state = useAuthStore.getState()
+    expect(state.user).toBeNull()
+    expect(state.actor).toBeNull()
+    expect(state.actorState).toBe('anonymous')
+  })
+
+  it('waits for the in-flight refresh barrier before sending the login request', async () => {
+    const barrier = createDeferred<void>()
+    mockRefresh.notifyAuthSessionChanged.mockImplementationOnce(() =>
+      actualRefresh.notify!().then(() => barrier.promise),
+    )
+    mockAuthApi.login.mockResolvedValueOnce({ user: bobUser })
+    mockAuthApi.getActorContext.mockResolvedValueOnce(bobContext)
+
+    const login = useAuthStore.getState().login('bob', 'pass1234')
+    await Promise.resolve()
+    expect(mockAuthApi.login).not.toHaveBeenCalled()
+
+    barrier.resolve()
+    await login
+
+    expect(mockAuthApi.login).toHaveBeenCalledTimes(1)
+    expect(useAuthStore.getState().user?.username).toBe('bob')
+  })
+
+  it('waits for the in-flight refresh barrier before sending the logout request', async () => {
+    const barrier = createDeferred<void>()
+    mockRefresh.notifyAuthSessionChanged.mockImplementationOnce(() =>
+      actualRefresh.notify!().then(() => barrier.promise),
+    )
+    mockAuthApi.logout.mockResolvedValueOnce(undefined)
+
+    const logout = useAuthStore.getState().logout()
+    await Promise.resolve()
+    expect(mockAuthApi.logout).not.toHaveBeenCalled()
+
+    barrier.resolve()
+    await logout
+
+    expect(mockAuthApi.logout).toHaveBeenCalledTimes(1)
+    expect(useAuthStore.getState().actorState).toBe('anonymous')
   })
 })

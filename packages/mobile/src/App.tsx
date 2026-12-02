@@ -31,6 +31,7 @@ import {
   credentialsForProfile,
   isMatchingLiveCredentials,
   isRestorePending,
+  isSameCredentialSource,
   isSessionBoundToProfile,
   shouldClearLiveSession,
   shouldDiscardStoredToken,
@@ -193,37 +194,45 @@ function MobileRoot() {
   }, []);
 
   const handleCredentialsRefreshed = useCallback(
-    async (profileId: string, next: StoredAuthCredentials) => {
+    async (
+      profileId: string,
+      next: StoredAuthCredentials,
+      expected: StoredAuthCredentials,
+    ): Promise<boolean> => {
       const previous = credentialsForProfile(credentialsRef.current, profileId);
-      const expectedAccessToken = previous?.accessToken ?? null;
+      // 以“发起刷新时的源凭据”为 CAS 基准：同档案已登出、切站或换号重新登录时，
+      // 当前凭据不再匹配源凭据，旧回包既不能写盘也不能写回内存。
+      if (!previous || !isSameCredentialSource(previous, expected)) {
+        return false;
+      }
+      const expectedAccessToken = expected.accessToken;
 
-      let effective: StoredAuthCredentials | null = next;
-      if (expectedAccessToken) {
-        try {
-          effective = await updateAuthCredentialsIfCurrent(profileId, expectedAccessToken, next);
-        } catch (error) {
-          console.warn("[AIChat Mobile] Failed to persist refreshed credentials:", error);
-          effective = next;
-          if (activeProfileIdRef.current === profileId) {
-            setPersistenceWarning(
-              "登录凭证已刷新，但写入本机安全存储失败；应用重启后可能需要重新登录。",
-            );
-          }
+      let effective: StoredAuthCredentials | null;
+      try {
+        effective = await updateAuthCredentialsIfCurrent(profileId, expectedAccessToken, next);
+      } catch (error) {
+        console.warn("[AIChat Mobile] Failed to persist refreshed credentials:", error);
+        effective = next;
+        if (activeProfileIdRef.current === profileId) {
+          setPersistenceWarning(
+            "登录凭证已刷新，但写入本机安全存储失败；应用重启后可能需要重新登录。",
+          );
         }
       }
 
       // 槽位已被登出或新登录覆盖：不再把旧刷新结果写回内存。
       if (!effective) {
-        return;
+        return false;
       }
 
       if (activeProfileIdRef.current !== profileId) {
-        return;
+        return false;
       }
 
+      // 等待落盘期间会话可能已被清空或被更新的凭证替换，只有仍匹配才写回内存。
       const currentInMemory = credentialsForProfile(credentialsRef.current, profileId);
-      if (expectedAccessToken && currentInMemory && currentInMemory.accessToken !== expectedAccessToken) {
-        return;
+      if (!currentInMemory || !isSameCredentialSource(currentInMemory, expected)) {
+        return false;
       }
 
       credentialsRef.current = { profileId, credentials: effective };
@@ -241,6 +250,7 @@ function MobileRoot() {
         sessionRef.current = updatedSession;
         setSession(updatedSession);
       }
+      return true;
     },
     [],
   );
@@ -262,9 +272,12 @@ function MobileRoot() {
         if (matchesLiveSession) {
           applySession(null);
           setPersistenceWarning(null);
+          // 终态失效优先于任何「重试恢复」提示：直接落到带原因的登录页。
+          setRestoreError(null);
           setAuthNotice(formatUnauthorizedNotice(info));
         } else if (matchesPendingRestore) {
           credentialsRef.current = null;
+          setRestoreError(null);
           setAuthNotice(formatUnauthorizedNotice(info));
         }
       }
@@ -277,7 +290,7 @@ function MobileRoot() {
         info?.failedRefreshToken,
       ).catch(() => undefined);
     },
-    [applySession],
+    [applySession, setRestoreError],
   );
 
   // 依赖只取字符串：profiles 刷新（品牌色、最近连接时间）不能重建客户端，
@@ -292,7 +305,8 @@ function MobileRoot() {
       deviceName: buildMobileDeviceName(),
       // 作用域凭证：旧客户端（切站前创建、仍有残余异步调用）拿不到新服务器的 token。
       getCredentials: () => credentialsForProfile(credentialsRef.current, profileId),
-      onCredentialsRefreshed: (next) => handleCredentialsRefreshed(profileId, next),
+      onCredentialsRefreshed: (next, expected) =>
+        handleCredentialsRefreshed(profileId, next, expected),
       onUnauthorized: (failedToken, info) => handleUnauthorized(profileId, failedToken, info),
     });
   }, [activeEndpoint, activeProfileId, handleCredentialsRefreshed, handleUnauthorized]);

@@ -5,6 +5,7 @@ import type { MobileUser } from "../auth-types";
 import {
   credentialsForProfile,
   isMatchingLiveCredentials,
+  isSameCredentialSource,
   isRestorePending,
   isSessionBoundToProfile,
   shouldClearLiveSession,
@@ -77,6 +78,17 @@ describe("登录会话与服务器的绑定关系", () => {
     expect(isMatchingLiveCredentials(live, "at-1", "rt-old")).toBe(false);
     expect(isMatchingLiveCredentials(live, "at-old", "rt-1")).toBe(false);
     expect(isMatchingLiveCredentials(null, "at-1")).toBe(false);
+  });
+
+  it("isSameCredentialSource 要求 access / refresh / session 三项都仍与源凭据一致", () => {
+    const source = { accessToken: "at-1", refreshToken: "rt-1", sessionId: "sess-1" };
+
+    expect(isSameCredentialSource(source, { ...source })).toBe(true);
+    expect(isSameCredentialSource(source, { ...source, accessToken: "at-2" })).toBe(false);
+    expect(isSameCredentialSource(source, { ...source, refreshToken: "rt-2" })).toBe(false);
+    expect(isSameCredentialSource(source, { ...source, sessionId: "sess-2" })).toBe(false);
+    expect(isSameCredentialSource(null, source)).toBe(false);
+    expect(isSameCredentialSource(source, null)).toBe(false);
   });
 
   it("服务端返回 403/500 不属于凭证失效", () => {

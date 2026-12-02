@@ -35,7 +35,51 @@ const MAX_MEDIA_REDIRECTS = 5;
 const MAX_MULTIPART_FILE_BYTES = 100 * 1024 * 1024;
 const MAX_DEVICE_NAME_LENGTH = 120;
 
-const AUTH_PASSWORD_INCORRECT_CODE = "AUTH_PASSWORD_INCORRECT";
+/** 表单业务校验失败（改密当前密码错误、登录凭据错误）：绝不触发刷新，也不触发全局登出。 */
+const BUSINESS_AUTH_ERROR_CODES = new Set<string>([
+  "AUTH_PASSWORD_INCORRECT",
+  "AUTH_INVALID_CREDENTIALS",
+]);
+
+/**
+ * 刷新入口只有这些码才是终态（与后端 TERMINAL_REFRESH_COOKIE_CODES、移动端一致）。
+ * 网关/代理/无结构码或未知码的 401/403/423 只能按可重试处理，不能销毁凭据。
+ */
+const TERMINAL_REFRESH_ERROR_CODES = new Set<string>([
+  "AUTH_REFRESH_EXPIRED",
+  "AUTH_REFRESH_INVALID",
+  "AUTH_SESSION_REVOKED",
+  "AUTH_ACCOUNT_DISABLED",
+  "AUTH_ACCOUNT_PENDING",
+]);
+
+/** 只有访问令牌本身的问题才值得拿刷新令牌重试；缺码时允许一次兼容刷新（旧后端/网关）。 */
+const ACCESS_TOKEN_ERROR_CODES = new Set<string>([
+  "AUTH_TOKEN_EXPIRED",
+  "AUTH_TOKEN_INVALID",
+  "AUTH_TOKEN_MISSING",
+]);
+
+/**
+ * 只有这些错误码代表服务端会话真正失效（与后端 TERMINAL_REFRESH_COOKIE_CODES 对齐）。
+ * 其它 401/403（业务规则、网关、代理）必须原样透出，不得销毁本机凭据。
+ */
+const TERMINAL_SESSION_ERROR_CODES = new Set<string>([
+  "AUTH_TOKEN_EXPIRED",
+  "AUTH_TOKEN_INVALID",
+  "AUTH_TOKEN_MISSING",
+  "AUTH_REFRESH_EXPIRED",
+  "AUTH_REFRESH_INVALID",
+  "AUTH_SESSION_REVOKED",
+  "AUTH_ACCOUNT_DISABLED",
+  "AUTH_ACCOUNT_PENDING",
+]);
+
+/** 账号禁用/待审由中间件返回 403/423（不是 401），同样属于终态。 */
+const TERMINAL_ACCOUNT_STATE_CODES = new Set<string>([
+  "AUTH_ACCOUNT_DISABLED",
+  "AUTH_ACCOUNT_PENDING",
+]);
 
 export type ApiProxyTokenStore = Pick<TokenStore, "getToken" | "clearTokenIfCurrent" | "setToken"> &
   Partial<
@@ -98,7 +142,7 @@ export interface ApiProxy {
 }
 
 type RefreshAttemptResult =
-  | { status: "refreshed"; accessToken: string }
+  | { status: "refreshed"; accessToken: string; sessionId?: string | null }
   | { status: "no_refresh_token" }
   | { status: "transient_error"; message: string; httpStatus: number | null }
   | {
@@ -276,6 +320,47 @@ function defaultUnauthorizedMessage(reason: AuthUnauthorizedReason, code?: strin
     return "当前设备会话已被注销，请重新登录。";
   }
   return "登录状态已失效，请重新登录。";
+}
+
+function isTerminalAccountStateCode(code: string | undefined): code is string {
+  return code !== undefined && TERMINAL_ACCOUNT_STATE_CODES.has(code);
+}
+
+function isTerminalRefreshErrorCode(code: string | undefined): code is string {
+  return code !== undefined && TERMINAL_REFRESH_ERROR_CODES.has(code);
+}
+
+function isBusinessAuthErrorCode(code: string | undefined): code is string {
+  return code !== undefined && BUSINESS_AUTH_ERROR_CODES.has(code);
+}
+
+function shouldAttemptRefresh(errorCode: string | undefined): boolean {
+  return errorCode === undefined || ACCESS_TOKEN_ERROR_CODES.has(errorCode);
+}
+
+/**
+ * 401 是否为终态：显式终态码，或旧版单令牌会话（没有刷新凭据，沿用「401 即登出」的原契约）。
+ * 双令牌会话（持有 refreshToken）遇到未知/缺失错误码时视为业务 401，只透出不销毁。
+ */
+function isTerminalSessionFailure(
+  errorCode: string | undefined,
+  credentials: StoredAuthCredentials | null,
+): boolean {
+  if (errorCode !== undefined) {
+    return TERMINAL_SESSION_ERROR_CODES.has(errorCode);
+  }
+  return !credentials?.refreshToken;
+}
+
+/** 凭据库里的会话已经换成别的设备会话（退出后换号登录）时，不能拿新会话令牌重放旧请求。 */
+function isForeignSession(
+  expected: string | null | undefined,
+  actual: string | null | undefined,
+): boolean {
+  if (!expected || !actual) {
+    return false;
+  }
+  return expected !== actual;
 }
 
 function shouldProactivelyRefresh(
@@ -548,6 +633,24 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
     }
   };
 
+  /**
+   * 账号禁用（403）/待审（423）是终态：清掉本机凭据并通知渲染进程。
+   * 未认证请求（例如登录被拒）只把本地化文案透给渲染进程，不动凭据。
+   */
+  const rejectTerminalAccountState = async (
+    profileId: string,
+    usedToken: string | null,
+    status: number,
+    code: string,
+  ): Promise<{ ok: false; status: number; message: string; unauthorized?: true; code: string }> => {
+    const message = defaultUnauthorizedMessage("revoked", code);
+    if (!usedToken) {
+      return { ok: false, status, message, code };
+    }
+    await handleUnauthorized(profileId, usedToken, "revoked", message);
+    return { ok: false, status, message, unauthorized: true, code };
+  };
+
   const executeRefreshCredentials = async (
     profileId: string,
     triggerToken?: string,
@@ -575,7 +678,11 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
     }
 
     if (triggerToken && creds.accessToken !== triggerToken) {
-      return { status: "refreshed", accessToken: creds.accessToken };
+      return {
+        status: "refreshed",
+        accessToken: creds.accessToken,
+        sessionId: creds.sessionId ?? null,
+      };
     }
 
     if (!creds.refreshToken) {
@@ -654,10 +761,21 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
     const parsedJson = parsedOutcome.kind === "json" ? parsedOutcome.value : null;
     const errorCode = extractErrorCode(parsedJson);
 
-    if (response.status === 401 || response.status === 403) {
+    if (response.status === 401 || response.status === 403 || response.status === 423) {
+      if (!isTerminalRefreshErrorCode(errorCode)) {
+        // 网关/代理/无结构码/未知码：刷新令牌未必失效，只能按可重试处理并保留凭据。
+        return {
+          status: "transient_error",
+          message: extractErrorMessage(parsedJson, "刷新登录状态失败，请稍后重试。"),
+          httpStatus: response.status,
+        };
+      }
       const reason = mapErrorCodeToUnauthorizedReason(errorCode);
       const fallbackMessage = defaultUnauthorizedMessage(reason, errorCode);
-      const message = extractErrorMessage(parsedJson, fallbackMessage);
+      // 账号禁用/待审一律用本机文案，避免把服务端英文原因直接推给用户。
+      const message = isTerminalAccountStateCode(errorCode)
+        ? fallbackMessage
+        : extractErrorMessage(parsedJson, fallbackMessage);
       const cleared = await handleUnauthorized(
         profileId,
         creds.accessToken,
@@ -740,7 +858,11 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
       if (!updated) {
         const latest = await readCredentials(profileId);
         if (latest?.accessToken) {
-          return { status: "refreshed", accessToken: latest.accessToken };
+          return {
+            status: "refreshed",
+            accessToken: latest.accessToken,
+            sessionId: latest.sessionId ?? null,
+          };
         }
         return {
           status: "terminal_unauthorized",
@@ -757,7 +879,11 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
       };
     }
 
-    return { status: "refreshed", accessToken: nextAccessToken };
+    return {
+      status: "refreshed",
+      accessToken: nextAccessToken,
+      sessionId: nextSessionId ?? creds.sessionId ?? null,
+    };
   };
 
   const refreshCredentials = (
@@ -987,7 +1113,8 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
           };
         }
 
-        if (errorCode === AUTH_PASSWORD_INCORRECT_CODE) {
+        if (isBusinessAuthErrorCode(errorCode)) {
+          // 业务校验失败（改密/登录凭据错误）：不刷新、不销毁会话，原样透出。
           return {
             ok: false,
             status: 401,
@@ -1005,9 +1132,23 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
           };
         }
 
-        if (attempt === 0 && usedToken && usedCredentials?.refreshToken) {
+        if (
+          attempt === 0 &&
+          usedToken &&
+          usedCredentials?.refreshToken &&
+          shouldAttemptRefresh(errorCode)
+        ) {
           const refresh = await refreshCredentials(req.profileId, usedToken);
           if (refresh.status === "refreshed") {
+            if (isForeignSession(usedCredentials.sessionId, refresh.sessionId)) {
+              // 凭据已换成另一个设备会话（退出后换号登录）：不重放，也不销毁新会话。
+              return {
+                ok: false,
+                status: 401,
+                message,
+                ...(errorCode ? { code: errorCode } : {}),
+              };
+            }
             usedToken = refresh.accessToken;
             continue;
           }
@@ -1038,6 +1179,15 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
           };
         }
 
+        if (usedToken && !isTerminalSessionFailure(errorCode, usedCredentials)) {
+          // 业务 401（未知或缺失错误码的双令牌会话）：透出错误但不销毁本机凭据。
+          return {
+            ok: false,
+            status: 401,
+            message,
+            ...(errorCode ? { code: errorCode } : {}),
+          };
+        }
         if (usedToken) {
           const reason = mapErrorCodeToUnauthorizedReason(errorCode);
           await handleUnauthorized(req.profileId, usedToken, reason, message);
@@ -1062,6 +1212,12 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
     const errorCode = extractErrorCode(parsedJson);
 
     if (!response.ok) {
+      if (
+        (response.status === 403 || response.status === 423) &&
+        isTerminalAccountStateCode(errorCode)
+      ) {
+        return rejectTerminalAccountState(req.profileId, usedToken, response.status, errorCode);
+      }
       const message = extractErrorMessage(
         parsedJson,
         `请求失败，服务端返回 ${response.status}。`,
@@ -1208,7 +1364,8 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
           };
         }
 
-        if (errorCode === AUTH_PASSWORD_INCORRECT_CODE) {
+        if (isBusinessAuthErrorCode(errorCode)) {
+          // 业务校验失败（改密/登录凭据错误）：不刷新、不销毁会话，原样透出。
           return {
             ok: false,
             status: 401,
@@ -1217,9 +1374,23 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
           };
         }
 
-        if (attempt === 0 && usedToken && usedCredentials?.refreshToken) {
+        if (
+          attempt === 0 &&
+          usedToken &&
+          usedCredentials?.refreshToken &&
+          shouldAttemptRefresh(errorCode)
+        ) {
           const refresh = await refreshCredentials(req.profileId, usedToken);
           if (refresh.status === "refreshed") {
+            if (isForeignSession(usedCredentials.sessionId, refresh.sessionId)) {
+              // 凭据已换成另一个设备会话（退出后换号登录）：不重放，也不销毁新会话。
+              return {
+                ok: false,
+                status: 401,
+                message,
+                ...(errorCode ? { code: errorCode } : {}),
+              };
+            }
             usedToken = refresh.accessToken;
             continue;
           }
@@ -1249,6 +1420,15 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
           };
         }
 
+        if (usedToken && !isTerminalSessionFailure(errorCode, usedCredentials)) {
+          // 业务 401（未知或缺失错误码的双令牌会话）：透出错误但不销毁本机凭据。
+          return {
+            ok: false,
+            status: 401,
+            message,
+            ...(errorCode ? { code: errorCode } : {}),
+          };
+        }
         if (usedToken) {
           const reason = mapErrorCodeToUnauthorizedReason(errorCode);
           await handleUnauthorized(req.profileId, usedToken, reason, message);
@@ -1273,6 +1453,12 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
     const errorCode = extractErrorCode(parsedJson);
 
     if (!response.ok) {
+      if (
+        (response.status === 403 || response.status === 423) &&
+        isTerminalAccountStateCode(errorCode)
+      ) {
+        return rejectTerminalAccountState(req.profileId, usedToken, response.status, errorCode);
+      }
       const message = extractErrorMessage(
         parsedJson,
         `上传失败，服务端返回 ${response.status}。`,
@@ -1414,18 +1600,29 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
         const errorCode = extractErrorCode(parsedJson);
         const message = extractErrorMessage(parsedJson, "登录状态已失效，请重新登录。");
 
-        if (errorCode === AUTH_PASSWORD_INCORRECT_CODE) {
+        if (isBusinessAuthErrorCode(errorCode)) {
+          // 业务校验失败（改密/登录凭据错误）：不刷新、不销毁会话，原样透出。
           releaseStream(req.streamId, controller);
           return { ok: false, status: 401, message, code: errorCode };
         }
 
-        if (attempt === 0 && usedCredentials?.refreshToken) {
+        if (attempt === 0 && usedCredentials?.refreshToken && shouldAttemptRefresh(errorCode)) {
           const refresh = await refreshCredentials(req.profileId, usedToken);
           if (controller.signal.aborted) {
             releaseStream(req.streamId, controller);
             return { ok: false, status: null, message: "请求已取消。" };
           }
           if (refresh.status === "refreshed") {
+            if (isForeignSession(usedCredentials?.sessionId, refresh.sessionId)) {
+              releaseStream(req.streamId, controller);
+              // 凭据已换成另一个设备会话（退出后换号登录）：不重放，也不销毁新会话。
+              return {
+                ok: false,
+                status: 401,
+                message,
+                ...(errorCode ? { code: errorCode } : {}),
+              };
+            }
             usedToken = refresh.accessToken;
             continue;
           }
@@ -1457,6 +1654,15 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
           };
         }
 
+        if (!isTerminalSessionFailure(errorCode, usedCredentials)) {
+          // 业务 401（未知或缺失错误码的双令牌会话）：透出错误但不销毁本机凭据。
+          return {
+            ok: false,
+            status: 401,
+            message,
+            ...(errorCode ? { code: errorCode } : {}),
+          };
+        }
         const reason = mapErrorCodeToUnauthorizedReason(errorCode);
         await handleUnauthorized(req.profileId, usedToken, reason, message);
         return {
@@ -1491,6 +1697,12 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
       const parsed = tryParseJsonText(rawText);
       const parsedJson = parsed.kind === "json" ? parsed.value : null;
       const errorCode = extractErrorCode(parsedJson);
+      if (
+        (response.status === 403 || response.status === 423) &&
+        isTerminalAccountStateCode(errorCode)
+      ) {
+        return rejectTerminalAccountState(req.profileId, usedToken, response.status, errorCode);
+      }
       const message = extractErrorMessage(
         parsedJson,
         `发送失败，服务端返回 ${response.status}。`,
@@ -1637,6 +1849,9 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
           if (attempt === 0 && usedCredentials?.refreshToken) {
             const refresh = await refreshCredentials(params.profileId, usedToken);
             if (refresh.status === "refreshed") {
+              if (isForeignSession(usedCredentials.sessionId, refresh.sessionId)) {
+                return { ok: false, status: 401, message: "媒体资源未授权，无法加载。" };
+              }
               usedToken = refresh.accessToken;
               continue;
             }

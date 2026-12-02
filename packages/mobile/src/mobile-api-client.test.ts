@@ -497,6 +497,7 @@ describe("MobileApiClient", () => {
       let creds: StoredAuthCredentials = {
         accessToken: "expired-at",
         refreshToken: "rt-1",
+        sessionId: "sess-1",
       };
       const refreshGate = Promise.withResolvers<Response>();
       let refreshCalls = 0;
@@ -712,6 +713,11 @@ describe("MobileApiClient", () => {
         expect.objectContaining({
           accessToken: "at-2",
           refreshToken: "rt-existing",
+        }),
+        expect.objectContaining({
+          accessToken: "at-1",
+          refreshToken: "rt-existing",
+          sessionId: "sess-1",
         }),
       );
     });
@@ -948,6 +954,525 @@ describe("MobileApiClient", () => {
       expect(err.status).toBeNull();
       expect(err.message).toContain("超时");
       expect(onUnauthorized).not.toHaveBeenCalled();
+    });
+
+    it("刷新返回 423 AUTH_ACCOUNT_PENDING 时按终态处理，不再当作瞬态无限重试", async () => {
+      const creds: StoredAuthCredentials = {
+        accessToken: "at-1",
+        refreshToken: "rt-1",
+      };
+      const onUnauthorized = vi.fn();
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(
+            new Response(
+              JSON.stringify({ success: false, code: "AUTH_TOKEN_EXPIRED", error: "Expired" }),
+              { status: 401 },
+            ),
+          )
+          .mockResolvedValueOnce(
+            new Response(
+              JSON.stringify({
+                success: false,
+                code: "AUTH_ACCOUNT_PENDING",
+                error: "Account pending approval",
+              }),
+              { status: 423 },
+            ),
+          ),
+      );
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => creds,
+        onUnauthorized,
+      });
+
+      await expect(client.getKnowledgeBases()).rejects.toBeInstanceOf(UnauthorizedApiError);
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+      expect(onUnauthorized).toHaveBeenCalledWith("at-1", {
+        reason: "AUTH_ACCOUNT_PENDING",
+        message: "Account pending approval",
+        failedRefreshToken: "rt-1",
+      });
+    });
+
+    it("刷新返回不带终态 code 的 403（网关 / 权限）时保留凭证，不触发 onUnauthorized", async () => {
+      const creds: StoredAuthCredentials = {
+        accessToken: "at-1",
+        refreshToken: "rt-1",
+      };
+      const onUnauthorized = vi.fn();
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(
+            new Response(
+              JSON.stringify({ success: false, code: "AUTH_TOKEN_EXPIRED", error: "Expired" }),
+              { status: 401 },
+            ),
+          )
+          .mockResolvedValueOnce(
+            new Response(JSON.stringify({ success: false, error: "Forbidden by gateway" }), {
+              status: 403,
+            }),
+          ),
+      );
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => creds,
+        onUnauthorized,
+      });
+
+      const err = await client.getKnowledgeBases().catch((e) => e);
+      expect(err).toBeInstanceOf(MobileApiError);
+      expect(err).not.toBeInstanceOf(UnauthorizedApiError);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    });
+
+    it("已认证请求返回 403 AUTH_ACCOUNT_DISABLED / 423 AUTH_ACCOUNT_PENDING 时按终态登出", async () => {
+      const cases = [
+        { status: 403, code: "AUTH_ACCOUNT_DISABLED", error: "Account has been disabled" },
+        { status: 423, code: "AUTH_ACCOUNT_PENDING", error: "Account pending approval" },
+      ];
+
+      for (const item of cases) {
+        const onUnauthorized = vi.fn();
+        vi.stubGlobal(
+          "fetch",
+          vi.fn().mockResolvedValueOnce(
+            new Response(
+              JSON.stringify({ success: false, code: item.code, error: item.error }),
+              { status: item.status },
+            ),
+          ),
+        );
+        const client = new MobileApiClient({
+          endpoint: "https://chat.example.com",
+          getCredentials: () => ({ accessToken: "at-1", refreshToken: "rt-1" }),
+          onUnauthorized,
+        });
+
+        await expect(client.getCurrentUser()).rejects.toBeInstanceOf(UnauthorizedApiError);
+        expect(onUnauthorized).toHaveBeenCalledWith("at-1", {
+          reason: item.code,
+          message: item.error,
+          failedRefreshToken: "rt-1",
+        });
+      }
+    });
+
+    it("已认证请求返回不带终态 code 的 403（管理员权限 / 业务拒绝）保持业务错误，不注销", async () => {
+      const onUnauthorized = vi.fn();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce(
+          new Response(JSON.stringify({ success: false, error: "Admin access required" }), {
+            status: 403,
+          }),
+        ),
+      );
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => ({ accessToken: "at-1", refreshToken: "rt-1" }),
+        onUnauthorized,
+      });
+
+      const err = await client.getSessionSkillOptions(1).catch((e) => e);
+      expect(err).toBeInstanceOf(MobileApiError);
+      expect(err).not.toBeInstanceOf(UnauthorizedApiError);
+      expect(err.status).toBe(403);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    });
+
+    it("标题总结使用独立的较长超时预算，不被默认请求超时截断（后端 LLM 上限 60s）", async () => {
+      const fetchMock = vi.fn(
+        (_input: string | URL, init?: RequestInit) =>
+          new Promise<Response>((resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              const abortErr = new Error("Aborted");
+              abortErr.name = "AbortError";
+              reject(abortErr);
+            });
+            setTimeout(
+              () =>
+                resolve(
+                  new Response(JSON.stringify({ success: true, data: { title: "新标题" } }), {
+                    status: 200,
+                  }),
+                ),
+              60,
+            );
+          }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        requestTimeoutMs: 20,
+        getCredentials: () => ({ accessToken: "at-1" }),
+      });
+
+      await expect(client.summarizeSessionTitle(3, "hi")).resolves.toEqual({ title: "新标题" });
+    });
+
+    it("刷新成功但重放仍返回无结构码的泛化 401 时保留刚刷新的凭证，不触发 onUnauthorized", async () => {
+      let creds: StoredAuthCredentials = {
+        accessToken: "at-1",
+        refreshToken: "rt-1",
+      };
+      const onUnauthorized = vi.fn();
+      let requestCount = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string | URL) => {
+          const url = String(input);
+          if (url.endsWith("/api/auth/refresh")) {
+            return new Response(
+              JSON.stringify({
+                success: true,
+                data: {
+                  user: { id: 1, username: "alice", role: "USER", status: "ACTIVE" },
+                  token: "at-2",
+                  refreshToken: "rt-2",
+                  accessExpiresAt: "2099-01-01T00:00:00.000Z",
+                  refreshExpiresAt: "2099-04-01T00:00:00.000Z",
+                  sessionId: "sess-1",
+                },
+              }),
+            );
+          }
+          requestCount += 1;
+          return new Response(JSON.stringify({ success: false, error: "Unauthorized" }), {
+            status: 401,
+          });
+        }),
+      );
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => creds,
+        onCredentialsRefreshed: (next) => {
+          creds = next;
+        },
+        onUnauthorized,
+      });
+
+      const err = await client.getKnowledgeBases().catch((e) => e);
+      expect(err).toBeInstanceOf(MobileApiError);
+      expect(err).not.toBeInstanceOf(UnauthorizedApiError);
+      expect(requestCount).toBe(2);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+      expect(creds.accessToken).toBe("at-2");
+      expect(creds.refreshToken).toBe("rt-2");
+    });
+
+    it("刷新返回无结构码的 401（网关 / 代理）时保留凭证，不触发 onUnauthorized", async () => {
+      const creds: StoredAuthCredentials = {
+        accessToken: "at-1",
+        refreshToken: "rt-1",
+      };
+      const onUnauthorized = vi.fn();
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(
+            new Response(
+              JSON.stringify({ success: false, code: "AUTH_TOKEN_EXPIRED", error: "Expired" }),
+              { status: 401 },
+            ),
+          )
+          .mockResolvedValueOnce(
+            new Response(JSON.stringify({ success: false, error: "Unauthorized" }), {
+              status: 401,
+            }),
+          ),
+      );
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => creds,
+        onUnauthorized,
+      });
+
+      const err = await client.getKnowledgeBases().catch((e) => e);
+      expect(err).toBeInstanceOf(MobileApiError);
+      expect(err).not.toBeInstanceOf(UnauthorizedApiError);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    });
+
+    it("AUTH_INVALID_CREDENTIALS 在已认证请求上同样按业务错误透出，不注销", async () => {
+      const onUnauthorized = vi.fn();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              success: false,
+              code: "AUTH_INVALID_CREDENTIALS",
+              error: "Invalid username or password",
+            }),
+            { status: 401 },
+          ),
+        ),
+      );
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => ({ accessToken: "at-1", refreshToken: "rt-1" }),
+        onUnauthorized,
+      });
+
+      const err = await client.updatePersonalSettings({ username: "alice" }).catch((e) => e);
+      expect(err).toBeInstanceOf(MobileApiError);
+      expect(err).not.toBeInstanceOf(UnauthorizedApiError);
+      expect(err.code).toBe("AUTH_INVALID_CREDENTIALS");
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    });
+
+    it("首次返回 SESSION_REVOKED / REFRESH_INVALID / REFRESH_EXPIRED 直接终止，不再尝试刷新", async () => {
+      for (const code of [
+        "AUTH_SESSION_REVOKED",
+        "AUTH_REFRESH_INVALID",
+        "AUTH_REFRESH_EXPIRED",
+        "AUTH_ACCOUNT_DISABLED",
+        "AUTH_ACCOUNT_PENDING",
+      ]) {
+        const fetchMock = vi.fn().mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({ success: false, code, error: "Session terminated" }),
+            { status: 401 },
+          ),
+        );
+        vi.stubGlobal("fetch", fetchMock);
+        const onUnauthorized = vi.fn();
+        const client = new MobileApiClient({
+          endpoint: "https://chat.example.com",
+          getCredentials: () => ({
+            accessToken: "at-1",
+            refreshToken: "rt-1",
+            sessionId: "sess-1",
+          }),
+          onUnauthorized,
+        });
+
+        await expect(client.getKnowledgeBases()).rejects.toBeInstanceOf(UnauthorizedApiError);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(onUnauthorized).toHaveBeenCalledTimes(1);
+        expect(onUnauthorized).toHaveBeenCalledWith("at-1", {
+          reason: code,
+          message: "Session terminated",
+          failedRefreshToken: "rt-1",
+        });
+      }
+    });
+
+    it("未知结构码 401 原样业务透出：不刷新、不注销，消息不被刷新失败遮蔽", async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ success: false, code: "AUTH_TENANT_SUSPENDED", error: "租户已停用" }),
+          { status: 401 },
+        ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const onUnauthorized = vi.fn();
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => ({
+          accessToken: "at-1",
+          refreshToken: "rt-1",
+          sessionId: "sess-1",
+        }),
+        onUnauthorized,
+      });
+
+      const err = await client.getKnowledgeBases().catch((e) => e);
+      expect(err).toBeInstanceOf(MobileApiError);
+      expect(err).not.toBeInstanceOf(UnauthorizedApiError);
+      expect(err.message).toBe("租户已停用");
+      expect(err.code).toBe("AUTH_TENANT_SUSPENDED");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    });
+
+    it("同档案换号后旧请求不得用新会话令牌重放，也不销毁新会话", async () => {
+      let creds: StoredAuthCredentials = {
+        accessToken: "at-old",
+        refreshToken: "rt-old",
+        sessionId: "sess-old",
+      };
+      const onUnauthorized = vi.fn();
+      const fetchMock = vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/auth/refresh")) {
+          throw new Error("换号后不得再刷新旧会话");
+        }
+        // 旧请求在服务端返回 401 之前，用户已完成退出并换号登录。
+        creds = { accessToken: "at-new", refreshToken: "rt-new", sessionId: "sess-new" };
+        return new Response(
+          JSON.stringify({ success: false, code: "AUTH_TOKEN_EXPIRED", error: "Expired" }),
+          { status: 401 },
+        );
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => creds,
+        onUnauthorized,
+      });
+
+      const err = await client.getKnowledgeBases().catch((e) => e);
+      expect(err).toBeInstanceOf(MobileApiError);
+      expect(err).not.toBeInstanceOf(UnauthorizedApiError);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+      expect(creds).toMatchObject({
+        accessToken: "at-new",
+        refreshToken: "rt-new",
+        sessionId: "sess-new",
+      });
+    });
+
+    it("旧刷新回包被判定过期（同档案已换号）时不写盘、不重放，也不覆盖新会话", async () => {
+      const used: StoredAuthCredentials = {
+        accessToken: "at-old",
+        refreshToken: "rt-old",
+        sessionId: "sess-old",
+      };
+      const creds = used;
+      let apiCalls = 0;
+      const onCredentialsRefreshed = vi.fn(async () => false);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string | URL) => {
+          const url = String(input);
+          if (url.endsWith("/api/auth/refresh")) {
+            return new Response(
+              JSON.stringify({
+                success: true,
+                data: {
+                  user: { id: 1, username: "alice", role: "USER", status: "ACTIVE" },
+                  token: "at-old-2",
+                  refreshToken: "rt-old-2",
+                  accessExpiresAt: "2099-01-01T00:00:00.000Z",
+                  refreshExpiresAt: "2099-04-01T00:00:00.000Z",
+                  sessionId: "sess-old",
+                },
+              }),
+            );
+          }
+          apiCalls += 1;
+          return new Response(
+            JSON.stringify({ success: false, code: "AUTH_TOKEN_EXPIRED", error: "Expired" }),
+            { status: 401 },
+          );
+        }),
+      );
+      const onUnauthorized = vi.fn();
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => creds,
+        onCredentialsRefreshed,
+        onUnauthorized,
+      });
+
+      const err = await client.getKnowledgeBases().catch((e) => e);
+      expect(err).toBeInstanceOf(MobileApiError);
+      expect(err).not.toBeInstanceOf(UnauthorizedApiError);
+      expect(apiCalls).toBe(1);
+      expect(onCredentialsRefreshed).toHaveBeenCalledWith(
+        expect.objectContaining({ accessToken: "at-old-2", sessionId: "sess-old" }),
+        expect.objectContaining({
+          accessToken: "at-old",
+          refreshToken: "rt-old",
+          sessionId: "sess-old",
+        }),
+      );
+      expect(creds).toBe(used);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    });
+
+    it("换号后进行中的旧刷新不得顶替新会话的刷新结果", async () => {
+      let creds: StoredAuthCredentials = {
+        accessToken: "at-old",
+        refreshToken: "rt-old",
+        sessionId: "sess-old",
+      };
+      const oldGate = Promise.withResolvers<Response>();
+      let refreshCalls = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string | URL) => {
+          const url = String(input);
+          if (!url.endsWith("/api/auth/refresh")) {
+            return new Response(JSON.stringify({ success: true, data: [] }));
+          }
+          refreshCalls += 1;
+          if (refreshCalls === 1) {
+            return oldGate.promise;
+          }
+          return new Response(
+            JSON.stringify({
+              success: true,
+              data: {
+                user: { id: 1, username: "bob", role: "USER", status: "ACTIVE" },
+                token: "at-new-2",
+                refreshToken: "rt-new-2",
+                accessExpiresAt: "2099-01-01T00:00:00.000Z",
+                refreshExpiresAt: "2099-04-01T00:00:00.000Z",
+                sessionId: "sess-new",
+              },
+            }),
+          );
+        }),
+      );
+
+      const client = new MobileApiClient({
+        endpoint: "https://chat.example.com",
+        getCredentials: () => creds,
+        onCredentialsRefreshed: (next) => {
+          creds = next;
+        },
+      });
+
+      const oldRefresh = client.refreshSession("at-old");
+      creds = { accessToken: "at-new", refreshToken: "rt-new", sessionId: "sess-new" };
+
+      const outcome = await Promise.race([
+        client.refreshSession("at-new"),
+        new Promise<{ status: string }>((resolve) =>
+          setTimeout(() => resolve({ status: "timeout" }), 200),
+        ),
+      ]);
+      expect(outcome).toMatchObject({
+        status: "refreshed",
+        credentials: { accessToken: "at-new-2", sessionId: "sess-new" },
+      });
+      expect(refreshCalls).toBe(2);
+
+      oldGate.resolve(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              user: { id: 1, username: "alice", role: "USER", status: "ACTIVE" },
+              token: "at-old-2",
+              refreshToken: "rt-old-2",
+              accessExpiresAt: "2099-01-01T00:00:00.000Z",
+              refreshExpiresAt: "2099-04-01T00:00:00.000Z",
+              sessionId: "sess-old",
+            },
+          }),
+        ),
+      );
+      await oldRefresh;
     });
   });
 });
