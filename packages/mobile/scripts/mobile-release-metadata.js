@@ -1,11 +1,14 @@
+const STRICT_RELEASE_TAG_RE = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+
 function parseMobileReleaseTag(ref, versionName) {
-  const tag = ref.replace(/^refs\/tags\//, "");
-  const match = /^mobile-v(\d+\.\d+\.\d+)$/.exec(tag);
+  const tag = String(ref ?? "").trim().replace(/^refs\/tags\//, "");
+  const match = STRICT_RELEASE_TAG_RE.exec(tag);
   if (!match) {
-    throw new Error("Tag 必须使用 mobile-v<major.minor.patch> 格式");
+    throw new Error("Tag 必须使用 v<major.minor.patch> 格式");
   }
-  if (match[1] !== versionName) {
-    throw new Error(`Tag 版本 ${match[1]} 与移动端版本 ${versionName} 不一致`);
+  const parsedVersion = `${match[1]}.${match[2]}.${match[3]}`;
+  if (parsedVersion !== versionName) {
+    throw new Error(`Tag 版本 ${parsedVersion} 与移动端版本 ${versionName} 不一致`);
   }
   return { tag, versionName };
 }

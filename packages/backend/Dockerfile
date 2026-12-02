@@ -163,6 +163,10 @@ RUN cd /app/packages/backend/scripts/web-extractor && \
 COPY --from=build --chown=backend:nodejs /app/packages/shared /app/packages/shared
 COPY --from=build --chown=backend:nodejs /app/packages/backend /app/packages/backend
 
+# 构建期注入应用版本（留空时由服务端 constants/version.ts 回退默认版本；放在末尾避免击穿 Playwright/依赖缓存）
+ARG APP_VERSION=""
+ENV APP_VERSION=${APP_VERSION}
+
 # 创建数据和日志目录
 RUN mkdir -p /app/data /app/logs && \
     chown -R backend:nodejs /app/data /app/logs

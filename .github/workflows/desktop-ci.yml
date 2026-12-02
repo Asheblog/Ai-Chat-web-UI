@@ -12,6 +12,7 @@ on:
       - "package.json"
       - ".npmrc"
       - ".github/workflows/desktop-ci.yml"
+      - ".github/workflows/release.yml"
   push:
     branches: [main]
     paths:
@@ -22,6 +23,7 @@ on:
       - "package.json"
       - ".npmrc"
       - ".github/workflows/desktop-ci.yml"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
 
 permissions:

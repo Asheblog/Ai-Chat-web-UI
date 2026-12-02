@@ -41,7 +41,7 @@ pnpm --filter @aichat/mobile android:build-apk
 
 产物路径：`packages/mobile/android/app/build/outputs/apk/release/app-release.apk`。四项签名变量全部留空时，CI 每次生成临时证书；不同运行的试装 APK 不能互相覆盖，也不能覆盖[历史 APK](https://github.com/Asheblog/Ai-Chat-web-UI/releases/tag/mobile-v0.1.0)。卸载旧包会清除本机保存的服务端配置和登录状态。
 
-要覆盖升级历史正式版，请保留原发布 keystore 并递增 `packages/mobile/app.json` 中的 `expo.android.versionCode`。本地构建配置 `AICHAT_ANDROID_KEYSTORE_PATH`、`AICHAT_ANDROID_KEYSTORE_PASSWORD`、`AICHAT_ANDROID_KEY_ALIAS` 和 `AICHAT_ANDROID_KEY_PASSWORD`；本地设置 `AICHAT_REQUIRE_PINNED_CERT=1` 可强制验证原证书。CI 在 `android-release` 环境用 `AICHAT_ANDROID_KEYSTORE_BASE64` 替代本地的路径变量，另外三项名称相同。只配置部分变量会失败；使用外部密钥的 Release 必须通过原证书指纹校验。
+要覆盖升级历史正式版，请保留原发布 keystore 并递增 `packages/mobile/app.json` 中的 `expo.android.versionCode`。本地构建配置 `AICHAT_ANDROID_KEYSTORE_PATH`、`AICHAT_ANDROID_KEYSTORE_PASSWORD`、`AICHAT_ANDROID_KEY_ALIAS` 和 `AICHAT_ANDROID_KEY_PASSWORD`；本地设置 `AICHAT_REQUIRE_PINNED_CERT=1` 可强制验证原证书。CI 在统一发布工作流中使用仓库 Secret `AICHAT_ANDROID_KEYSTORE_BASE64` 替代本地的路径变量，另外三项名称相同。只配置部分变量会失败；使用外部密钥的 Release 必须通过原证书指纹校验。
 
 ### iOS 未签名 `.ipa`（供侧载安装）
 
@@ -59,5 +59,5 @@ pnpm --filter @aichat/mobile ios:build-unsigned-ipa
 
 ## GitHub Actions CI & Release
 
-- **`.github/workflows/mobile-ci.yml`**：PR / push `main`（或手动触发）自动运行类型检查、单元测试、Expo 配置校验，并分别在 `ubuntu-24.04` 构建 Android APK、在 `macos-15` 构建 iOS 未签名 `.ipa` 上传为 Artifacts。
-- **`.github/workflows/mobile-release.yml`**：推送 `mobile-v<version>` Tag（例如 `mobile-v1.0.0`，须与 `packages/mobile/app.json` 及 `packages/mobile/package.json` 版本一致且已合入 `main`），自动构建并发布包含 `.apk`、`-ios-unsigned.ipa` 与 `.sha256` 的 GitHub Release。
+- **`.github/workflows/mobile-ci.yml`**：PR / push `main`（或手动触发）自动运行类型检查、单元测试、Expo 配置校验，并分别在 `ubuntu-24.04` 构建 Android APK、在 `macos-26` 构建 iOS 未签名 `.ipa` 上传为 Artifacts。
+- **`.github/workflows/release.yml`**：推送统一 `v<version>` Tag（例如 `v2.2.0`，须与全仓版本包括 `packages/mobile/app.json`、`packages/mobile/package.json` 及 `CHANGELOG.md` 中 `## v<version>` 章节一致，且已合入 `main`），自动构建四端产物并在同一 GitHub Release 页面发布 Windows `.exe`、macOS `.dmg`、Android `.apk`、iOS `-ios-unsigned.ipa` 与各自 `.sha256` 校验文件。

@@ -1,4 +1,4 @@
-# AI Chat 桌面客户端（v1.0.0 独立原生版）
+# AI Chat 桌面客户端（独立原生版）
 
 AI Chat 桌面客户端基于 Electron、React 18、Vite 与 TypeScript 构建，遵循 **Ink & Mist** 浅色雾纸 / 深色墨绿视觉规范，可直接连接你自部署的 AI Chat 服务端（含 `ENABLE_CORS=false` 的同源部署），无需在服务器开启 CORS。首版支持 **Windows x64** 与 **Apple Silicon macOS**。
 
@@ -39,11 +39,11 @@ pnpm --filter @aichat/desktop dist:mac  # 在 macOS 构建 Apple Silicon DMG
 
 安装包输出到 `packages/desktop/dist/`。改图标时更新 [Figma 组件](https://www.figma.com/design/PTSZ16kK9wNhIWi4MUNzwC/?node-id=3-286) 和 [SVG 源图](build/icon.svg)，再运行 `python packages/desktop/build/make-icons.py`（需要 Pillow 和 Chromium 系浏览器）。
 
-## 正式发布（v1.0.0）
+## 正式发布（统一 vX.Y.Z 合页发布）
 
-[Desktop Release](../../.github/workflows/desktop-release.yml) 只接受指向 `main` 已合入提交、且与 [桌面包版本](package.json)（`1.0.0`）相同的 `desktop-vX.Y.Z` Tag（例如 `desktop-v1.0.0`）。两个平台在 `desktop-signing-*` Environment（只允许 `desktop-v*` Tag 部署）中构建，并在打包前执行 `@aichat/shared` 构建、`type-check` 与 `vitest` 单元测试；校验安装包存在、Windows payload 为 x64、macOS payload 为 arm64 且 DMG 完整后，由 `publish` 任务一次性创建或更新同一个 Release 并附带 `.sha256` 校验文件。
+自 v2.2.0 起，桌面端与移动端合并至统一的 [Release 工作流](../../.github/workflows/release.yml) 发布（不再使用独立 `desktop-v*` / `mobile-v*` Tag）。推送指向 `main` 已合入提交的 `vX.Y.Z` Tag（例如 `v2.2.0`，或通过 `workflow_dispatch` 指定已有 Tag），工作流会先校验全仓版本号（根 `package.json`、`@aichat/shared`、`@aichat/backend`、`@aichat/frontend`、`packages/desktop/package.json`、`packages/mobile/package.json`、`packages/mobile/app.json` 及后端/前端默认版本常量）与 `CHANGELOG.md` 中对应 `## vX.Y.Z` 章节一致，再并行构建四端产物并由 `publish` 任务在同一 GitHub Release 页面发布 Windows x64 `.exe`、macOS arm64 `.dmg`、Android `.apk`、iOS `.ipa` 及其 `.sha256` 校验文件（同时触发 Docker 镜像打上 `:vX.Y.Z` 标签）。
 
-当前不签名也不公证（见 [ADR 0050](../../docs/adr/0050-desktop-release-ships-unsigned-artifacts.md) 与 [ADR 0053](../../docs/adr/0053-desktop-standalone-ink-mist-client.md)）。两个 Environment 与下表 7 个 Secret 名称已保留在仓库设置里、凭据留空；拿到证书后配好这些值，并还原工作流里的签名与校验步骤，即可回到签名发布。
+桌面端当前继续不签名也不公证（见 [ADR 0050](../../docs/adr/0050-desktop-release-ships-unsigned-artifacts.md) 与 [ADR 0053](../../docs/adr/0053-desktop-standalone-ink-mist-client.md)），统一发布作业不再受旧 `desktop-signing-*` Environment Tag 规则拦截；两个 Environment 与下表 7 个 Secret 名称保留在仓库设置里、凭据留空，未来恢复签名时可配好对应凭据并在工作流中启用签名与校验步骤。
 
 | Environment | 恢复签名时配置的 Secrets |
 | --- | --- |

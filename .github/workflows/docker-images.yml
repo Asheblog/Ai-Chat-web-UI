@@ -93,6 +93,38 @@ jobs:
           OWNER_LC="${OWNER,,}"
           echo "IMAGE_NAMESPACE_LC=${OWNER_LC}" >> "$GITHUB_ENV"
 
+      - name: Prepare build metadata
+        id: meta
+        shell: bash
+        env:
+          IMAGE_NAME: ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.BACKEND_IMAGE }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          PKG_VER="$(node -p "require('./package.json').version")"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          COMMIT_AT="$(TZ=Asia/Shanghai git show -s --format=%cd --date=format:'%Y-%m-%d %H:%M' HEAD)"
+          APP_VERSION="v${PKG_VER} · ${COMMIT_AT} · ${SHORT_SHA}"
+          {
+            echo "PKG_VER=${PKG_VER}"
+            echo "SHORT_SHA=${SHORT_SHA}"
+            echo "COMMIT_AT=${COMMIT_AT}"
+            echo "APP_VERSION=${APP_VERSION}"
+          } >> "$GITHUB_ENV"
+
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE_NAME}:latest"
+            echo "${IMAGE_NAME}:${SHA}"
+            if [ "${REF_TYPE}" = "tag" ]; then
+              echo "${IMAGE_NAME}:${REF_NAME}"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "Resolved backend APP_VERSION=${APP_VERSION}"
+
       - name: Login to GHCR
         uses: docker/login-action@v3
         with:
@@ -110,6 +142,8 @@ jobs:
           load: true
           platforms: linux/amd64
           cache-from: type=gha,scope=backend
+          build-args: |
+            APP_VERSION=${{ env.APP_VERSION }}
           tags: aichat-backend:ci-smoke
 
       - name: Backend Python Runtime Smoke
@@ -126,12 +160,13 @@ jobs:
           platforms: linux/amd64
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend,ignore-error=true
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.BACKEND_IMAGE }}:latest
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.BACKEND_IMAGE }}:${{ github.sha }}
+          build-args: |
+            APP_VERSION=${{ env.APP_VERSION }}
+          tags: ${{ steps.meta.outputs.tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.PKG_VER }}
             org.opencontainers.image.title=${{ env.BACKEND_IMAGE }}
 
   frontend:
@@ -153,6 +188,38 @@ jobs:
           OWNER="${{ github.repository_owner }}"
           OWNER_LC="${OWNER,,}"
           echo "IMAGE_NAMESPACE_LC=${OWNER_LC}" >> "$GITHUB_ENV"
+
+      - name: Prepare build metadata
+        id: meta
+        shell: bash
+        env:
+          IMAGE_NAME: ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.FRONTEND_IMAGE }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          PKG_VER="$(node -p "require('./package.json').version")"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          COMMIT_AT="$(TZ=Asia/Shanghai git show -s --format=%cd --date=format:'%Y-%m-%d %H:%M' HEAD)"
+          APP_VERSION="v${PKG_VER} · ${COMMIT_AT} · ${SHORT_SHA}"
+          {
+            echo "PKG_VER=${PKG_VER}"
+            echo "SHORT_SHA=${SHORT_SHA}"
+            echo "COMMIT_AT=${COMMIT_AT}"
+            echo "APP_VERSION=${APP_VERSION}"
+          } >> "$GITHUB_ENV"
+
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE_NAME}:latest"
+            echo "${IMAGE_NAME}:${SHA}"
+            if [ "${REF_TYPE}" = "tag" ]; then
+              echo "${IMAGE_NAME}:${REF_NAME}"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "Resolved frontend APP_VERSION=${APP_VERSION}"
 
       - name: Login to GHCR
         uses: docker/login-action@v3
@@ -178,13 +245,16 @@ jobs:
             BACKEND_HOST=backend
             BACKEND_INTERNAL_PORT=8001
             BRANDING_FETCH_DISABLED=1
+            APP_VERSION=${{ env.APP_VERSION }}
+            NEXT_PUBLIC_APP_VERSION=${{ env.APP_VERSION }}
+            NEXT_PUBLIC_APP_HEAD_COMMIT=${{ env.SHORT_SHA }}
+            NEXT_PUBLIC_APP_HEAD_COMMIT_AT=${{ env.COMMIT_AT }}
           progress: plain
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.FRONTEND_IMAGE }}:latest
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.FRONTEND_IMAGE }}:${{ github.sha }}
+          tags: ${{ steps.meta.outputs.tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.PKG_VER }}
             org.opencontainers.image.title=${{ env.FRONTEND_IMAGE }}
 
   app:
@@ -208,6 +278,38 @@ jobs:
           OWNER_LC="${OWNER,,}"
           echo "IMAGE_NAMESPACE_LC=${OWNER_LC}" >> "$GITHUB_ENV"
 
+      - name: Prepare build metadata
+        id: meta
+        shell: bash
+        env:
+          IMAGE_NAME: ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.APP_IMAGE }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          PKG_VER="$(node -p "require('./package.json').version")"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          COMMIT_AT="$(TZ=Asia/Shanghai git show -s --format=%cd --date=format:'%Y-%m-%d %H:%M' HEAD)"
+          APP_VERSION="v${PKG_VER} · ${COMMIT_AT} · ${SHORT_SHA}"
+          {
+            echo "PKG_VER=${PKG_VER}"
+            echo "SHORT_SHA=${SHORT_SHA}"
+            echo "COMMIT_AT=${COMMIT_AT}"
+            echo "APP_VERSION=${APP_VERSION}"
+          } >> "$GITHUB_ENV"
+
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE_NAME}:latest"
+            echo "${IMAGE_NAME}:${SHA}"
+            if [ "${REF_TYPE}" = "tag" ]; then
+              echo "${IMAGE_NAME}:${REF_NAME}"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "Resolved all-in-one APP_VERSION=${APP_VERSION}"
+
       - name: Login to GHCR
         uses: docker/login-action@v3
         with:
@@ -227,10 +329,9 @@ jobs:
           build-args: |
             BACKEND_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.BACKEND_IMAGE }}:${{ github.sha }}
             FRONTEND_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.FRONTEND_IMAGE }}:${{ github.sha }}
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.APP_IMAGE }}:latest
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.APP_IMAGE }}:${{ github.sha }}
+          tags: ${{ steps.meta.outputs.tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.PKG_VER }}
             org.opencontainers.image.title=${{ env.APP_IMAGE }}

@@ -4,6 +4,7 @@ import { logger } from 'hono/logger';
 import { serve } from '@hono/node-server';
 import { compressHttpResponses, createChatImageStaticApp } from './middleware/static-http';
 import { CHAT_IMAGE_PUBLIC_PATH, CHAT_IMAGE_STORAGE_ROOT } from './config/storage';
+import { resolveAppVersion } from './constants/version';
 import { createAppContainer } from './container/app-container';
 
 // 导入路由
@@ -212,7 +213,7 @@ app.get('/', (c) => {
   return c.json({
     success: true,
     message: 'AI Chat Platform Backend API',
-    version: process.env.APP_VERSION ?? '2026-08-05 14:37 · 3e16a58',
+    version: resolveAppVersion(),
     docs: '/api/settings/health',
   });
 });

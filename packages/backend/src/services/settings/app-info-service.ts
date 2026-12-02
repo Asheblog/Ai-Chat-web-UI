@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@prisma/client'
 import { prisma as defaultPrisma } from '../../db'
 import { MAX_SYSTEM_PROMPT_LENGTH } from '../../constants/prompt'
+import { resolveAppVersion } from '../../constants/version'
 
 export interface AppInfoServiceDeps {
   prisma?: PrismaClient
@@ -13,7 +14,7 @@ export class AppInfoService {
 
   constructor(deps: AppInfoServiceDeps = {}) {
     this.prisma = deps.prisma ?? defaultPrisma
-    this.version = deps.version ?? process.env.APP_VERSION ?? '2026-08-05 14:37 · 3e16a58'
+    this.version = resolveAppVersion(deps.version)
   }
 
   async getAppInfo() {
