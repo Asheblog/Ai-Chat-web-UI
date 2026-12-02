@@ -4,10 +4,12 @@ import { Badge } from "@/components/ui/badge"
 import {
   APP_COMMIT_BASE_URL,
   APP_HEAD_COMMIT,
+  APP_RELEASE_VERSION,
   APP_UPDATE_DATE,
   APP_UPDATE_NOTES,
   APP_UPDATE_SCOPE,
   APP_VERSION,
+  PROJECT_URL,
 } from "@/lib/app-meta"
 
 // 关于页面：展示版本信息与更新日志（版本标识由 app-meta 统一维护）
@@ -21,7 +23,7 @@ export function AboutPage() {
           </span>
           <div>
             <h2 className="v2-section-title">系统信息</h2>
-            <p className="v2-muted-line mt-1">当前构建提交与技术栈。</p>
+            <p className="v2-muted-line mt-1">当前版本、构建提交与技术栈。</p>
           </div>
         </div>
 
@@ -85,9 +87,17 @@ export function AboutPage() {
               </li>
             ))}
           </ul>
-          <p className="text-xs text-muted-foreground mt-4 pt-4 border-t">
-            以上为 {APP_UPDATE_DATE} {APP_UPDATE_SCOPE}
-          </p>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t pt-4 text-xs text-muted-foreground">
+            <span>以上为 {APP_UPDATE_DATE} {APP_UPDATE_SCOPE}</span>
+            <a
+              href={`${PROJECT_URL}/releases/tag/v${APP_RELEASE_VERSION}`}
+              target="_blank"
+              rel="noreferrer"
+              className="font-mono hover:text-foreground hover:underline"
+            >
+              v{APP_RELEASE_VERSION} Release
+            </a>
+          </div>
         </div>
       </section>
     </div>

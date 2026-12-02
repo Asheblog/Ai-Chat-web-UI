@@ -1,13 +1,18 @@
-export const APP_HEAD_COMMIT = '3e16a58'
+export const APP_RELEASE_VERSION = '2.2.0'
 
-/** 最新提交时间（本地时区，分钟精度） */
-export const APP_HEAD_COMMIT_AT = '2026-08-05 14:37'
+// 未注入构建元数据时，使用引入该版本的提交。
+export const APP_HEAD_COMMIT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT?.trim() || '027ff74'
+
+/** 构建提交或版本基线的北京时间（分钟精度） */
+export const APP_HEAD_COMMIT_AT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT_AT?.trim() || '2026-12-02 23:52'
 
 /**
- * 系统版本标识：提交时间 + 短 commit。
- * 用于关于页、health 等展示；不再使用 semver。
+ * 系统版本标识：发布版本号 + 提交时间 + 短 commit。
+ * 用于关于页、health 等展示；Docker 构建期通过 NEXT_PUBLIC_APP_* 自动注入，本地源码构建回退默认版本。
  */
-export const APP_VERSION = `${APP_HEAD_COMMIT_AT} · ${APP_HEAD_COMMIT}`
+export const APP_VERSION =
+  process.env.NEXT_PUBLIC_APP_VERSION?.trim() ||
+  `v${APP_RELEASE_VERSION} · ${APP_HEAD_COMMIT_AT} · ${APP_HEAD_COMMIT}`
 
 export const PROJECT_NAME = 'AIChat'
 
@@ -18,41 +23,41 @@ export const PROJECT_HOST_PATH = 'github.com/Asheblog/Ai-Chat-web-UI'
 
 export const APP_COMMIT_BASE_URL = 'https://github.com/Asheblog/Ai-Chat-web-UI/commit'
 
-export const APP_UPDATE_DATE = '2026-08-05'
+export const APP_UPDATE_DATE = '2026-12-02'
 
-export const APP_UPDATE_SCOPE = 'origin/main 最近 8 条推送提交'
+export const APP_UPDATE_SCOPE = 'v2.2.0 近期核心更新'
 
 export const APP_UPDATE_NOTES = [
   {
-    commit: '3e16a58',
-    summary: '侧栏改为可点击项目地址，关于页版本改为提交时间与短 hash，并刷新更新日志。',
+    commit: '053ae81',
+    summary: '稳定系统连接面板认证类型选择交互与测试断言。',
   },
   {
-    commit: 'a283de0',
-    summary: '移除多选消息分享工具栏中的冗余入口。',
+    commit: 'bbf7dc9',
+    summary: '合入全仓缓存安全隔离、LLM Prompt Caching、HTTP 压缩与 SQLite PRAGMA 性能优化。',
   },
   {
-    commit: '78ea8dd',
-    summary: '恢复对话栏最大宽度，并去掉登录/注册页重复的品牌标题。',
+    commit: 'bd1b1e5',
+    summary: '同步桌面端 v1.0.2 与移动端 v1.0.5 版本标识，完成统一合页发布前客户端对齐。',
   },
   {
-    commit: 'd790972',
-    summary: '扁平化 Claude 风格画布，统一暖色背景与流式消息排版。',
+    commit: 'cdc884b',
+    summary: '修复令牌刷新与切换账号时的服务端设备会话保持及隔离问题。',
   },
   {
-    commit: '14ec31a',
-    summary: '修复刷新后 CoT 进行中正文被截断、不再继续增长的问题。',
+    commit: 'edfb4bf',
+    summary: '上线双令牌认证与服务端设备会话（AuthSession），覆盖 Web、Desktop 与 Mobile 三端。',
   },
   {
-    commit: '13cd105',
-    summary: '统一 Claude 风格设计令牌，并支持管理员覆盖品牌主题色。',
+    commit: '8576c1d',
+    summary: '桌面端升级全宽对话布局与紧凑四页签设置弹窗，并优化多窗口响应式体验。',
   },
   {
-    commit: 'f4f600e',
-    summary: '修复 CoT 打字机在流式分片时回退闪烁。',
+    commit: '6c5fc03',
+    summary: '桌面端重构为独立 Ink & Mist 原生应用，支持无 CORS 代理与 safeStorage 凭据隔离。',
   },
   {
-    commit: '17c6e0f',
-    summary: '恢复四端共用的交错深度思考与工具步骤时间线。',
+    commit: 'af4f39f',
+    summary: '修复 Agent 流式运行生命周期与工具取消边界回归，保障断连后服务端独立执行。',
   },
 ] as const

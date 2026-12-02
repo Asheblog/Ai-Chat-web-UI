@@ -73,25 +73,83 @@ jobs:
       - name: Frontend type-check
         run: pnpm --filter @aichat/frontend type-check
 
+      # 镜像元数据契约：版本/Tag/CHANGELOG/祖先校验、latest 归属、工作流结构。
+      - name: Docker image metadata contract
+        run: bash scripts/ci/docker-image-metadata.test.sh
+
+      - name: Release script regressions
+        run: node --test scripts/release-scripts.test.mjs
+
+  # 版本、提交与 tag 清单只在这里算一次：其余 job 只消费输出，杜绝三份重复元数据。
+  prepare:
+    name: Resolve build metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.meta.outputs.commit }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      commit_at: ${{ steps.meta.outputs.commit_at }}
+      app_version: ${{ steps.meta.outputs.app_version }}
+      backend_image: ${{ steps.meta.outputs.backend_image }}
+      frontend_image: ${{ steps.meta.outputs.frontend_image }}
+      app_image: ${{ steps.meta.outputs.app_image }}
+      backend_tags: ${{ steps.meta.outputs.backend_tags }}
+      frontend_tags: ${{ steps.meta.outputs.frontend_tags }}
+      app_tags: ${{ steps.meta.outputs.app_tags }}
+    steps:
+      - name: Checkout triggering commit with full history
+        uses: actions/checkout@v4
+        with:
+          # push 用事件提交：重跑时若 Tag 已移动，HEAD 与 Tag 不一致会被门禁拒绝，避免跨提交校验/构建。
+          # workflow_dispatch 没有事件提交语义，按所选 ref 检出。
+          ref: ${{ github.event_name == 'push' && github.sha || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # Tag 必须已合入 main；只有 Tag 构建需要 main 参照。
+      - name: Fetch main for tag ancestry check
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+
+      # 唯一元数据来源：版本 / 提交 / 北京时间 / tag 清单（含 Tag 的版本、CHANGELOG、main 祖先校验）。
+      - name: Resolve version, commit, and image tags
+        id: meta
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          IMAGE_NAMESPACE: ${{ env.IMAGE_NAMESPACE }}
+          REGISTRY: ${{ env.REGISTRY }}
+          BACKEND_IMAGE: ${{ env.BACKEND_IMAGE }}
+          FRONTEND_IMAGE: ${{ env.FRONTEND_IMAGE }}
+          APP_IMAGE: ${{ env.APP_IMAGE }}
+          MAIN_REF: ${{ github.ref_type == 'tag' && 'origin/main' || '' }}
+        run: bash scripts/ci/docker-image-metadata.sh
+
   backend:
     name: Backend Image
+    needs: prepare
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
-      - name: Checkout
+      - name: Checkout resolved commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
-
-      - name: Prepare lowercased namespace
-        shell: bash
-        run: |
-          OWNER="${{ github.repository_owner }}"
-          OWNER_LC="${OWNER,,}"
-          echo "IMAGE_NAMESPACE_LC=${OWNER_LC}" >> "$GITHUB_ENV"
 
       - name: Login to GHCR
         uses: docker/login-action@v3
@@ -110,6 +168,8 @@ jobs:
           load: true
           platforms: linux/amd64
           cache-from: type=gha,scope=backend
+          build-args: |
+            APP_VERSION=${{ needs.prepare.outputs.app_version }}
           tags: aichat-backend:ci-smoke
 
       - name: Backend Python Runtime Smoke
@@ -117,6 +177,7 @@ jobs:
         run: bash ./scripts/ci/smoke-backend-python-runtime.sh aichat-backend:ci-smoke
 
       - name: Build & Push Backend
+        id: push
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -126,33 +187,32 @@ jobs:
           platforms: linux/amd64
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend,ignore-error=true
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.BACKEND_IMAGE }}:latest
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.BACKEND_IMAGE }}:${{ github.sha }}
+          build-args: |
+            APP_VERSION=${{ needs.prepare.outputs.app_version }}
+          tags: ${{ needs.prepare.outputs.backend_tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.commit }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
             org.opencontainers.image.title=${{ env.BACKEND_IMAGE }}
 
   frontend:
     name: Frontend Image
+    needs: prepare
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
-      - name: Checkout
+      - name: Checkout resolved commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
-
-      - name: Prepare lowercased namespace
-        shell: bash
-        run: |
-          OWNER="${{ github.repository_owner }}"
-          OWNER_LC="${OWNER,,}"
-          echo "IMAGE_NAMESPACE_LC=${OWNER_LC}" >> "$GITHUB_ENV"
 
       - name: Login to GHCR
         uses: docker/login-action@v3
@@ -162,6 +222,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build & Push Frontend
+        id: push
         uses: docker/build-push-action@v6
         env:
           BRANDING_FETCH_DISABLED: '1'
@@ -178,22 +239,27 @@ jobs:
             BACKEND_HOST=backend
             BACKEND_INTERNAL_PORT=8001
             BRANDING_FETCH_DISABLED=1
+            APP_VERSION=${{ needs.prepare.outputs.app_version }}
+            NEXT_PUBLIC_APP_VERSION=${{ needs.prepare.outputs.app_version }}
+            NEXT_PUBLIC_APP_HEAD_COMMIT=${{ needs.prepare.outputs.short_sha }}
+            NEXT_PUBLIC_APP_HEAD_COMMIT_AT=${{ needs.prepare.outputs.commit_at }}
           progress: plain
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.FRONTEND_IMAGE }}:latest
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.FRONTEND_IMAGE }}:${{ github.sha }}
+          tags: ${{ needs.prepare.outputs.frontend_tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.commit }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
             org.opencontainers.image.title=${{ env.FRONTEND_IMAGE }}
 
   app:
     name: All-in-one Image
-    needs: [backend, frontend]
+    needs: [prepare, backend, frontend]
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout resolved commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -201,19 +267,29 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Prepare lowercased namespace
-        shell: bash
-        run: |
-          OWNER="${{ github.repository_owner }}"
-          OWNER_LC="${OWNER,,}"
-          echo "IMAGE_NAMESPACE_LC=${OWNER_LC}" >> "$GITHUB_ENV"
-
       - name: Login to GHCR
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 合成镜像必须钉在本次构建产出的 digest 上：:sha 标签可能被并发运行覆盖。
+      - name: Verify upstream image digests
+        shell: bash
+        env:
+          BACKEND_DIGEST: ${{ needs.backend.outputs.digest }}
+          FRONTEND_DIGEST: ${{ needs.frontend.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for name in BACKEND_DIGEST FRONTEND_DIGEST; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::${name} 为空：上游镜像未产出 digest，拒绝用可能漂移的标签合成 all-in-one 镜像"
+              exit 1
+            fi
+          done
+          echo "backend=${BACKEND_DIGEST}"
+          echo "frontend=${FRONTEND_DIGEST}"
 
       - name: Build & Push All-in-one
         uses: docker/build-push-action@v6
@@ -225,12 +301,11 @@ jobs:
           cache-from: type=gha,scope=app
           cache-to: type=gha,mode=max,scope=app,ignore-error=true
           build-args: |
-            BACKEND_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.BACKEND_IMAGE }}:${{ github.sha }}
-            FRONTEND_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.FRONTEND_IMAGE }}:${{ github.sha }}
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.APP_IMAGE }}:latest
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE_LC }}/${{ env.APP_IMAGE }}:${{ github.sha }}
+            BACKEND_IMAGE=${{ needs.prepare.outputs.backend_image }}@${{ needs.backend.outputs.digest }}
+            FRONTEND_IMAGE=${{ needs.prepare.outputs.frontend_image }}@${{ needs.frontend.outputs.digest }}
+          tags: ${{ needs.prepare.outputs.app_tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.commit }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
             org.opencontainers.image.title=${{ env.APP_IMAGE }}

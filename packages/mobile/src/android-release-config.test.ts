@@ -7,10 +7,6 @@ const {
 const { applyReleaseSigning } = require("../plugins/with-android-release-signing");
 const { applyAndroidShareIntent } = require("../plugins/with-android-share-intent");
 const {
-  parseMobileReleaseTag,
-  validateMobileManifestConsistency,
-} = require("../scripts/mobile-release-metadata");
-const {
   SIGNING_ENV,
   resolveReleaseSigningMode,
 } = require("../scripts/android-signing");
@@ -20,12 +16,12 @@ function findRepoRoot(): string {
   const path = require("node:path");
   let current = process.cwd();
   for (let depth = 0; depth < 5; depth += 1) {
-    if (fs.existsSync(path.join(current, ".github", "workflows", "mobile-release.yml"))) {
+    if (fs.existsSync(path.join(current, ".github", "workflows", "release.yml"))) {
       return current;
     }
     current = path.dirname(current);
   }
-  throw new Error("未找到包含 .github/workflows/mobile-release.yml 的仓库根目录");
+  throw new Error("未找到包含 .github/workflows/release.yml 的仓库根目录");
 }
 
 function hasBash(): boolean {
@@ -38,15 +34,15 @@ function readWorkflowStepScript(stepName: string): string {
   const fs = require("node:fs");
   const path = require("node:path");
   const lines: string[] = fs
-    .readFileSync(path.join(findRepoRoot(), ".github", "workflows", "mobile-release.yml"), "utf8")
+    .readFileSync(path.join(findRepoRoot(), ".github", "workflows", "release.yml"), "utf8")
     .split(/\r?\n/);
   const start = lines.findIndex((line: string) => line.includes("- name: " + stepName));
   if (start === -1) {
-    throw new Error("mobile-release.yml 缺少步骤: " + stepName);
+    throw new Error("release.yml 缺少步骤: " + stepName);
   }
   const stepLines: string[] = [];
   for (let index = start + 1; index < lines.length; index += 1) {
-    if (/^      - name: /.test(lines[index])) {
+    if (/^      - name: /.test(lines[index]) || /^  [a-zA-Z0-9_-]+:/.test(lines[index])) {
       break;
     }
     stepLines.push(lines[index]);
@@ -202,7 +198,7 @@ describe("双端构建与发布配置", () => {
     const path = require("node:path");
     const repoRoot = findRepoRoot();
     const workflow: string = fs.readFileSync(
-      path.join(repoRoot, ".github", "workflows", "mobile-release.yml"),
+      path.join(repoRoot, ".github", "workflows", "release.yml"),
       "utf8",
     );
 
@@ -218,11 +214,12 @@ describe("双端构建与发布配置", () => {
     expect(workflow).toContain("base64 --decode");
     expect(workflow).not.toContain('if [ -n "$KEYSTORE_B64" ]');
     expect(workflow.match(/AICHAT_REQUIRE_PINNED_CERT=1/g)).toHaveLength(1);
-    // 发布步骤以“产物 + 校验”为整体，且不得覆盖已发布资产。
+    // 统一合页发布脚本校验：全仓版本、CHANGELOG 提取与“产物 + 校验”成组维护，绝不覆盖已发布资产。
+    expect(workflow).toContain("scripts/validate-release-versions.mjs");
+    expect(workflow).toContain("scripts/extract-release-notes.mjs");
     expect(workflow).not.toContain("--clobber");
-    expect(workflow).toContain("sha256sum -c");
+    expect(workflow).toContain("node scripts/verify-release-assets.mjs");
     expect(workflow).toContain("gh release download");
-    expect(workflow).toContain("checksum matched published");
   });
 
   it("Release 工作流的签名分支在真实 shell 中按三态执行", () => {
@@ -308,7 +305,7 @@ describe("双端构建与发布配置", () => {
 
     expect(resolveReleaseSigningMode({})).toBe("free");
     fs.rmSync(work, { recursive: true, force: true });
-  });
+  }, 20_000);
 
   it("可执行文件路径含空格时 run() 仍能拿到输出", () => {
     const { run } = require("../scripts/android-build-tools");
@@ -330,20 +327,34 @@ describe("双端构建与发布配置", () => {
     const { spawnSync } = require("node:child_process");
 
     const script = readWorkflowStepScript("Create or update GitHub Release");
+    const repoRoot = findRepoRoot();
     const work = fs.mkdtempSync(path.join(os.tmpdir(), "aichat-publish-step-"));
     const binDir = path.join(work, "bin");
+    const scriptsDir = path.join(work, "scripts");
     const store = path.join(work, "remote");
     const assetsList = path.join(work, "remote-assets.txt");
     const releaseAssets = path.join(work, "release-assets");
     const ghLog = path.join(work, "gh.log");
     fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(scriptsDir, { recursive: true });
     fs.mkdirSync(store, { recursive: true });
     fs.mkdirSync(releaseAssets, { recursive: true });
+    fs.copyFileSync(
+      path.join(repoRoot, "scripts", "extract-release-notes.mjs"),
+      path.join(scriptsDir, "extract-release-notes.mjs"),
+    );
     fs.writeFileSync(path.join(work, "publish.sh"), script + "\n");
 
-    const version = "1.0.0";
+    const version = "2.2.0";
+    const exe = "aichat-desktop-" + version + "-win-x64.exe";
+    const dmg = "aichat-desktop-" + version + "-mac-arm64.dmg";
     const apk = "aichat-mobile-" + version + "-android.apk";
     const ipa = "aichat-mobile-" + version + "-ios-unsigned.ipa";
+    fs.writeFileSync(
+      path.join(work, "CHANGELOG.md"),
+      `# 更新日志\n\n## v${version} · 2026-12-02\n\n- 统一合页发布回归测试\n`,
+      "utf8",
+    );
 
     const stubGh = [
       "#!/usr/bin/env bash",
@@ -415,7 +426,7 @@ describe("双端构建与发布配置", () => {
           REMOTE_EXISTS: releaseExists ? "1" : "0",
           REMOTE_STORE: store,
           REMOTE_ASSETS: assetsList,
-          TAG: "mobile-v" + version,
+          TAG: "v" + version,
           VERSION: version,
         },
       });
@@ -433,17 +444,28 @@ describe("双端构建与发布配置", () => {
       log.split(/\r?\n/).filter((line) => line.startsWith("uploaded "));
 
     resetRemote();
+    writeLocal(exe, "new-exe");
+    writeLocal(dmg, "new-dmg");
     writeLocal(apk, "new-apk");
     writeLocal(ipa, "new-ipa");
 
     const fresh = runPublish(false);
     expect(fresh.status, formatRun(fresh)).toBe(0);
     expect(fresh.log).toContain("release create");
-    expect(fresh.log).toContain(apk + ".sha256");
-    expect(fresh.log).toContain(ipa + ".sha256");
+    expect(fresh.log).toContain("--notes-file release-notes.md");
+    expect(fresh.log).toContain("--title AIChat v" + version);
+    for (const name of [exe, dmg, apk, ipa]) {
+      expect(fresh.log).toContain(name + ".sha256");
+    }
+    const generatedNotes = fs.readFileSync(path.join(work, "release-notes.md"), "utf8");
+    expect(generatedNotes).toContain("统一合页发布回归测试");
+    expect(generatedNotes).toContain(exe);
+    expect(generatedNotes).toContain(dmg);
+    expect(generatedNotes).toContain(apk);
+    expect(generatedNotes).toContain(ipa);
 
     resetRemote();
-    for (const name of [apk, ipa]) {
+    for (const name of [exe, dmg, apk, ipa]) {
       fs.copyFileSync(path.join(releaseAssets, name), path.join(store, name));
       fs.copyFileSync(path.join(releaseAssets, name + ".sha256"), path.join(store, name + ".sha256"));
       fs.appendFileSync(assetsList, name + "\n" + name + ".sha256\n");
@@ -454,6 +476,11 @@ describe("双端构建与发布配置", () => {
 
     // 只有已发布产物：按已发布字节补校验，绝不把新产物绑到旧校验上。
     resetRemote();
+    for (const name of [exe, dmg]) {
+      fs.copyFileSync(path.join(releaseAssets, name), path.join(store, name));
+      fs.copyFileSync(path.join(releaseAssets, name + ".sha256"), path.join(store, name + ".sha256"));
+      fs.appendFileSync(assetsList, name + "\n" + name + ".sha256\n");
+    }
     publishFile(apk, "published-apk-bytes");
     const artifactOnly = runPublish(true);
     expect(artifactOnly.status, formatRun(artifactOnly)).toBe(0);
@@ -470,6 +497,11 @@ describe("双端构建与发布配置", () => {
 
     // 只有已发布校验：待上传产物必须与历史 checksum 一致。
     resetRemote();
+    for (const name of [exe, dmg]) {
+      fs.copyFileSync(path.join(releaseAssets, name), path.join(store, name));
+      fs.copyFileSync(path.join(releaseAssets, name + ".sha256"), path.join(store, name + ".sha256"));
+      fs.appendFileSync(assetsList, name + "\n" + name + ".sha256\n");
+    }
     publishFile(apk, "published-apk-bytes");
     publishChecksum(apk, "published-apk-bytes");
     publishChecksum(ipa, "published-ipa-bytes");
@@ -483,6 +515,11 @@ describe("双端构建与发布配置", () => {
 
     // 只有已发布校验且产物不匹配：fail closed，不上传任何不匹配产物。
     resetRemote();
+    for (const name of [exe, dmg]) {
+      fs.copyFileSync(path.join(releaseAssets, name), path.join(store, name));
+      fs.copyFileSync(path.join(releaseAssets, name + ".sha256"), path.join(store, name + ".sha256"));
+      fs.appendFileSync(assetsList, name + "\n" + name + ".sha256\n");
+    }
     publishFile(apk, "published-apk-bytes");
     publishChecksum(apk, "published-apk-bytes");
     publishChecksum(ipa, "published-ipa-bytes");
@@ -494,7 +531,7 @@ describe("双端构建与发布配置", () => {
     expect(uploads(shaOnlyMismatch.log)).toEqual([]);
 
     fs.rmSync(work, { recursive: true, force: true });
-  });
+  }, 20_000);
 
   it("Android Share Intent 插件幂等注入 ACTION_SEND text/plain", () => {
     const baseManifest = {
@@ -556,36 +593,5 @@ class MainApplication : Application(), ReactApplication {
     expect(kotlinSource).toContain("ViewManagerOnDemandReactPackage");
     expect(kotlinSource).toContain("ReactHorizontalScrollViewManager.REACT_CLASS");
     expect(kotlinSource).toContain("requestDisallowInterceptTouchEvent");
-  });
-
-  it("校验 mobile-vX.Y.Z Tag 与 app.json / package.json 版本一致", () => {
-    expect(parseMobileReleaseTag("refs/tags/mobile-v1.0.0", "1.0.0")).toEqual({
-      tag: "mobile-v1.0.0",
-      versionName: "1.0.0",
-    });
-    expect(() => parseMobileReleaseTag("refs/tags/mobile-v1.0.1", "1.0.0")).toThrow(
-      "Tag 版本 1.0.1 与移动端版本 1.0.0 不一致",
-    );
-    expect(() => parseMobileReleaseTag("refs/tags/v1.0.0", "1.0.0")).toThrow(
-      "Tag 必须使用 mobile-v<major.minor.patch> 格式",
-    );
-
-    const meta = validateMobileManifestConsistency(
-      {
-        expo: {
-          version: "1.0.0",
-          android: { package: "com.aichat.mobile", versionCode: 2 },
-          ios: { bundleIdentifier: "com.aichat.mobile", buildNumber: "2" },
-        },
-      },
-      { version: "1.0.0" },
-    );
-    expect(meta).toEqual({
-      version: "1.0.0",
-      androidPackage: "com.aichat.mobile",
-      androidVersionCode: 2,
-      iosBundleIdentifier: "com.aichat.mobile",
-      iosBuildNumber: "2",
-    });
   });
 });

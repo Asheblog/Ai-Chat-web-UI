@@ -10,7 +10,7 @@ export async function GET() {
         status: 'ok',
         timestamp: new Date().toISOString(),
         service: 'aichat-frontend',
-        version: APP_VERSION,
+        version: process.env.APP_VERSION?.trim() || APP_VERSION,
         environment: process.env.NODE_ENV || 'unknown',
         uptime: process.uptime(),
       },

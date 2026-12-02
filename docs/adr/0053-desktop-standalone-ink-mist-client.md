@@ -4,6 +4,8 @@ status: accepted
 
 # 桌面端重构为独立 Ink & Mist 原生 Electron 客户端
 
+> 桌面正式发布入口见 [ADR-0055](0055-unified-release-and-version-sync.md)。本记录中的桌面客户端架构与未签名分发策略继续有效。
+
 ## 背景
 
 [ADR 0049](0049-desktop-reuses-hosted-web-and-separates-release.md) 曾决定桌面端只作为 Electron `WebContentsView` 外壳直接加载已部署站点，但在实际使用中存在以下限制：

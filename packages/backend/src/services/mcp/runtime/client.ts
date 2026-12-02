@@ -1,3 +1,4 @@
+import { APP_SEMVER } from '../../../constants/version'
 import { JsonRpcClient } from './json-rpc'
 import type { McpTransport } from './transport'
 
@@ -36,7 +37,7 @@ export class McpProtocolClient {
     await this.rpc.request('initialize', {
       protocolVersion: PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: 'aichat', version: '2.1.0' },
+      clientInfo: { name: 'aichat', version: APP_SEMVER },
     })
     await this.rpc.notify('notifications/initialized')
     this.initialized = true

@@ -1,6 +1,6 @@
 # AIChat Android 客户端开发计划
 
-> 历史开发计划。Android 自动构建与发布已暂停；本地构建和历史 APK 见 [Android 指南](../../packages/mobile/README.md#自动发布已暂停)。
+> 历史开发计划。当前 Android 构建与发布见 [移动端指南](../../packages/mobile/README.md) 和 [ADR-0055](../adr/0055-unified-release-and-version-sync.md)。
 
 本文档是 AIChat Android 客户端的阶段路线图。后续每个新聊天窗口都应先阅读本文，再只处理当前阶段，避免上下文丢失和范围漂移。
 
@@ -246,7 +246,7 @@
 - `app.json` 统一管理 Android applicationId、versionName 和 versionCode。
 - 仓库外独立 release keystore，本地通过环境变量注入。
 - GitHub `android-release` Environment Secrets 保存同一发布身份。
-- 普通 PR/push 只做移动端质量检查，`mobile-v<versionName>` Tag 构建并发布正式 APK。
+- PR 和推送 `main` 触发移动端 CI；正式 APK 随统一 `vX.Y.Z` Tag 发布。
 - 自动验证 APK 签名、包名、版本和 SHA-256。
 - README 记录密钥准备、构建、安装、升级、GitHub Release 和排障流程。
 

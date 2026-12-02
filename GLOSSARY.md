@@ -168,7 +168,7 @@ _Avoid_：用最小 Key 行 ID 冒充连接组身份；用 channelName / prefixI
 - **Server Endpoint（服务端地址）**：移动客户端配置的 AIChat 服务端根地址，由 HTTP 或 HTTPS、主机、可选端口和部署子路径组成。切换地址同时切换当前账号和会话；登录凭据按服务端分别保存，不写入新配置的地址。
 - **Mobile Auth Token（移动端认证令牌）**：移动客户端访问特定服务端 API 的 Bearer token；不同于 Web 客户端依赖的浏览器 cookie。
 - **Mobile Release Identity（移动端发布身份）**：Android `applicationId` 和长期发布证书共同确定的应用身份；覆盖升级必须维持该身份，并递增 `versionCode`。
-- **Mobile Release（移动端发布）**：与应用版本一致、由 `mobile-v<versionName>` Tag 触发的 GitHub Release，包含 Android APK 与需侧载的未签名 iOS IPA。Android 临时证书版本供试装，不能覆盖安装不同证书签名的版本。
+- **Android Trial APK（Android 试装包）**：用临时证书签名的安装包；不能覆盖安装不同证书签名的版本。
 
 ## 桌面客户端
 
@@ -176,7 +176,11 @@ _Avoid_：用最小 Key 行 ID 冒充连接组身份；用 channelName / prefixI
 - **Desktop Server Profile（桌面服务端档案）**：桌面端保存的 AI Chat 服务端配置（含 `http://` / `https://`、主机、可选端口和部署子路径，以及每站缓存的品牌名称/主题与 `allowInsecure` 选择）；持久化于 `server-profiles.json`，并支持从旧版 `server.json` 一次性迁移。
 - **Desktop Auth Token（桌面端认证令牌）**：桌面端主进程通过 Electron `safeStorage` 按服务器档案隔离保存的 Bearer JWT；渲染器与 `localStorage` 不持有明文令牌，跨站与 401 失效相互隔离。
 - **Desktop Media Protocol（桌面端媒体代理协议）**：主进程注册的受权 `aichat-media://` 协议；仅对与目标服务器档案同源的请求与重定向附带 Bearer 令牌，防止跨源泄露。
-- **Desktop Release（桌面正式发布）**：与桌面包版本一致、由 `desktop-v<version>` 标识的未签名 Windows x64 安装包与 Apple Silicon DMG（附 `.sha256` 校验文件，见 ADR 0050 / ADR 0053）。
+
+## 发布
+
+- **Unified Release（统一合页发布）**：`main` 上的 `vX.Y.Z` Tag 对应一个 GitHub Release，包含 Windows x64、macOS arm64、Android 与 iOS 的安装包及各自的 `.sha256`；同版本镜像使用 `:vX.Y.Z`，部署用的 `:latest` 由 `main` 构建更新。见 [ADR-0055](docs/adr/0055-unified-release-and-version-sync.md)。
+- **Release Baseline（版本基线）**：未注入构建元数据时显示的版本引入提交及其北京时间；注入后显示实际构建提交。
 
 ## Skill
 

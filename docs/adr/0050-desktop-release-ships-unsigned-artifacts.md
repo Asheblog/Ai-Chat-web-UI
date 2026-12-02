@@ -4,6 +4,8 @@ status: accepted
 
 # 桌面正式发布改用未签名产物
 
+> 当前发布入口见 [ADR-0055](0055-unified-release-and-version-sync.md)。`release.yml` 不再引用旧签名 Environment；若恢复签名，须在统一工作流的两个桌面作业中重新声明 Environment，并更新其 Tag 规则。
+
 桌面正式发布原本要求两端分别通过代码签名与公证校验。维护者既没有 Windows 代码签名证书，也没有加入 Apple Developer Program，`desktop-signing-windows` / `desktop-signing-macos` 两个 Environment 的凭据一直为空；流水线会在 secret 预检步骤直接失败，正式发布这条路径事实上不可用。
 
 决定：正式发布产出未签名的安装包。`desktop-release.yml` 移除两段 secret 预检、Windows 的 Authenticode 校验和 macOS 的签名/公证校验，构建命令与 `desktop-ci.yml` 保持一致——设 `CSC_IDENTITY_AUTO_DISCOVERY=false`，macOS 不再传 `-c.mac.notarize=true`。保留的校验只覆盖产物本身：安装包存在、Windows payload 为 x64 PE、macOS payload 为 arm64、DMG 通过 `hdiutil verify`，以及两个 `.sha256` 校验文件。
