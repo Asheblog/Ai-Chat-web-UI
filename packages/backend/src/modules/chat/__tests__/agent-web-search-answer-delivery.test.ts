@@ -277,6 +277,60 @@ describe('agent web search answer delivery terminal', () => {
     expect(outcomeEvent[1]).toMatchObject({ delivered: true, finalAnswerGenerated: true })
   })
 
+  it('keeps cached_tokens aligned with cumulative cache hit tokens across tool rounds', async () => {
+    const { recorder } = createTraceRecorder()
+    const firstUsage = {
+      prompt_tokens: 1000,
+      completion_tokens: 10,
+      total_tokens: 1010,
+      prompt_tokens_details: { cached_tokens: 800 },
+    }
+    const finalUsage = {
+      prompt_tokens: 1200,
+      completion_tokens: 12,
+      total_tokens: 1212,
+      prompt_tokens_details: { cached_tokens: 900 },
+    }
+    runOrchestration.mockImplementation(async (params) => {
+      await params.onUsage?.(firstUsage, { iteration: 0, attempt: 1, toolsEnabled: true })
+      await params.onUsage?.(finalUsage, { iteration: 1, attempt: 1, toolsEnabled: false })
+      return {
+        status: 'completed',
+        content: '最终回答',
+        answerOutcome: answerOutcome({
+          delivered: true,
+          reason: null,
+          source: 'none',
+          contentLength: 4,
+          signal: { finishReason: 'stop' },
+        }) as any,
+        usage: finalUsage,
+        messages: [],
+        reasoningChunks: [],
+        toolSchema: 'tools',
+        stopReason: null,
+        finalAnswerGenerated: true,
+      } as any
+    })
+
+    const response = await createAgentWebSearchResponse(baseParams(103, recorder) as any)
+    const sse = await readSseEvents(response)
+    const complete = sse.find((event) => event.type === 'complete')!
+
+    expect(complete.usage).toMatchObject({
+      prompt_tokens: 1200,
+      prompt_cache_hit_tokens: 1700,
+      prompt_cache_miss_tokens: 500,
+      cached_tokens: 1700,
+    })
+
+    const persisted = (persistAssistantFinalResponse as jest.Mock).mock.calls[0][0]
+    expect(persisted.usage).toMatchObject({
+      promptCacheHitTokens: 1700,
+      promptCacheMissTokens: 500,
+    })
+  })
+
   it('keeps the original non-delivered text visible when the provider streams no deltas', async () => {
     const { events, recorder } = createTraceRecorder()
     const hint = '作为AI语言模型，我无法访问互联网。'

@@ -63,6 +63,7 @@
 
 ## 流式协议
 
+- **Prompt Cache Usage（提示词缓存用量）**：`prompt_cache_hit_tokens` 和 `prompt_cache_miss_tokens` 分别统计已知的命中与未命中输入。Agent 网页搜索与 Battle 工具循环累计各模型调用的缓存用量；最终 `prompt_tokens`、`completion_tokens` 和上下文余量仍反映末轮，不能用末轮 `prompt_tokens` 计算整次工具运行的缓存命中率。
 - **Agent Run（Agent 运行）**：独立于 HTTP SSE 连接的生成任务；显式取消会中止运行，连接断开只停止向该客户端推送。研究计划审批仍随原 SSE 流失效。
 - **Stream Chunk（流式块）**：服务端 execution SSE 与 legacy 事件经统一归一化后的客户端产物，web / mobile 共用 `@aichat/shared/chat-stream-contract` 类型定义
 - **Stream Normalizer（流式归一化器）**：`@aichat/shared/chat-stream-parser`，将 SSE 帧与事件归一化为 Stream Chunk 的单一实现，web 与 mobile 不得各自维护解析副本

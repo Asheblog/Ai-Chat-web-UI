@@ -1497,7 +1497,7 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
                 ...snapshotCacheMetrics,
                 prompt_cache_hit_tokens: totalCacheHit,
                 prompt_cache_miss_tokens: totalCacheMiss,
-                cached_tokens: snapshotCacheMetrics.cached_tokens ?? totalCacheHit,
+                cached_tokens: totalCacheHit,
                 ...(snapshotCacheMetrics.cache_read_input_tokens !== undefined
                   ? { cache_read_input_tokens: totalCacheHit }
                   : {}),

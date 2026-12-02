@@ -794,6 +794,40 @@ describe('ChatRequestBuilder prompt caching & prefix stability', () => {
     expect(systemMessages[1].content).toContain('请简洁输出')
   })
 
+  it('keeps literal dates in user-authored prompts while still stripping templated timestamps', async () => {
+    const prepared = await prepareWith({
+      session: {
+        ...baseSession,
+        systemPrompt: '请在 2026-12-31 23:59 前完成；今天是 {day time}。',
+      },
+      personalPrompt: '截止时间：2027-01-15 08:30，请严格遵守。',
+    })
+    const systemMessages = prepared.messagesPayload.filter((msg: any) => msg.role === 'system')
+    expect(systemMessages[0].content).toContain('2026-12-31 23:59')
+    expect(systemMessages[0].content).not.toContain('(UTC+')
+    expect(systemMessages[1].content).toContain('2027-01-15 08:30')
+  })
+
+  it('removes dynamic time placeholders without touching hand-written timestamps with UTC offsets', async () => {
+    const prepared = await prepareWith({
+      session: {
+        ...baseSession,
+        systemPrompt: '今天日期是 {day time}；请在 2026-12-31 23:59 (UTC+08:00) 前完成。',
+      },
+    })
+    const systemMessages = prepared.messagesPayload.filter((msg: any) => msg.role === 'system')
+    expect(systemMessages[0].content).toBe('请在 2026-12-31 23:59 (UTC+08:00) 前完成。')
+  })
+
+  it('strips a bare {localTime} value even when no label precedes the placeholder', async () => {
+    const prepared = await prepareWith({
+      session: { ...baseSession, systemPrompt: '请记住这一刻：{localTime}，然后开始回答' },
+    })
+    const systemMessages = prepared.messagesPayload.filter((msg: any) => msg.role === 'system')
+    expect(systemMessages[0].content).not.toMatch(/\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}/)
+    expect(systemMessages[0].content).toContain('然后开始回答')
+  })
+
   it('auto-sets session prompt_cache_key for openai_responses and official OpenAI hosts only', async () => {
     const responsesPrepared = await prepareWith({
       session: {

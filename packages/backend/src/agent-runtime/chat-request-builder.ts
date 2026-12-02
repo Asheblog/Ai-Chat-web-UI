@@ -149,16 +149,30 @@ export class ChatRequestBuilder {
     const sessionPrompt = (params.session as any).systemPrompt
     const sessionPromptNormalized = typeof sessionPrompt === 'string' ? sessionPrompt.trim() : ''
     // 角色层：会话自定义 → 全局 chat_system_prompt → 内置默认
-    const primaryPrompt =
-      this.applyPromptTemplate(sessionPromptNormalized, templateVariables) ||
-      this.applyPromptTemplate(globalPrompt, templateVariables) ||
-      this.applyPromptTemplate(this.defaultSessionPromptTemplate, templateVariables)
+    // 动态时间占位符在替换前连同日期标签一起移除：当前时间只追加到最后一条用户消息，
+    // system prompt 保持逐轮稳定（前缀缓存）；用户手写的字面日期不受影响。
+    const sessionPromptTemplated = this.applyPromptTemplate(
+      this.stripDynamicTimePlaceholders(sessionPromptNormalized),
+      templateVariables,
+    )
+    const globalPromptTemplated = this.applyPromptTemplate(
+      this.stripDynamicTimePlaceholders(globalPrompt),
+      templateVariables,
+    )
+    const defaultPromptTemplated = this.applyPromptTemplate(
+      this.stripDynamicTimePlaceholders(this.defaultSessionPromptTemplate),
+      templateVariables,
+    )
+    const primaryPrompt = sessionPromptTemplated || globalPromptTemplated || defaultPromptTemplated
     if (primaryPrompt) {
       systemPrompts.push({ role: 'system', content: primaryPrompt })
     }
     // 偏好层：个人提示词是追加层，不再顶掉角色层
     if (personalPrompt) {
-      const templatedPersonal = this.applyPromptTemplate(personalPrompt, templateVariables)
+      const templatedPersonal = this.applyPromptTemplate(
+        this.stripDynamicTimePlaceholders(personalPrompt),
+        templateVariables,
+      )
       if (templatedPersonal) {
         systemPrompts.push({ role: 'system', content: `[用户个人偏好]\n${templatedPersonal}` })
       }
@@ -167,7 +181,10 @@ export class ChatRequestBuilder {
     for (const item of extraPrompts) {
       const normalized = typeof item === 'string' ? item.trim() : ''
       if (!normalized) continue
-      const templated = this.applyPromptTemplate(normalized, templateVariables)
+      const templated = this.applyPromptTemplate(
+        this.stripDynamicTimePlaceholders(normalized),
+        templateVariables,
+      )
       if (templated) {
         systemPrompts.push({ role: 'system', content: templated })
       }
@@ -220,14 +237,7 @@ export class ChatRequestBuilder {
       ragUserSuffix = `[参考文档]\n${params.ragContext.trim()}`
     }
 
-    // 清理 system prompts 中的动态日期时间以优化前缀缓存命中率
-    // 日期会被追加到最后一条用户消息末尾；同时兼容不含 (UTC±HH:MM) 的 {localTime}
-    // 并匹配常见的日期前缀文本（如"今天日期是"），避免残留孤立的引导语
-    const DATE_TIME_PATTERN = /(?:今天日期是|当前日期是|当前时间是|今天是|日期：|时间：)?\s*\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}(?::\d{2})?(?:\s\(UTC[+-]\d{2}:\d{2}\))?/g
-    for (const sp of systemPrompts) {
-      sp.content = sp.content.replace(DATE_TIME_PATTERN, '').replace(/^[，,。、\s]+/, '').trim()
-    }
-    // 过滤掉清理后变为空的 system prompt
+    // 过滤掉清理后变为空的 system prompt（动态时间清理已在模板替换前完成）
     const cleanedSystemPrompts = systemPrompts.filter((sp) => sp.content.length > 0)
 
     const contextInfo = await this.buildContextMessages({
@@ -648,6 +658,30 @@ export class ChatRequestBuilder {
       result = result.replace(pattern, value)
     }
     return result
+  }
+
+  /**
+   * 移除动态时间占位符及其紧随的日期标签（{day time}/{localTime}），只处理模板本身。
+   * 当前时间只追加到最后一条用户消息，system prompt 不保留逐轮变化的日期；
+   * 用户手写的字面日期（含带 UTC 偏移的截止时间）保持原样，不按格式猜删。
+   */
+  private stripDynamicTimePlaceholders(template: string): string {
+    if (!template) return ''
+    let result = template
+    for (const placeholder of ['day\\s*time', 'localTime']) {
+      const placeholderPattern = `\\{\\s*${placeholder}\\s*\\}`
+      result = result
+        .replace(
+          new RegExp(
+            `(?:今天日期是|当前日期是|当前时间是|今天是|日期：|时间：)[：:]?\\s*${placeholderPattern}`,
+            'gi',
+          ),
+          '',
+        )
+        .replace(new RegExp(placeholderPattern, 'gi'), '')
+    }
+    if (result === template) return result
+    return result.replace(/^[，,。、；;：:\s]+/, '').trim()
   }
 
   private resolveReasoningOptions(params: {

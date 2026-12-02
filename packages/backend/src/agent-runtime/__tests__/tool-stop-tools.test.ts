@@ -7,7 +7,7 @@ import {
 } from './fixtures/tool-stop-fixtures'
 
 describe('tool-orchestrator stop tools', () => {
-  it('lets in-flight tools finish, dispatches nothing further and closes with a tool-free turn', async () => {
+  it('lets in-flight tools finish, dispatches nothing further and closes with a tools-disabled turn', async () => {
     let stopRequested = false
     const executed: string[] = []
     const capturedRequests: Array<{ toolsEnabled: boolean; messages: any[] }> = []
@@ -130,7 +130,7 @@ describe('tool-orchestrator stop tools', () => {
           return buildToolCallTurnResponse([{ id: 'call_a', name: 'python_runner', args: { code: '1' } }])
         }
         expect(toolsEnabled).toBe(false)
-        // 收尾轮不携带 tools，但模型仍返回 tool_calls：只标未执行
+        // 收尾轮 toolsEnabled=false（body 保留 tools 并设 tool_choice: none），但模型仍返回 tool_calls：只标未执行
         return buildToolCallTurnResponse([{ id: 'call_c', name: 'python_runner', args: { code: '2' } }])
       },
       handleToolCall: async (_toolName, toolCall) => {
