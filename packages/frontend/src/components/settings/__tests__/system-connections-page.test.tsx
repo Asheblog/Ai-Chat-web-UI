@@ -407,8 +407,10 @@ describe("SystemConnectionsPage 模板卡 + 向导 Sheet", () => {
 
     await userEvent.click(within(dialog).getByRole("button", { name: /高级设置/ }))
     await userEvent.click(within(dialog).getByRole("combobox", { name: "认证方式" }))
+    const bearerOption = await screen.findByRole("option", { name: "Bearer / API Key" })
     expect(screen.queryByRole("option", { name: "Entra ID" })).not.toBeInTheDocument()
-    await userEvent.keyboard("{Escape}")
+    await userEvent.click(bearerOption)
+    await waitFor(() => expect(screen.queryByRole("listbox")).not.toBeInTheDocument())
     await userEvent.click(within(dialog).getByRole("button", { name: "保存连接" }))
     await waitFor(() => expect(services.updateSystemConnection).toHaveBeenCalledTimes(1))
     expect(services.updateSystemConnection.mock.calls[0][1]).toEqual(
