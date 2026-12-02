@@ -221,11 +221,11 @@ describe("DataMaintenancePage", () => {
     expect(updateSpy.mock.calls[0][0]).toEqual({ chatMaxConcurrentStreams: 3 })
   })
 
-  test("任务追踪：卡头总开关自动保存；保留天数行内保存且文案声明不会自动清理", async () => {
+  test("任务追踪：卡头总开关自动保存；保留天数行内保存并用于自动清理", async () => {
     await renderPage()
     const card = getCard("任务追踪")
 
-    expect(within(card).getByText(/仅作为「立即清理」的删除阈值/)).toBeInTheDocument()
+    expect(within(card).getByText(/每 6 小时自动清理超期记录/)).toBeInTheDocument()
 
     fireEvent.change(within(card).getByDisplayValue("7"), { target: { value: "30" } })
     await userEvent.click(within(card).getByRole("button", { name: "保存" }))
@@ -279,12 +279,12 @@ describe("DataMaintenancePage", () => {
     })
   })
 
-  test("系统日志说明进程级配置，保留天数只服务立即清理", async () => {
+  test("系统日志说明进程级配置，保存的保留天数用于自动清理", async () => {
     await renderPage()
     const card = getCard("系统运行日志")
 
     expect(within(card).getByText(/只保存在当前服务进程，不写系统设置表/)).toBeInTheDocument()
-    expect(within(card).getByText(/系统不会按时间自动删除日志文件/)).toBeInTheDocument()
+    expect(within(card).getByText(/每 6 小时按已保存的天数清理/)).toBeInTheDocument()
   })
 
   test("任务追踪「立即清理」调用 cleanupTaskTraces", async () => {

@@ -138,7 +138,7 @@ export function SystemLogCard({ isLoading }: SystemLogCardProps) {
 
         <SettingRow
           title="保留天数"
-          description="仅作为「立即清理」的删除阈值，系统不会按时间自动删除日志文件（范围 1-365 天）"
+          description="当前进程每 6 小时按已保存的天数清理日志；重启后按部署配置清理。范围 1–365 天。"
           align="start"
         >
           <div className="flex w-full flex-wrap items-center justify-end gap-2">

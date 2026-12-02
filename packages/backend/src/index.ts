@@ -1,11 +1,8 @@
 import { Hono } from 'hono';
-import { compress, COMPRESSIBLE_CONTENT_TYPE_REGEX } from 'hono/compress';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { serve } from '@hono/node-server';
-import { serveStatic } from '@hono/node-server/serve-static';
-import { statSync } from 'node:fs';
-import path from 'node:path';
+import { compressHttpResponses, createChatImageStaticApp } from './middleware/static-http';
 import { CHAT_IMAGE_PUBLIC_PATH, CHAT_IMAGE_STORAGE_ROOT } from './config/storage';
 import { createAppContainer } from './container/app-container';
 
@@ -84,122 +81,8 @@ if (enableCors) {
   console.log('⚠️  CORS is disabled by ENABLE_CORS=false')
 }
 
-// 响应压缩中间件：复用 Hono 可压缩类型正则，并显式排除 SSE 流（text/event-stream），避免缓冲或破坏首字延迟
-const isEventStreamContentType = (contentType: string): boolean =>
-  /^\s*text\/event-stream(?:[;\s]|$)/i.test(contentType)
-
-app.use(
-  '*',
-  compress({
-    contentTypeFilter: (contentType) =>
-      Boolean(contentType) &&
-      !isEventStreamContentType(contentType) &&
-      COMPRESSIBLE_CONTENT_TYPE_REGEX.test(contentType),
-  }),
-);
-
-// 静态文件服务：仅提供聊天图片（/chat-images/*）；前端页面由 Next.js 独立服务
-const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-const UUID_FILENAME_REGEX = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
-
-const resolveChatImageCacheControl = (servedPath: string): string | null => {
-  const normalized = servedPath.replace(/\\/g, '/')
-  if (/(^|\/)profiles\//.test(normalized)) {
-    return 'public, max-age=604800, immutable'
-  }
-  if (
-    /(^|\/)(?:generated|battle)\//.test(normalized) ||
-    /\b\d{4}\/\d{2}\/\d{2}\//.test(normalized) ||
-    UUID_FILENAME_REGEX.test(normalized)
-  ) {
-    return 'private, max-age=604800, immutable'
-  }
-  return null
-}
-
-const tryDecodeStaticPath = (rawPath: string): string | null => {
-  try {
-    const decoded = decodeURI(rawPath)
-    if (rawPath.includes('%') && decoded !== rawPath.replace(/%25/g, '%')) {
-      return null
-    }
-    if (/(?:^|[\/\\])\.{1,2}(?:$|[\/\\])|[\/\\]{2,}|\\/.test(decoded)) {
-      return null
-    }
-    return decoded
-  } catch {
-    return null
-  }
-}
-
-const rewriteChatImagePath = (rawPath: string) =>
-  rawPath.replace(new RegExp(`^${escapeRegex(CHAT_IMAGE_PUBLIC_PATH)}`), '')
-
-const chatImageRootResolved = path.resolve(CHAT_IMAGE_STORAGE_ROOT)
-
-const CHAT_IMAGE_CACHE_CONTROL_CTX_KEY = '__chatImageCacheControl'
-
-app.use(`${CHAT_IMAGE_PUBLIC_PATH}/*`, async (c, next) => {
-  if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
-    return next()
-  }
-  const ifModifiedSince = !c.req.header('range') ? c.req.header('if-modified-since') : undefined
-  if (ifModifiedSince) {
-    const imsMs = Date.parse(ifModifiedSince)
-    const decoded = Number.isFinite(imsMs) ? tryDecodeStaticPath(c.req.path) : null
-    const rel = decoded ? rewriteChatImagePath(decoded).replace(/^\/+/, '') : ''
-    if (rel) {
-      const targetPath = path.resolve(chatImageRootResolved, rel)
-      if (targetPath === chatImageRootResolved || targetPath.startsWith(chatImageRootResolved + path.sep)) {
-        try {
-          const stats = statSync(targetPath)
-          if (stats.isFile()) {
-            const lastModifiedSecMs = Math.floor(stats.mtimeMs / 1000) * 1000
-            if (imsMs >= lastModifiedSecMs) {
-              c.header('Last-Modified', stats.mtime.toUTCString())
-              const cacheControl = resolveChatImageCacheControl(targetPath)
-              if (cacheControl) {
-                c.header('Cache-Control', cacheControl)
-              }
-              return c.body(null, 304)
-            }
-          }
-        } catch {
-          // 文件不存在或不可读时交由 serveStatic 正常处理
-        }
-      }
-    }
-  }
-
-  await next()
-
-  // @hono/node-server 的 serveStatic 在 c.body() 创建 Response 之后才调用 onFound，
-  // 若仅在 onFound 中调 c.header() 会落入 #preparedHeaders 而无法写入已创建的 result.headers；
-  // 因此在 onFound 标记策略后，由外层中间件在响应返回后补写到最终 c.res。
-  const cacheControl = c.get(CHAT_IMAGE_CACHE_CONTROL_CTX_KEY as any) as string | undefined
-  if (
-    cacheControl &&
-    (c.res.status === 200 || c.res.status === 206) &&
-    !c.res.headers.has('Cache-Control')
-  ) {
-    c.header('Cache-Control', cacheControl)
-  }
-})
-
-app.use(
-  `${CHAT_IMAGE_PUBLIC_PATH}/*`,
-  serveStatic({
-    root: CHAT_IMAGE_STORAGE_ROOT,
-    rewriteRequestPath: rewriteChatImagePath,
-    onFound: (servedPath, c) => {
-      // 头像与聊天附件/生成图/Battle 图均带唯一 UUID 文件名，内容更新会更换路径，可安全使用 immutable 缓存。
-      const cacheControl = resolveChatImageCacheControl(servedPath)
-      if (cacheControl) {
-        c.set(CHAT_IMAGE_CACHE_CONTROL_CTX_KEY as any, cacheControl)
-      }
-    },
-  }),
-);
+app.use('*', compressHttpResponses);
+app.route('/', createChatImageStaticApp(CHAT_IMAGE_STORAGE_ROOT, CHAT_IMAGE_PUBLIC_PATH));
 
 // API路由
 app.route('/api/auth', createAuthApi({ config: appContext.config, authService: container.authService }));

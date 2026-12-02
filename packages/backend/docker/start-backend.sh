@@ -166,15 +166,10 @@ run_prisma_generate() {
 
 prisma_client_ready() {
   node -e '
-    const fs = require("node:fs");
-    const path = require("node:path");
-    const { createRequire } = require("node:module");
     try {
-      const appReq = createRequire(path.join(process.cwd(), "package.json"));
-      const prismaClientEntry = appReq.resolve("@prisma/client");
-      const clientReq = createRequire(prismaClientEntry);
-      const generatedEntry = clientReq.resolve(".prisma/client");
-      if (!fs.existsSync(generatedEntry)) process.exit(1);
+      const { PrismaClient } = require("@prisma/client");
+      // The installation stub resolves but throws until prisma generate succeeds.
+      new PrismaClient();
     } catch {
       process.exit(1);
     }

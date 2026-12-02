@@ -41,8 +41,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { Hono } from 'hono'
-import { compress, COMPRESSIBLE_CONTENT_TYPE_REGEX } from 'hono/compress'
-import { serveStatic } from '@hono/node-server/serve-static'
+import { compressHttpResponses, createChatImageStaticApp } from '../../middleware/static-http'
 import { createAuthApi } from '../auth'
 import { createConnectionsApi } from '../connections'
 import { createSecretVaultApi } from '../secret-vault'
@@ -167,15 +166,7 @@ describe('sensitive API Cache-Control, SSE headers, and connection delete cache 
     })
 
     const root = new Hono()
-    root.use(
-      '*',
-      compress({
-        contentTypeFilter: (contentType) =>
-          Boolean(contentType) &&
-          !/^\s*text\/event-stream(?:[;\s]|$)/i.test(contentType) &&
-          COMPRESSIBLE_CONTENT_TYPE_REGEX.test(contentType),
-      }),
-    )
+    root.use('*', compressHttpResponses)
     root.get('/large-json', (c) => c.json({ data: 'a'.repeat(2048) }))
     root.route('/v1', createOpenAICompatApi({ modelResolverService: resolver, fetchImpl }))
 
@@ -205,89 +196,66 @@ describe('sensitive API Cache-Control, SSE headers, and connection delete cache 
   it('serves profiles as public immutable, UUID chat/generated/battle images as private immutable, and negotiates 304 on If-Modified-Since', async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aichat-static-cache-'))
     try {
+      const root = path.join(tmpRoot, 'profiles')
       const profileRel = 'profiles/2026/12/02/1-12345678-1234-1234-1234-1234567890ab.png'
       const generatedRel = 'generated/2026/12/02/1-2-0-12345678-1234-1234-1234-1234567890ab.png'
       const attachmentRel = '2026/12/02/1-2-12345678-1234-1234-1234-1234567890ab.png'
-      for (const rel of [profileRel, generatedRel, attachmentRel]) {
-        const abs = path.join(tmpRoot, rel)
+      const battleRel = 'battle/2026/12/02/1-12345678-1234-1234-1234-1234567890ab.png'
+      for (const rel of [profileRel, generatedRel, attachmentRel, battleRel]) {
+        const abs = path.join(root, rel)
         fs.mkdirSync(path.dirname(abs), { recursive: true })
         fs.writeFileSync(abs, Buffer.from([137, 80, 78, 71]))
       }
 
-      const uuidRegex = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
-      const resolveCacheControl = (servedPath: string): string | null => {
-        const normalized = servedPath.replace(/\\/g, '/')
-        if (/(^|\/)profiles\//.test(normalized)) {
-          return 'public, max-age=604800, immutable'
-        }
-        if (
-          /(^|\/)(?:generated|battle)\//.test(normalized) ||
-          /\b\d{4}\/\d{2}\/\d{2}\//.test(normalized) ||
-          uuidRegex.test(normalized)
-        ) {
-          return 'private, max-age=604800, immutable'
-        }
-        return null
-      }
-
       const app = new Hono()
-      const rootResolved = path.resolve(tmpRoot)
-      const ctxKey = '__chatImageCacheControl'
-      app.use('/chat-images/*', async (c, next) => {
-        if (c.req.method !== 'GET' && c.req.method !== 'HEAD') return next()
-        const ims = !c.req.header('range') ? c.req.header('if-modified-since') : undefined
-        if (ims) {
-          const imsMs = Date.parse(ims)
-          if (Number.isFinite(imsMs)) {
-            const rel = c.req.path.replace(/^\/chat-images\//, '')
-            const target = path.resolve(rootResolved, rel)
-            const stats = fs.statSync(target)
-            const mtimeSecMs = Math.floor(stats.mtimeMs / 1000) * 1000
-            if (imsMs >= mtimeSecMs) {
-              c.header('Last-Modified', stats.mtime.toUTCString())
-              const cc = resolveCacheControl(target)
-              if (cc) c.header('Cache-Control', cc)
-              return c.body(null, 304)
-            }
-          }
-        }
-        await next()
-        const cc = c.get(ctxKey as any) as string | undefined
-        if (cc && (c.res.status === 200 || c.res.status === 206) && !c.res.headers.has('Cache-Control')) {
-          c.header('Cache-Control', cc)
-        }
-      })
-      app.use(
-        '/chat-images/*',
-        serveStatic({
-          root: tmpRoot,
-          rewriteRequestPath: (p) => p.replace(/^\/chat-images/, ''),
-          onFound: (servedPath, c) => {
-            const cc = resolveCacheControl(servedPath)
-            if (cc) c.set(ctxKey as any, cc)
-          },
-        }),
-      )
+      app.use('*', compressHttpResponses)
+      app.route('/', createChatImageStaticApp(root, '/chat-images'))
 
       const profRes = await app.request(`http://localhost/chat-images/${profileRel}`)
       expect(profRes.status).toBe(200)
       expect(profRes.headers.get('Cache-Control')).toBe('public, max-age=604800, immutable')
+      await profRes.arrayBuffer()
 
       const genRes = await app.request(`http://localhost/chat-images/${generatedRel}`)
       expect(genRes.status).toBe(200)
       expect(genRes.headers.get('Cache-Control')).toBe('private, max-age=604800, immutable')
       const lastModified = genRes.headers.get('Last-Modified')
       expect(lastModified).toBeTruthy()
+      await genRes.arrayBuffer()
 
       const attRes = await app.request(`http://localhost/chat-images/${attachmentRel}`)
       expect(attRes.status).toBe(200)
       expect(attRes.headers.get('Cache-Control')).toBe('private, max-age=604800, immutable')
+      await attRes.arrayBuffer()
+
+      const battleRes = await app.request(`http://localhost/chat-images/${battleRel}`)
+      expect(battleRes.status).toBe(200)
+      expect(battleRes.headers.get('Cache-Control')).toBe('private, max-age=604800, immutable')
+      await battleRes.arrayBuffer()
 
       const notModified = await app.request(`http://localhost/chat-images/${generatedRel}`, {
         headers: { 'If-Modified-Since': lastModified! },
       })
       expect(notModified.status).toBe(304)
       expect(notModified.headers.get('Cache-Control')).toBe('private, max-age=604800, immutable')
+      expect(notModified.headers.get('Content-Length')).toBeNull()
+      expect(notModified.body).toBeNull()
+
+      const changed = await app.request(`http://localhost/chat-images/${generatedRel}`, {
+        headers: { 'If-Modified-Since': lastModified!, 'If-None-Match': '"another-version"' },
+      })
+      expect(changed.status).toBe(200)
+      expect((await changed.arrayBuffer()).byteLength).toBe(4)
+      const head = await app.request(`http://localhost/chat-images/${generatedRel}`, { method: 'HEAD' })
+      expect(head.headers.get('Last-Modified')).toBe(lastModified)
+      expect(head.headers.get('Cache-Control')).toBe('private, max-age=604800, immutable')
+      const ranged = await app.request(`http://localhost/chat-images/${generatedRel}`, {
+        headers: { Range: 'bytes=0-1' },
+      })
+      expect(ranged.status).toBe(206)
+      expect(ranged.headers.get('Cache-Control')).toBe('private, max-age=604800, immutable')
+      expect(ranged.headers.get('Content-Range')).toBe('bytes 0-1/4')
+      expect(new Uint8Array(await ranged.arrayBuffer())).toEqual(Uint8Array.of(137, 80))
 
       const missing = await app.request('http://localhost/chat-images/generated/missing-uuid.png')
       expect(missing.status).toBe(404)
