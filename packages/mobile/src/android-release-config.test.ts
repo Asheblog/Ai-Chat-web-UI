@@ -316,10 +316,7 @@ describe("双端构建与发布配置", () => {
     expect(output).toContain("spawn-ok");
   });
 
-  it("Release 发布步骤以“产物 + 校验”成组维护，绝不交叉覆盖", () => {
-    if (!hasBash()) {
-      return;
-    }
+  it.skipIf(!hasBash())("Release 发布步骤以“产物 + 校验”成组维护，绝不交叉覆盖", ({ onTestFinished }) => {
     const crypto = require("node:crypto");
     const fs = require("node:fs");
     const os = require("node:os");
@@ -329,6 +326,7 @@ describe("双端构建与发布配置", () => {
     const script = readWorkflowStepScript("Verify assets and publish GitHub Release");
     const repoRoot = findRepoRoot();
     const work = fs.mkdtempSync(path.join(os.tmpdir(), "aichat-publish-step-"));
+    onTestFinished(() => fs.rmSync(work, { recursive: true, force: true }));
     const binDir = path.join(work, "bin");
     const scriptsDir = path.join(work, "scripts");
     const store = path.join(work, "remote");
@@ -356,6 +354,7 @@ describe("双端构建与发布配置", () => {
     const dmg = "aichat-desktop-" + version + "-mac-arm64.dmg";
     const apk = "aichat-mobile-" + version + "-android.apk";
     const ipa = "aichat-mobile-" + version + "-ios-unsigned.ipa";
+    const platforms = [exe, dmg, apk, ipa];
     fs.writeFileSync(
       path.join(work, "CHANGELOG.md"),
       `# 更新日志\n\n## v${version} · 2026-12-02\n\n- 统一合页发布回归测试\n`,
@@ -364,6 +363,7 @@ describe("双端构建与发布配置", () => {
 
     const stubGh = [
       "#!/usr/bin/env bash",
+      "set -e",
       'echo "gh $*" >> "$GH_LOG"',
       'case "$1 $2" in',
       '  "release view")',
@@ -375,10 +375,11 @@ describe("双端构建与发布配置", () => {
       "    exit 0 ;;",
       '  "release create")',
       '    printf "1" > "$REMOTE_EXISTS_FILE"',
-      '    case "$*" in',
-      '      *--draft*) printf "true\\n" > "$REMOTE_DRAFT_FILE" ;;',
-      '      *) printf "false\\n" > "$REMOTE_DRAFT_FILE" ;;',
-      "    esac",
+      '    draft=false',
+      '    for arg in "$@"; do',
+      '      case "$arg" in --draft|--draft=true) draft=true ;; esac',
+      "    done",
+      '    printf "%s\\n" "$draft" > "$REMOTE_DRAFT_FILE"',
       "    exit 0 ;;",
       '  "release edit")',
       '    case "$*" in',
@@ -391,7 +392,9 @@ describe("双端构建与发布配置", () => {
       '    for file in "$@"; do',
       '      name="$(basename "$file")"',
       '      cp "$file" "$REMOTE_STORE/$name"',
-      '      printf "%s\\n" "$name" >> "$REMOTE_ASSETS"',
+      '      if [ "$name" != "$UNLISTED_ASSET" ]; then',
+      '        printf "%s\\n" "$name" >> "$REMOTE_ASSETS"',
+      "      fi",
       '      echo "uploaded $name" >> "$GH_LOG"',
       "    done",
       "    exit 0 ;;",
@@ -407,7 +410,8 @@ describe("双端构建与发布配置", () => {
       '    cp "$REMOTE_STORE/$pattern" "$dir/$pattern"',
       "    exit 0 ;;",
       "esac",
-      "exit 0",
+      'echo "unexpected gh command: $*" >&2',
+      "exit 2",
       "",
     ].join("\n");
     fs.writeFileSync(path.join(binDir, "gh"), stubGh);
@@ -417,14 +421,14 @@ describe("双端构建与发布配置", () => {
       fs.rmSync(store, { recursive: true, force: true });
       fs.mkdirSync(store, { recursive: true });
       fs.writeFileSync(assetsList, "", "utf8");
-      fs.writeFileSync(ghLog, "", "utf8");
     };
     const digestOf = (content: string) => crypto.createHash("sha256").update(content).digest("hex");
+    const checksumLine = (name: string, content: string) => digestOf(content) + "  " + name + "\n";
     const writeLocal = (name: string, content: string) => {
       fs.writeFileSync(path.join(releaseAssets, name), content, "utf8");
       fs.writeFileSync(
         path.join(releaseAssets, name + ".sha256"),
-        digestOf(content) + "  " + name + "\n",
+        checksumLine(name, content),
         "utf8",
       );
     };
@@ -435,15 +439,15 @@ describe("双端构建与发布配置", () => {
     const publishChecksum = (name: string, content: string) => {
       fs.writeFileSync(
         path.join(store, name + ".sha256"),
-        digestOf(content) + "  " + name + "\n",
+        checksumLine(name, content),
         "utf8",
       );
       fs.appendFileSync(assetsList, name + ".sha256\n");
     };
-    const runPublish = (releaseExists: boolean, releaseDraft = false) => {
+    const runPublish = (state: "missing" | "draft" | "published", unlistedAsset = "") => {
       fs.writeFileSync(ghLog, "", "utf8");
-      fs.writeFileSync(remoteExistsFile, releaseExists ? "1" : "0", "utf8");
-      fs.writeFileSync(remoteDraftFile, releaseDraft ? "true\n" : "false\n", "utf8");
+      fs.writeFileSync(remoteExistsFile, state === "missing" ? "0" : "1", "utf8");
+      fs.writeFileSync(remoteDraftFile, state === "draft" ? "true\n" : "false\n", "utf8");
       const result = spawnSync("bash", [path.join(work, "publish.sh")], {
         cwd: work,
         env: {
@@ -454,22 +458,24 @@ describe("双端构建与发布配置", () => {
           REMOTE_DRAFT_FILE: remoteDraftFile,
           REMOTE_STORE: store,
           REMOTE_ASSETS: assetsList,
+          UNLISTED_ASSET: unlistedAsset,
           TAG: "v" + version,
           VERSION: version,
         },
       });
-      const log = fs.readFileSync(ghLog, "utf8");
+      const log: string = fs.readFileSync(ghLog, "utf8");
       return {
         status: result.status,
         stdout: String(result.stdout ?? ""),
         stderr: String(result.stderr ?? ""),
+        draft: fs.readFileSync(remoteDraftFile, "utf8").trim(),
         log,
+        logLines: log.split(/\r?\n/),
       };
     };
     const formatRun = (run: ReturnType<typeof runPublish>) =>
       `stderr:\n${run.stderr}\nstdout:\n${run.stdout}\nlog:\n${run.log}`;
-    const uploads = (log: string) =>
-      log.split(/\r?\n/).filter((line) => line.startsWith("uploaded "));
+    const uploads = (lines: string[]) => lines.filter((line) => line.startsWith("uploaded "));
 
     resetRemote();
     writeLocal(exe, "new-exe");
@@ -477,18 +483,19 @@ describe("双端构建与发布配置", () => {
     writeLocal(apk, "new-apk");
     writeLocal(ipa, "new-ipa");
 
-    const fresh = runPublish(false);
+    const fresh = runPublish("missing");
     expect(fresh.status, formatRun(fresh)).toBe(0);
-    expect(fresh.log).toContain("release create");
-    expect(fresh.log).toContain("--draft");
-    expect(fresh.log).toContain("release edit");
-    expect(fresh.log).toContain("--draft=false");
-    expect(fresh.log).toContain("--notes-file release-notes.md");
-    expect(fresh.log).toContain("--title AIChat v" + version);
-    for (const name of [exe, dmg, apk, ipa]) {
-      expect(fresh.log).toContain("uploaded " + name);
-      expect(fresh.log).toContain("uploaded " + name + ".sha256");
-    }
+    const create = fresh.logLines.findIndex((line) => line.startsWith("gh release create "));
+    const publish = fresh.logLines.findIndex((line) => line.startsWith("gh release edit "));
+    expect(create, formatRun(fresh)).toBeGreaterThanOrEqual(0);
+    expect(fresh.logLines[create].split(" ")).toContain("--draft");
+    expect(fresh.logLines[create]).toContain("--notes-file release-notes.md");
+    expect(fresh.logLines[create]).toContain("--title AIChat v" + version);
+    expect(publish, formatRun(fresh)).toBeGreaterThan(create);
+    expect(uploads(fresh.logLines.slice(create + 1, publish)).sort()).toEqual(
+      platforms.flatMap((name) => ["uploaded " + name, "uploaded " + name + ".sha256"]).sort(),
+    );
+    expect(fresh.draft).toBe("false");
     const generatedNotes = fs.readFileSync(path.join(work, "release-notes.md"), "utf8");
     expect(generatedNotes).toContain("统一合页发布回归测试");
     expect(generatedNotes).toContain(exe);
@@ -496,15 +503,24 @@ describe("双端构建与发布配置", () => {
     expect(generatedNotes).toContain(apk);
     expect(generatedNotes).toContain(ipa);
 
+    // 上传命令成功，但远端草稿仍未列出全部资产：拒绝公开。
     resetRemote();
-    for (const name of [exe, dmg, apk, ipa]) {
+    const incompleteDraft = runPublish("missing", ipa + ".sha256");
+    expect(incompleteDraft.status, formatRun(incompleteDraft)).toBe(1);
+    expect(incompleteDraft.stdout).toContain(`草稿缺少 ${ipa} 或对应的校验文件，拒绝公开`);
+    expect(incompleteDraft.log).not.toContain("release edit");
+    expect(incompleteDraft.draft).toBe("true");
+
+    resetRemote();
+    for (const name of platforms) {
       fs.copyFileSync(path.join(releaseAssets, name), path.join(store, name));
       fs.copyFileSync(path.join(releaseAssets, name + ".sha256"), path.join(store, name + ".sha256"));
       fs.appendFileSync(assetsList, name + "\n" + name + ".sha256\n");
     }
-    const untouched = runPublish(true);
+    const untouched = runPublish("published");
     expect(untouched.status, formatRun(untouched)).toBe(0);
-    expect(uploads(untouched.log)).toEqual([]);
+    expect(uploads(untouched.logLines)).toEqual([]);
+    expect(untouched.log).not.toContain("release edit");
 
     // 只有已发布产物：按已发布字节补校验，绝不把新产物绑到旧校验上。
     resetRemote();
@@ -514,15 +530,15 @@ describe("双端构建与发布配置", () => {
       fs.appendFileSync(assetsList, name + "\n" + name + ".sha256\n");
     }
     publishFile(apk, "published-apk-bytes");
-    const artifactOnly = runPublish(true, true);
+    const artifactOnly = runPublish("draft");
     expect(artifactOnly.status, formatRun(artifactOnly)).toBe(0);
     expect(artifactOnly.log).toContain("gh release download");
-    expect(artifactOnly.log).toContain("--draft=false");
+    expect(artifactOnly.draft).toBe("false");
     expect(fs.readFileSync(path.join(store, apk), "utf8")).toBe("published-apk-bytes");
     expect(fs.readFileSync(path.join(store, apk + ".sha256"), "utf8").split(" ")[0]).toBe(
       digestOf("published-apk-bytes"),
     );
-    expect(uploads(artifactOnly.log)).toEqual([
+    expect(uploads(artifactOnly.logLines)).toEqual([
       "uploaded " + apk + ".sha256",
       "uploaded " + ipa,
       "uploaded " + ipa + ".sha256",
@@ -539,9 +555,9 @@ describe("双端构建与发布配置", () => {
     publishChecksum(apk, "published-apk-bytes");
     publishChecksum(ipa, "published-ipa-bytes");
     writeLocal(ipa, "published-ipa-bytes");
-    const shaOnlyMatch = runPublish(true);
+    const shaOnlyMatch = runPublish("published");
     expect(shaOnlyMatch.status, formatRun(shaOnlyMatch)).toBe(0);
-    expect(uploads(shaOnlyMatch.log)).toEqual(["uploaded " + ipa]);
+    expect(uploads(shaOnlyMatch.logLines)).toEqual(["uploaded " + ipa]);
     expect(fs.readFileSync(path.join(store, ipa + ".sha256"), "utf8").split(" ")[0]).toBe(
       digestOf("published-ipa-bytes"),
     );
@@ -557,15 +573,21 @@ describe("双端构建与发布配置", () => {
     publishChecksum(apk, "published-apk-bytes");
     publishChecksum(ipa, "published-ipa-bytes");
     writeLocal(ipa, "different-ipa-bytes");
-    const shaOnlyMismatch = runPublish(true, true);
-    expect(shaOnlyMismatch.status).not.toBe(0);
+    const shaOnlyMismatch = runPublish("draft");
+    expect(shaOnlyMismatch.status, formatRun(shaOnlyMismatch)).toBe(1);
     expect(shaOnlyMismatch.stdout).toContain("拒绝上传");
     expect(fs.existsSync(path.join(store, ipa))).toBe(false);
-    expect(uploads(shaOnlyMismatch.log)).toEqual([]);
+    expect(uploads(shaOnlyMismatch.logLines)).toEqual([]);
     expect(shaOnlyMismatch.log).not.toContain("release edit");
+    expect(shaOnlyMismatch.draft).toBe("true");
 
-    fs.rmSync(work, { recursive: true, force: true });
-  }, 20_000);
+    // 本次产物与随附校验不匹配：连 GitHub Release 都不查询。
+    fs.writeFileSync(path.join(releaseAssets, ipa), "corrupt-ipa", "utf8");
+    const badLocalChecksum = runPublish("missing");
+    expect(badLocalChecksum.status, formatRun(badLocalChecksum)).toBe(1);
+    expect(badLocalChecksum.stderr).toContain("checksum mismatch for " + ipa);
+    expect(badLocalChecksum.log).toBe("");
+  }, 30_000);
 
   it("Android Share Intent 插件幂等注入 ACTION_SEND text/plain", () => {
     const baseManifest = {
