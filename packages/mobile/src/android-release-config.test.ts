@@ -423,7 +423,8 @@ describe("双端构建与发布配置", () => {
       fs.writeFileSync(assetsList, "", "utf8");
     };
     const digestOf = (content: string) => crypto.createHash("sha256").update(content).digest("hex");
-    const checksumLine = (name: string, content: string) => digestOf(content) + "  " + name + "\n";
+    const checksumLine = (name: string, content: string, uppercase = false) =>
+      (uppercase ? digestOf(content).toUpperCase() : digestOf(content)) + "  " + name + "\n";
     const writeLocal = (name: string, content: string) => {
       fs.writeFileSync(path.join(releaseAssets, name), content, "utf8");
       fs.writeFileSync(
@@ -436,10 +437,10 @@ describe("双端构建与发布配置", () => {
       fs.writeFileSync(path.join(store, name), content, "utf8");
       fs.appendFileSync(assetsList, name + "\n");
     };
-    const publishChecksum = (name: string, content: string) => {
+    const publishChecksum = (name: string, content: string, uppercase = false) => {
       fs.writeFileSync(
         path.join(store, name + ".sha256"),
-        checksumLine(name, content),
+        checksumLine(name, content, uppercase),
         "utf8",
       );
       fs.appendFileSync(assetsList, name + ".sha256\n");
@@ -485,6 +486,7 @@ describe("双端构建与发布配置", () => {
 
     const fresh = runPublish("missing");
     expect(fresh.status, formatRun(fresh)).toBe(0);
+    expect(fresh.stderr, formatRun(fresh)).toBe("");
     const create = fresh.logLines.findIndex((line) => line.startsWith("gh release create "));
     const publish = fresh.logLines.findIndex((line) => line.startsWith("gh release edit "));
     expect(create, formatRun(fresh)).toBeGreaterThanOrEqual(0);
@@ -492,7 +494,7 @@ describe("双端构建与发布配置", () => {
     expect(fresh.logLines[create]).toContain("--notes-file release-notes.md");
     expect(fresh.logLines[create]).toContain("--title AIChat v" + version);
     expect(publish, formatRun(fresh)).toBeGreaterThan(create);
-    expect(uploads(fresh.logLines.slice(create + 1, publish)).sort()).toEqual(
+    expect(uploads(fresh.logLines.slice(create + 1, publish)).sort(), formatRun(fresh)).toEqual(
       platforms.flatMap((name) => ["uploaded " + name, "uploaded " + name + ".sha256"]).sort(),
     );
     expect(fresh.draft).toBe("false");
@@ -519,7 +521,8 @@ describe("双端构建与发布配置", () => {
     }
     const untouched = runPublish("published");
     expect(untouched.status, formatRun(untouched)).toBe(0);
-    expect(uploads(untouched.logLines)).toEqual([]);
+    expect(untouched.stderr, formatRun(untouched)).toBe("");
+    expect(uploads(untouched.logLines), formatRun(untouched)).toEqual([]);
     expect(untouched.log).not.toContain("release edit");
 
     // 只有已发布产物：按已发布字节补校验，绝不把新产物绑到旧校验上。
@@ -532,35 +535,42 @@ describe("双端构建与发布配置", () => {
     publishFile(apk, "published-apk-bytes");
     const artifactOnly = runPublish("draft");
     expect(artifactOnly.status, formatRun(artifactOnly)).toBe(0);
+    expect(artifactOnly.stderr, formatRun(artifactOnly)).toBe("");
     expect(artifactOnly.log).toContain("gh release download");
     expect(artifactOnly.draft).toBe("false");
     expect(fs.readFileSync(path.join(store, apk), "utf8")).toBe("published-apk-bytes");
     expect(fs.readFileSync(path.join(store, apk + ".sha256"), "utf8").split(" ")[0]).toBe(
       digestOf("published-apk-bytes"),
     );
-    expect(uploads(artifactOnly.logLines)).toEqual([
+    expect(uploads(artifactOnly.logLines), formatRun(artifactOnly)).toEqual([
       "uploaded " + apk + ".sha256",
       "uploaded " + ipa,
       "uploaded " + ipa + ".sha256",
     ]);
 
-    // 只有已发布校验：待上传产物必须与历史 checksum 一致。
-    resetRemote();
-    for (const name of [exe, dmg]) {
-      fs.copyFileSync(path.join(releaseAssets, name), path.join(store, name));
-      fs.copyFileSync(path.join(releaseAssets, name + ".sha256"), path.join(store, name + ".sha256"));
-      fs.appendFileSync(assetsList, name + "\n" + name + ".sha256\n");
+    // 只有已发布校验（含大小写十六进制）：待上传产物必须与历史 checksum 一致。
+    for (const uppercase of [false, true]) {
+      resetRemote();
+      for (const name of [exe, dmg]) {
+        fs.copyFileSync(path.join(releaseAssets, name), path.join(store, name));
+        fs.copyFileSync(
+          path.join(releaseAssets, name + ".sha256"),
+          path.join(store, name + ".sha256"),
+        );
+        fs.appendFileSync(assetsList, name + "\n" + name + ".sha256\n");
+      }
+      publishFile(apk, "published-apk-bytes");
+      publishChecksum(apk, "published-apk-bytes");
+      publishChecksum(ipa, "published-ipa-bytes", uppercase);
+      writeLocal(ipa, "published-ipa-bytes");
+      const shaOnlyMatch = runPublish("published");
+      expect(shaOnlyMatch.status, formatRun(shaOnlyMatch)).toBe(0);
+      expect(shaOnlyMatch.stderr, formatRun(shaOnlyMatch)).toBe("");
+      expect(uploads(shaOnlyMatch.logLines), formatRun(shaOnlyMatch)).toEqual(["uploaded " + ipa]);
+      expect(fs.readFileSync(path.join(store, ipa + ".sha256"), "utf8").split(" ")[0]).toBe(
+        uppercase ? digestOf("published-ipa-bytes").toUpperCase() : digestOf("published-ipa-bytes"),
+      );
     }
-    publishFile(apk, "published-apk-bytes");
-    publishChecksum(apk, "published-apk-bytes");
-    publishChecksum(ipa, "published-ipa-bytes");
-    writeLocal(ipa, "published-ipa-bytes");
-    const shaOnlyMatch = runPublish("published");
-    expect(shaOnlyMatch.status, formatRun(shaOnlyMatch)).toBe(0);
-    expect(uploads(shaOnlyMatch.logLines)).toEqual(["uploaded " + ipa]);
-    expect(fs.readFileSync(path.join(store, ipa + ".sha256"), "utf8").split(" ")[0]).toBe(
-      digestOf("published-ipa-bytes"),
-    );
 
     // 只有已发布校验且产物不匹配：fail closed，不上传任何不匹配产物，也不放行草稿发布。
     resetRemote();

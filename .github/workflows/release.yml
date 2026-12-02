@@ -495,6 +495,13 @@ jobs:
             done <<< "$existing_assets"
             return 1
           }
+          file_sha256() {
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$1"
+            else
+              shasum -a 256 "$1"
+            fi
+          }
           sync_platform() (
             local artifact="$1"
             local name checksum dir expected published digest
@@ -513,18 +520,18 @@ jobs:
             fi
 
             dir="$(mktemp -d)"
-            trap 'rm -f -- "$dir/$name" "$dir/$checksum"; rmdir -- "$dir"' EXIT
+            trap 'rc=$?; rm -f -- "$dir/$name" "$dir/$checksum" || true; rmdir -- "$dir" || true; exit "$rc"' EXIT
             if has_asset "$name"; then
               gh release download "$TAG" --pattern "$name" --dir "$dir"
-              ( cd "$dir" && sha256sum "$name" > "$checksum" )
+              ( cd "$dir" && file_sha256 "$name" > "$checksum" )
               gh release upload "$TAG" "$dir/$checksum"
             else
               gh release download "$TAG" --pattern "$checksum" --dir "$dir"
-              expected="$(sha256sum "$artifact")"
+              expected="$(file_sha256 "$artifact")"
               published="$(cat "$dir/$checksum")"
               published="${published%$'\r'}"
-              digest="${published:0:64}"
-              if [[ "${digest,,}" != "${expected%% *}" ||
+              digest="$(printf '%s' "${published:0:64}" | tr '[:upper:]' '[:lower:]')"
+              if [[ "$digest" != "${expected%% *}" ||
                     ( "${published:64}" != "  ${name}" && "${published:64}" != " *${name}" ) ]]; then
                 echo "::error::${TAG} 的 ${checksum} 与本次构建的 ${name} 不匹配，拒绝上传"
                 return 1
