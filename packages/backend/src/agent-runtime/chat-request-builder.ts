@@ -148,22 +148,16 @@ export class ChatRequestBuilder {
     const personalPrompt = (params.personalPrompt || '').toString().trim()
     const sessionPrompt = (params.session as any).systemPrompt
     const sessionPromptNormalized = typeof sessionPrompt === 'string' ? sessionPrompt.trim() : ''
-    // 角色层：会话自定义 → 全局 chat_system_prompt → 内置默认
-    // 动态时间占位符在替换前连同日期标签一起移除：当前时间只追加到最后一条用户消息，
-    // system prompt 保持逐轮稳定（前缀缓存）；用户手写的字面日期不受影响。
-    const sessionPromptTemplated = this.applyPromptTemplate(
-      this.stripDynamicTimePlaceholders(sessionPromptNormalized),
+    // 角色层：会话自定义 → 全局 chat_system_prompt → 内置默认。
+    // 先按已 trim 的原始模板选层，再做动态时间清理：占位符清理只影响选中层的内容，
+    // 清理后为空时保持“该层胜出但无 system prompt”，不回退到下一层（与原行为一致）。
+    // 当前时间只追加到最后一条用户消息，system prompt 保持逐轮稳定（前缀缓存）。
+    const primaryTemplate =
+      sessionPromptNormalized || globalPrompt || this.defaultSessionPromptTemplate
+    const primaryPrompt = this.applyPromptTemplate(
+      this.stripDynamicTimePlaceholders(primaryTemplate),
       templateVariables,
     )
-    const globalPromptTemplated = this.applyPromptTemplate(
-      this.stripDynamicTimePlaceholders(globalPrompt),
-      templateVariables,
-    )
-    const defaultPromptTemplated = this.applyPromptTemplate(
-      this.stripDynamicTimePlaceholders(this.defaultSessionPromptTemplate),
-      templateVariables,
-    )
-    const primaryPrompt = sessionPromptTemplated || globalPromptTemplated || defaultPromptTemplated
     if (primaryPrompt) {
       systemPrompts.push({ role: 'system', content: primaryPrompt })
     }
@@ -668,7 +662,7 @@ export class ChatRequestBuilder {
   private stripDynamicTimePlaceholders(template: string): string {
     if (!template) return ''
     let result = template
-    for (const placeholder of ['day\\s*time', 'localTime']) {
+    for (const placeholder of ['day\\s+time', 'localTime']) {
       const placeholderPattern = `\\{\\s*${placeholder}\\s*\\}`
       result = result
         .replace(

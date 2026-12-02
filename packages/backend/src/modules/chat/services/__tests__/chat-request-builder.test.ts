@@ -808,6 +808,16 @@ describe('ChatRequestBuilder prompt caching & prefix stability', () => {
     expect(systemMessages[1].content).toContain('2027-01-15 08:30')
   })
 
+  it('selects the role layer before dynamic-time cleanup and never falls back to global', async () => {
+    const prepared = await prepareWith({
+      settings: [{ key: 'chat_system_prompt', value: '全局角色：请用英文回答' }],
+      session: { ...baseSession, systemPrompt: '今天日期是 {day time}' },
+    })
+    const systemMessages = prepared.messagesPayload.filter((msg: any) => msg.role === 'system')
+    expect(systemMessages.some((msg: any) => String(msg.content).includes('全局角色'))).toBe(false)
+    expect(systemMessages.some((msg: any) => String(msg.content).includes('今天日期是'))).toBe(false)
+  })
+
   it('removes dynamic time placeholders without touching hand-written timestamps with UTC offsets', async () => {
     const prepared = await prepareWith({
       session: {
