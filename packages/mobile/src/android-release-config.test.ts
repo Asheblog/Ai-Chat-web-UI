@@ -316,13 +316,18 @@ describe("双端构建与发布配置", () => {
     expect(output).toContain("spawn-ok");
   });
 
-  it.skipIf(!hasBash())("Release 发布步骤以“产物 + 校验”成组维护，绝不交叉覆盖", ({ onTestFinished }) => {
+  it.skipIf(process.platform !== "darwin" && !hasBash())("Release 发布步骤以“产物 + 校验”成组维护，绝不交叉覆盖", ({ onTestFinished }) => {
     const crypto = require("node:crypto");
     const fs = require("node:fs");
     const os = require("node:os");
     const path = require("node:path");
     const { spawnSync } = require("node:child_process");
 
+    // 发布 job 在 Linux，iOS 测试仍需覆盖 macOS 自带的 Bash。
+    const bash = process.platform === "darwin" ? "/bin/bash" : "bash";
+    const publishEnv = { ...process.env };
+    // 夹具不访问网络；避免继承 Node 代理开关并把启动警告混进脚本 stderr。
+    delete publishEnv.NODE_USE_ENV_PROXY;
     const script = readWorkflowStepScript("Verify assets and publish GitHub Release");
     const repoRoot = findRepoRoot();
     const work = fs.mkdtempSync(path.join(os.tmpdir(), "aichat-publish-step-"));
@@ -347,7 +352,6 @@ describe("双端构建与发布配置", () => {
       path.join(repoRoot, "scripts", "verify-release-assets.mjs"),
       path.join(scriptsDir, "verify-release-assets.mjs"),
     );
-    fs.writeFileSync(path.join(work, "publish.sh"), script + "\n");
 
     const version = "2.2.0";
     const exe = "aichat-desktop-" + version + "-win-x64.exe";
@@ -445,15 +449,19 @@ describe("双端构建与发布配置", () => {
       );
       fs.appendFileSync(assetsList, name + ".sha256\n");
     };
-    const runPublish = (state: "missing" | "draft" | "published", unlistedAsset = "") => {
+    const runPublish = (
+      state: "missing" | "draft" | "published",
+      { unlistedAsset = "", shellSetup = "" } = {},
+    ) => {
+      fs.writeFileSync(path.join(work, "publish.sh"), `${shellSetup}\n${script}\n`);
       fs.writeFileSync(ghLog, "", "utf8");
       fs.writeFileSync(remoteExistsFile, state === "missing" ? "0" : "1", "utf8");
       fs.writeFileSync(remoteDraftFile, state === "draft" ? "true\n" : "false\n", "utf8");
-      const result = spawnSync("bash", [path.join(work, "publish.sh")], {
+      const result = spawnSync(bash, [path.join(work, "publish.sh")], {
         cwd: work,
         env: {
-          ...(process.env as Record<string, string>),
-          PATH: binDir + path.delimiter + (process.env.PATH ?? ""),
+          ...publishEnv,
+          PATH: binDir + path.delimiter + (publishEnv.PATH ?? ""),
           GH_LOG: ghLog,
           REMOTE_EXISTS_FILE: remoteExistsFile,
           REMOTE_DRAFT_FILE: remoteDraftFile,
@@ -477,6 +485,26 @@ describe("双端构建与发布配置", () => {
     const formatRun = (run: ReturnType<typeof runPublish>) =>
       `stderr:\n${run.stderr}\nstdout:\n${run.stdout}\nlog:\n${run.log}`;
     const uploads = (lines: string[]) => lines.filter((line) => line.startsWith("uploaded "));
+    const shasumFixture = [
+      'const name = process.argv[1];',
+      'const bytes = require("node:fs").readFileSync(name);',
+      'const digest = require("node:crypto").createHash("sha256").update(bytes).digest("hex");',
+      'console.log(digest + "  " + name);',
+    ].join(" ");
+    const withoutSha256sum = [
+      "command() {",
+      '  if [ "$*" = "-v sha256sum" ]; then return 1; fi',
+      '  builtin command "$@"',
+      "}",
+      "sha256sum() { return 127; }",
+      // macOS 直接执行原生 shasum；其他平台的夹具不要求安装 Perl。
+      ...(process.platform === "darwin" ? [] : [
+        "shasum() {",
+        '  [ "$#" -eq 3 ] && [ "$1" = -a ] && [ "$2" = 256 ] || return 2',
+        `  node -e '${shasumFixture}' "$3"`,
+        "}",
+      ]),
+    ].join("\n");
 
     resetRemote();
     writeLocal(exe, "new-exe");
@@ -507,7 +535,7 @@ describe("双端构建与发布配置", () => {
 
     // 上传命令成功，但远端草稿仍未列出全部资产：拒绝公开。
     resetRemote();
-    const incompleteDraft = runPublish("missing", ipa + ".sha256");
+    const incompleteDraft = runPublish("missing", { unlistedAsset: ipa + ".sha256" });
     expect(incompleteDraft.status, formatRun(incompleteDraft)).toBe(1);
     expect(incompleteDraft.stdout).toContain(`草稿缺少 ${ipa} 或对应的校验文件，拒绝公开`);
     expect(incompleteDraft.log).not.toContain("release edit");
@@ -533,7 +561,7 @@ describe("双端构建与发布配置", () => {
       fs.appendFileSync(assetsList, name + "\n" + name + ".sha256\n");
     }
     publishFile(apk, "published-apk-bytes");
-    const artifactOnly = runPublish("draft");
+    const artifactOnly = runPublish("draft", { shellSetup: withoutSha256sum });
     expect(artifactOnly.status, formatRun(artifactOnly)).toBe(0);
     expect(artifactOnly.stderr, formatRun(artifactOnly)).toBe("");
     expect(artifactOnly.log).toContain("gh release download");
@@ -563,7 +591,9 @@ describe("双端构建与发布配置", () => {
       publishChecksum(apk, "published-apk-bytes");
       publishChecksum(ipa, "published-ipa-bytes", uppercase);
       writeLocal(ipa, "published-ipa-bytes");
-      const shaOnlyMatch = runPublish("published");
+      const shaOnlyMatch = runPublish("published", {
+        shellSetup: uppercase ? withoutSha256sum : "",
+      });
       expect(shaOnlyMatch.status, formatRun(shaOnlyMatch)).toBe(0);
       expect(shaOnlyMatch.stderr, formatRun(shaOnlyMatch)).toBe("");
       expect(uploads(shaOnlyMatch.logLines), formatRun(shaOnlyMatch)).toEqual(["uploaded " + ipa]);
@@ -583,8 +613,11 @@ describe("双端构建与发布配置", () => {
     publishChecksum(apk, "published-apk-bytes");
     publishChecksum(ipa, "published-ipa-bytes");
     writeLocal(ipa, "different-ipa-bytes");
-    const shaOnlyMismatch = runPublish("draft");
+    const shaOnlyMismatch = runPublish("draft", {
+      shellSetup: 'rmdir() { command rmdir "$@"; echo "fixture: rmdir failed" >&2; return 74; }',
+    });
     expect(shaOnlyMismatch.status, formatRun(shaOnlyMismatch)).toBe(1);
+    expect(shaOnlyMismatch.stderr).toContain("fixture: rmdir failed");
     expect(shaOnlyMismatch.stdout).toContain("拒绝上传");
     expect(fs.existsSync(path.join(store, ipa))).toBe(false);
     expect(uploads(shaOnlyMismatch.logLines)).toEqual([]);

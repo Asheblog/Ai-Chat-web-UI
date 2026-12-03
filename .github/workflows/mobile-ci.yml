@@ -183,6 +183,9 @@ jobs:
       - name: Build shared package
         run: pnpm --filter @aichat/shared build
 
+      - name: Test release publishing with macOS Bash
+        run: pnpm --filter @aichat/mobile exec vitest run src/android-release-config.test.ts
+
       - name: Build unsigned iOS IPA
         run: bash packages/mobile/scripts/build-ios-unsigned-ipa.sh
 
