@@ -116,6 +116,8 @@ export type DesktopPreferences = {
   webSearchScope: string;
   sendKeyMode: SendKeyMode;
   desktopNotifications: boolean;
+  /** 点击窗口关闭按钮时隐藏到系统托盘；退出需通过托盘右键菜单。 */
+  closeToTray: boolean;
 };
 
 export type ChatSession = {

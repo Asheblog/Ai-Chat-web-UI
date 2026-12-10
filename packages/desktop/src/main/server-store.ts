@@ -46,6 +46,7 @@ export const DEFAULT_DESKTOP_PREFERENCES: DesktopPreferences = {
   webSearchScope: "",
   sendKeyMode: "enter",
   desktopNotifications: true,
+  closeToTray: true,
 };
 
 export const DEFAULT_WINDOW_WIDTH = 1120;
@@ -231,6 +232,10 @@ export function normalizeDesktopPreferences(
       typeof record.desktopNotifications === "boolean"
         ? record.desktopNotifications
         : DEFAULT_DESKTOP_PREFERENCES.desktopNotifications,
+    closeToTray:
+      typeof record.closeToTray === "boolean"
+        ? record.closeToTray
+        : DEFAULT_DESKTOP_PREFERENCES.closeToTray,
   };
 }
 

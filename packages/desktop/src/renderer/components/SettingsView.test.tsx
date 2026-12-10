@@ -50,6 +50,7 @@ function renderSettings(options?: {
   onLogout?: () => void;
   onOpenServers?: () => void;
   onUpdatePreferences?: (patch: Partial<typeof DEFAULT_DESKTOP_PREFERENCES>) => void;
+  preferences?: typeof DEFAULT_DESKTOP_PREFERENCES;
   suspended?: boolean;
 }) {
   const mocks = createMockApiClient();
@@ -73,7 +74,7 @@ function renderSettings(options?: {
       onLogout={onLogout}
       onOpenServers={onOpenServers}
       onUpdatePreferences={onUpdatePreferences}
-      preferences={DEFAULT_DESKTOP_PREFERENCES}
+      preferences={options?.preferences ?? DEFAULT_DESKTOP_PREFERENCES}
       suspended={options?.suspended}
       user={{ id: 1, username: "alice", role: "ADMIN", status: "ACTIVE" }}
     />,
@@ -144,6 +145,11 @@ describe("SettingsView", () => {
     fireEvent.click(screen.getByRole("switch", { name: "桌面完成通知" }));
     expect(onUpdatePreferences).toHaveBeenCalledWith({ desktopNotifications: false });
 
+    const closeToTraySwitch = screen.getByRole("switch", { name: "关闭窗口时最小化到托盘" });
+    expect(closeToTraySwitch).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(closeToTraySwitch);
+    expect(onUpdatePreferences).toHaveBeenCalledWith({ closeToTray: false });
+
     // Tab 3: 对话默认
     fireEvent.click(screen.getByRole("tab", { name: "对话默认" }));
     expect(screen.getByRole("tab", { name: "对话默认" })).toHaveAttribute("aria-selected", "true");
@@ -177,6 +183,35 @@ describe("SettingsView", () => {
       "aria-selected",
       "true",
     );
+  });
+
+  it("toggles 关闭窗口时最小化到托盘 switch and reflects disabled preference", async () => {
+    const first = renderSettings();
+    const enabled = screen.getByRole("switch", { name: "关闭窗口时最小化到托盘" });
+    expect(enabled).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByText("点击关闭按钮时隐藏到任务栏托盘，右键托盘图标可彻底退出"),
+    ).toBeInTheDocument();
+    fireEvent.click(enabled);
+    expect(first.onUpdatePreferences).toHaveBeenCalledWith({ closeToTray: false });
+
+    // Flush the pending mount-time async loads before unmounting.
+    await waitFor(() => {
+      expect(first.getPersonalSettings).toHaveBeenCalledTimes(1);
+      expect(first.getAppInfo).toHaveBeenCalledTimes(1);
+    });
+    cleanup();
+
+    const second = renderSettings({
+      preferences: { ...DEFAULT_DESKTOP_PREFERENCES, closeToTray: false },
+    });
+    const disabled = screen.getByRole("switch", { name: "关闭窗口时最小化到托盘" });
+    expect(disabled).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(disabled);
+    expect(second.onUpdatePreferences).toHaveBeenCalledWith({ closeToTray: true });
+    await waitFor(() => {
+      expect(second.getAppInfo).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("blocks personal settings save on initial failure, enables after retry, and preserves drafts across tab switches", async () => {

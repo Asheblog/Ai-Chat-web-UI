@@ -16,6 +16,11 @@ import { formatAssistantName } from "../branding";
 import type { ChatMessage } from "../chat-types";
 import { ResearchPlanApprovalCard } from "../components/chat/ResearchPlanApprovalCard";
 import { RichMarkdown } from "../components/chat/RichMarkdown";
+import {
+  extractSelectableMessageText,
+  resolveSelectionColor,
+  TextSelectionModal,
+} from "../components/chat/TextSelectionModal";
 import { ActionMenuModal, type ActionMenuItem } from "../components/ui/UiPrimitives";
 import { lightTap, successTap } from "../native/haptics";
 import type { AppTheme } from "../theme/tokens";
@@ -188,6 +193,8 @@ function CompressedGroupCard({
   const { initialExpanded } = view;
   const [expanded, setExpanded] = useState(initialExpanded);
   const groupKey = message.messageGroupId ?? message.id;
+  // 压缩摘要本身就是「历史摘要」，任何状态下都应可选可复制，不再跟着展开态开关。
+  const selectionColor = resolveSelectionColor(theme);
   useEffect(() => {
     setExpanded(initialExpanded);
   }, [groupKey, initialExpanded]);
@@ -231,7 +238,8 @@ function CompressedGroupCard({
       {summary ? (
         <Text
           numberOfLines={expanded ? undefined : 3}
-          selectable={expanded}
+          selectable
+          selectionColor={selectionColor}
           style={[styles.compressedSummary, { color: theme.mutedForeground }]}
         >
           {summary}
@@ -252,7 +260,11 @@ function CompressedGroupCard({
                 {item.roleLabel}
                 {item.timeLabel ? ` · ${item.timeLabel}` : ""}
               </Text>
-              <Text selectable style={[styles.compressedItemText, { color: theme.foreground }]}>
+              <Text
+                selectable
+                selectionColor={selectionColor}
+                style={[styles.compressedItemText, { color: theme.foreground }]}
+              >
                 {item.content}
               </Text>
             </View>
@@ -280,6 +292,7 @@ export function MessageBubble({
   onResearchPlanDecision,
 }: MessageBubbleProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [selectTextOpen, setSelectTextOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -299,6 +312,9 @@ export function MessageBubble({
   const isSystem = message.role === "system";
   const isStreaming = message.streamStatus === "streaming";
   const text = contentToText(message.content);
+  // 有富消息图片时正文可能只存在 richPayload.parts 里，复制/选择都走这份合并文本。
+  const selectableText = extractSelectableMessageText(message);
+  const selectionColor = resolveSelectionColor(theme);
   const reasoning = typeof message.reasoning === "string" ? message.reasoning : "";
   const toolEvents = message.toolEvents ?? [];
   const hasTimeline =
@@ -318,8 +334,8 @@ export function MessageBubble({
       : null;
 
   const handleCopyAll = async () => {
-    if (!text) return;
-    await Clipboard.setStringAsync(text);
+    if (!selectableText) return;
+    await Clipboard.setStringAsync(selectableText);
     await successTap();
     setCopied(true);
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -327,21 +343,30 @@ export function MessageBubble({
   };
 
   const handleShare = async () => {
-    if (!text) return;
+    if (!selectableText) return;
     await lightTap();
     try {
-      await Share.share({ message: text });
+      await Share.share({ message: selectableText });
     } catch {}
   };
 
   const menuItems: ActionMenuItem[] = [
-    ...(text
+    ...(selectableText
       ? [
           {
             id: "copy",
             label: "复制消息内容",
             icon: "content-copy" as const,
             onPress: () => void handleCopyAll(),
+          },
+          {
+            id: "select-text",
+            label: "选择部分文字",
+            icon: "select" as const,
+            onPress: () => {
+              void lightTap();
+              setSelectTextOpen(true);
+            },
           },
         ]
       : []),
@@ -371,7 +396,7 @@ export function MessageBubble({
           },
         ]
       : []),
-    ...(text
+    ...(selectableText
       ? [
           {
             id: "share",
@@ -388,15 +413,7 @@ export function MessageBubble({
   if (isUser) {
     return (
       <View style={styles.userRow}>
-        <Pressable
-          // 外层只负责长按手势：不把整条消息合成一个无障碍元素，气泡内的复制/更多按钮仍可单独聚焦。
-          accessible={false}
-          delayLongPress={400}
-          onLongPress={() => {
-            if (menuItems.length === 0) return;
-            void lightTap();
-            setMenuOpen(true);
-          }}
+        <View
           style={[
             styles.userBubble,
             {
@@ -425,17 +442,21 @@ export function MessageBubble({
             </View>
           ) : null}
           {text ? (
-            <Text selectable style={[styles.userText, { color: theme.foreground }]}>
+            <Text
+              selectable
+              selectionColor={selectionColor}
+              style={[styles.userText, { color: theme.foreground }]}
+            >
               {text}
             </Text>
           ) : null}
-        </Pressable>
+        </View>
 
         <View style={styles.userMetaRow}>
           {userTime ? (
             <Text style={[styles.metaText, { color: theme.tertiaryForeground }]}>{userTime}</Text>
           ) : null}
-          {text ? (
+          {selectableText ? (
             <Pressable
               accessibilityLabel={copied ? "已复制" : "复制用户消息"}
               accessibilityRole="button"
@@ -448,6 +469,20 @@ export function MessageBubble({
                 name={copied ? "check" : "content-copy"}
                 size={14}
               />
+            </Pressable>
+          ) : null}
+          {selectableText ? (
+            <Pressable
+              accessibilityLabel="选择部分文字"
+              accessibilityRole="button"
+              hitSlop={6}
+              onPress={() => {
+                void lightTap();
+                setSelectTextOpen(true);
+              }}
+              style={styles.userActionBtn}
+            >
+              <MaterialCommunityIcons color={theme.tertiaryForeground} name="select" size={15} />
             </Pressable>
           ) : null}
           {menuItems.length > 0 ? (
@@ -473,6 +508,16 @@ export function MessageBubble({
           title="消息操作"
           visible={menuOpen}
         />
+
+        {selectableText ? (
+          <TextSelectionModal
+            onClose={() => setSelectTextOpen(false)}
+            text={selectableText}
+            theme={theme}
+            title="选择用户消息文字"
+            visible={selectTextOpen}
+          />
+        ) : null}
       </View>
     );
   }
@@ -484,17 +529,7 @@ export function MessageBubble({
   const metricParts = !isStreaming ? buildMetricsSummary(message) : [];
 
   return (
-    <Pressable
-      // 同上：长按手势挂在整块助手区，但无障碍焦点仍留给内部按钮与文本。
-      accessible={false}
-      delayLongPress={400}
-      onLongPress={() => {
-        if (menuItems.length === 0) return;
-        void lightTap();
-        setMenuOpen(true);
-      }}
-      style={styles.assistantWrap}
-    >
+    <View style={styles.assistantWrap}>
       <View style={styles.assistantHeader}>
         <View style={styles.assistantHeaderLeft}>
           <View style={[styles.avatar, { backgroundColor: theme.avatarBackground }]}>
@@ -727,13 +762,17 @@ export function MessageBubble({
             { backgroundColor: theme.dangerSurface, borderColor: theme.danger },
           ]}
         >
-          <Text style={[styles.errorBannerText, { color: theme.danger }]}>
+          <Text
+            selectable
+            selectionColor={selectionColor}
+            style={[styles.errorBannerText, { color: theme.danger }]}
+          >
             {message.streamError}
           </Text>
         </View>
       ) : null}
 
-      {!isStreaming && (text || onRetry || metricParts.length > 0) ? (
+      {!isStreaming && (selectableText || onRetry || metricParts.length > 0) ? (
         <View style={styles.footerWrap}>
           {metricParts.length > 0 ? (
             <Text style={[styles.metaText, { color: theme.tertiaryForeground }]}>
@@ -741,9 +780,9 @@ export function MessageBubble({
             </Text>
           ) : null}
 
-          {text || onRetry ? (
+          {selectableText || onRetry ? (
             <View style={styles.actionRow}>
-              {text ? (
+              {selectableText ? (
                 <Pressable
                   accessibilityLabel={copied ? "已复制" : "复制消息"}
                   accessibilityRole="button"
@@ -763,6 +802,23 @@ export function MessageBubble({
                     ]}
                   >
                     {copied ? "已复制" : "复制"}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {selectableText ? (
+                <Pressable
+                  accessibilityLabel="选择部分文字"
+                  accessibilityRole="button"
+                  hitSlop={4}
+                  onPress={() => {
+                    void lightTap();
+                    setSelectTextOpen(true);
+                  }}
+                  style={styles.actionChip}
+                >
+                  <MaterialCommunityIcons color={theme.tertiaryForeground} name="select" size={15} />
+                  <Text style={[styles.actionLabel, { color: theme.tertiaryForeground }]}>
+                    选择文字
                   </Text>
                 </Pressable>
               ) : null}
@@ -800,7 +856,7 @@ export function MessageBubble({
                   <Text style={[styles.actionLabel, { color: theme.tertiaryForeground }]}>重试</Text>
                 </Pressable>
               ) : null}
-              {text ? (
+              {selectableText ? (
                 <Pressable
                   accessibilityLabel="分享消息"
                   accessibilityRole="button"
@@ -828,7 +884,17 @@ export function MessageBubble({
         title="消息操作"
         visible={menuOpen}
       />
-    </Pressable>
+
+      {selectableText ? (
+        <TextSelectionModal
+          onClose={() => setSelectTextOpen(false)}
+          text={selectableText}
+          theme={theme}
+          title="选择消息文字"
+          visible={selectTextOpen}
+        />
+      ) : null}
+    </View>
   );
 }
 

@@ -13,6 +13,7 @@ export const DEFAULT_DESKTOP_PREFERENCES: DesktopPreferences = {
   webSearchScope: "",
   sendKeyMode: "enter",
   desktopNotifications: true,
+  closeToTray: true,
 };
 
 const VALID_THEME_MODES = new Set<ThemeMode>(["system", "light", "dark"]);
@@ -64,6 +65,10 @@ export function normalizeDesktopPreferences(
       typeof raw.desktopNotifications === "boolean"
         ? raw.desktopNotifications
         : DEFAULT_DESKTOP_PREFERENCES.desktopNotifications,
+    closeToTray:
+      typeof raw.closeToTray === "boolean"
+        ? raw.closeToTray
+        : DEFAULT_DESKTOP_PREFERENCES.closeToTray,
   };
 }
 

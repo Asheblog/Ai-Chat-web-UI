@@ -132,6 +132,37 @@ describe("server-store", () => {
     );
   });
 
+  it("defaults closeToTray to true and normalizes invalid values", async () => {
+    expect(DEFAULT_DESKTOP_PREFERENCES.closeToTray).toBe(true);
+    expect(normalizeDesktopPreferences(undefined).closeToTray).toBe(true);
+    expect(normalizeDesktopPreferences({}).closeToTray).toBe(true);
+    expect(
+      normalizeDesktopPreferences({ closeToTray: "yes" as unknown as boolean }).closeToTray,
+    ).toBe(true);
+    expect(normalizeDesktopPreferences({ closeToTray: 1 as unknown as boolean }).closeToTray).toBe(
+      true,
+    );
+    expect(normalizeDesktopPreferences({ closeToTray: false }).closeToTray).toBe(false);
+
+    const dir = await makeTempDir();
+    const store = createDesktopStore({ userDataDir: dir });
+    // Missing preferences.json -> defaults, including close-to-tray on.
+    expect((await store.loadPreferences()).closeToTray).toBe(true);
+
+    // Persisting `false` must round-trip through disk.
+    const saved = await store.savePreferences({
+      ...DEFAULT_DESKTOP_PREFERENCES,
+      closeToTray: false,
+    });
+    expect(saved.closeToTray).toBe(false);
+    expect((await store.loadPreferences()).closeToTray).toBe(false);
+
+    const persistedRaw = JSON.parse(
+      await readFile(join(dir, "preferences.json"), "utf8"),
+    ) as { closeToTray: boolean };
+    expect(persistedRaw.closeToTray).toBe(false);
+  });
+
   it("clamps window state safely onto available display workAreas", async () => {
     const displays = [
       { workArea: { x: 0, y: 0, width: 1440, height: 900 } },

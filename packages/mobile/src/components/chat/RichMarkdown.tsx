@@ -18,6 +18,7 @@ import type { AppTheme } from "../../theme/tokens";
 import { radii, spacing } from "../../theme/tokens";
 import { shouldAttachImageAuthHeader } from "../../utils/image-auth";
 import { formatLatexToUnicode } from "./latex-pretty";
+import { resolveSelectionColor } from "./TextSelectionModal";
 import {
   isSafeLinkUrl,
   parseInlineSpans,
@@ -139,6 +140,8 @@ export function RichMarkdown({
     () => ({ endpoint, authToken, onPreviewImage }),
     [authToken, endpoint, onPreviewImage],
   );
+  // 选中底色由平台决定（iOS 用品牌主色，Android 用半透明块），在根节点算一次即可下传。
+  const selectionColor = resolveSelectionColor(theme);
 
   if (blocks.length === 0) {
     return null;
@@ -152,6 +155,7 @@ export function RichMarkdown({
           block={block}
           imageCtx={imageCtx}
           isUser={isUser}
+          selectionColor={selectionColor}
           theme={theme}
         />
       ))}
@@ -164,11 +168,13 @@ function MarkdownBlockView({
   theme,
   isUser,
   imageCtx,
+  selectionColor,
 }: {
   block: MarkdownBlock;
   theme: AppTheme;
   isUser: boolean;
   imageCtx: ImageRenderContext;
+  selectionColor: string;
 }) {
   if (block.type === "divider") {
     return <View style={[styles.divider, { backgroundColor: theme.border }]} />;
@@ -179,6 +185,7 @@ function MarkdownBlockView({
     return (
       <Text
         selectable
+        selectionColor={selectionColor}
         style={[
           styles.heading,
           {
@@ -208,6 +215,7 @@ function MarkdownBlockView({
           <SpansOrMediaBlock
             key={idx}
             imageCtx={imageCtx}
+            selectionColor={selectionColor}
             spans={lineSpans}
             textStyle={[styles.quoteText, { color: theme.mutedForeground }]}
             theme={theme}
@@ -257,6 +265,7 @@ function MarkdownBlockView({
               <View style={styles.listItemBody}>
                 <SpansOrMediaBlock
                   imageCtx={imageCtx}
+                  selectionColor={selectionColor}
                   spans={item.spans}
                   textStyle={[
                     styles.paragraph,
@@ -275,11 +284,18 @@ function MarkdownBlockView({
   }
 
   if (block.type === "code") {
-    return <CodeBlockCard code={block.code} language={block.language} theme={theme} />;
+    return (
+      <CodeBlockCard
+        code={block.code}
+        language={block.language}
+        selectionColor={selectionColor}
+        theme={theme}
+      />
+    );
   }
 
   if (block.type === "math") {
-    return <MathBlockCard latex={block.latex} theme={theme} />;
+    return <MathBlockCard latex={block.latex} selectionColor={selectionColor} theme={theme} />;
   }
 
   if (block.type === "table") {
@@ -288,6 +304,7 @@ function MarkdownBlockView({
         endpoint={imageCtx.endpoint}
         headers={block.headers}
         rows={block.rows}
+        selectionColor={selectionColor}
         theme={theme}
       />
     );
@@ -296,6 +313,7 @@ function MarkdownBlockView({
   return (
     <SpansOrMediaBlock
       imageCtx={imageCtx}
+      selectionColor={selectionColor}
       spans={block.spans}
       textStyle={[styles.paragraph, { color: isUser ? theme.foreground : theme.foreground }]}
       theme={theme}
@@ -308,11 +326,13 @@ function MarkdownTableView({
   rows,
   theme,
   endpoint,
+  selectionColor,
 }: {
   headers: string[];
   rows: string[][];
   theme: AppTheme;
   endpoint?: string;
+  selectionColor: string;
 }) {
   const colWidths = useMemo(() => computeTableColumnWidths(headers, rows), [headers, rows]);
   const parsedHeaders = useMemo(
@@ -349,6 +369,7 @@ function MarkdownTableView({
             >
               <Text
                 selectable
+                selectionColor={selectionColor}
                 style={[styles.tableHeaderText, { color: theme.foreground }]}
               >
                 {renderSpans(parsedHeaders[hIdx] ?? [{ type: "text", text: "" }], theme, endpoint)}
@@ -378,6 +399,7 @@ function MarkdownTableView({
               >
                 <Text
                   selectable
+                  selectionColor={selectionColor}
                   style={[styles.tableCellText, { color: theme.mutedForeground }]}
                 >
                   {renderSpans(rowSpans[cIdx] ?? [{ type: "text", text: "" }], theme, endpoint)}
@@ -395,10 +417,12 @@ function CodeBlockCard({
   code,
   language,
   theme,
+  selectionColor,
 }: {
   code: string;
   language: string;
   theme: AppTheme;
+  selectionColor: string;
 }) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -453,7 +477,7 @@ function CodeBlockCard({
         {...HORIZONTAL_BLOCK_SCROLL_PROPS}
         contentContainerStyle={styles.codeScroll}
       >
-        <Text selectable style={[styles.codeBody, { color: theme.foreground }]}>
+        <Text selectable selectionColor={selectionColor} style={[styles.codeBody, { color: theme.foreground }]}>
           {tokens.map((tok, idx) => {
             if (tok.kind === "plain") return tok.text;
             const color =
@@ -483,7 +507,15 @@ function CodeBlockCard({
   );
 }
 
-function MathBlockCard({ latex, theme }: { latex: string; theme: AppTheme }) {
+function MathBlockCard({
+  latex,
+  theme,
+  selectionColor,
+}: {
+  latex: string;
+  theme: AppTheme;
+  selectionColor: string;
+}) {
   const [copied, setCopied] = useState(false);
   const [showSource, setShowSource] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -562,6 +594,7 @@ function MathBlockCard({ latex, theme }: { latex: string; theme: AppTheme }) {
       >
         <Text
           selectable
+          selectionColor={selectionColor}
           style={[
             showSource ? styles.mathSourceBody : styles.mathBody,
             { color: theme.foreground },
@@ -579,16 +612,18 @@ function SpansOrMediaBlock({
   theme,
   textStyle,
   imageCtx,
+  selectionColor,
 }: {
   spans: InlineSpan[];
   theme: AppTheme;
   textStyle: TextStyle | Array<TextStyle | null | undefined>;
   imageCtx: ImageRenderContext;
+  selectionColor: string;
 }) {
   const hasImage = spans.some((span) => span.type === "image");
   if (!hasImage) {
     return (
-      <Text selectable style={textStyle}>
+      <Text selectable selectionColor={selectionColor} style={textStyle}>
         {renderSpans(spans, theme, imageCtx.endpoint)}
       </Text>
     );
@@ -616,7 +651,7 @@ function SpansOrMediaBlock({
     <View style={styles.mediaParagraph}>
       {segments.map((segment, idx) =>
         segment.kind === "text" ? (
-          <Text key={idx} selectable style={textStyle}>
+          <Text key={idx} selectable selectionColor={selectionColor} style={textStyle}>
             {renderSpans(segment.spans, theme, imageCtx.endpoint)}
           </Text>
         ) : (

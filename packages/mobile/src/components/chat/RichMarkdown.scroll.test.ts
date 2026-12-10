@@ -30,6 +30,10 @@ vi.mock("react-native", () => ({
 vi.mock("@expo/vector-icons", () => ({ MaterialCommunityIcons: () => null }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
 vi.mock("../../native/haptics", () => ({ lightTap: vi.fn(), successTap: vi.fn() }));
+// 选中色助手所在的模块会拉起原生安全区组件，测试环境需整体替换（与其它 UI 测试一致）。
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
 
 import { Image, Pressable, ScrollView, Text, View } from "react-native";
 import { createTheme } from "../../theme/tokens";

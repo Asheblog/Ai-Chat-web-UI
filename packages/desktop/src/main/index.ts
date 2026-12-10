@@ -4,12 +4,14 @@ import {
   dialog,
   ipcMain,
   Menu,
+  nativeImage,
   nativeTheme,
   powerMonitor,
   protocol,
   safeStorage,
   screen,
   session,
+  Tray,
   type IpcMainInvokeEvent,
 } from "electron";
 import path, { join } from "node:path";
@@ -39,10 +41,17 @@ import { resolveDevServerUrl } from "./dev-server";
 import { createNativeActions, type NativeActions } from "./native-actions";
 import {
   createDesktopStore,
+  DEFAULT_DESKTOP_PREFERENCES,
   type DesktopStore,
   type WindowState,
 } from "./server-store";
 import { createTokenStore, type TokenStore } from "./token-store";
+import {
+  createDesktopTrayController,
+  resolveTrayIconPath,
+  shouldHideWindowOnClose,
+  type DesktopTrayController,
+} from "./tray";
 import {
   getTitleBarOverlayOptions,
   getWindowBackgroundColor,
@@ -110,6 +119,10 @@ let windowStateTimer: NodeJS.Timeout | null = null;
 let lastKnownActiveProfileId: string | null = null;
 let lastKnownProfileIds = new Set<string>();
 let profileCacheBaselineLoaded = false;
+/** 由托盘"退出"或 app.quit() 置为 true，用于区分"隐藏到托盘"与"真正退出"。 */
+let isQuitting = false;
+let closeToTrayEnabled = DEFAULT_DESKTOP_PREFERENCES.closeToTray;
+let trayController: DesktopTrayController | null = null;
 
 async function clearSessionCaches(): Promise<void> {
   await Promise.allSettled([
@@ -122,6 +135,33 @@ function sendToRenderer(channel: string, ...args: unknown[]): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.webContents.isDestroyed()) return;
   mainWindow.webContents.send(channel, ...args);
+}
+
+/**
+ * 从托盘/二次启动/激活事件唤醒主窗口：窗口已销毁时重建，最小化时先 restore，
+ * macOS 还需 steal focus 才能把窗口带到前台。
+ */
+function showAndFocusMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (app.isReady()) {
+      void createWindow();
+    }
+    return;
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.show();
+  mainWindow.focus();
+  if (process.platform === "darwin") {
+    app.focus({ steal: true });
+  }
+}
+
+/** 真正退出应用：置位 isQuitting 让窗口 close 处理器放行并中止流。 */
+function requestAppQuit(): void {
+  isQuitting = true;
+  app.quit();
 }
 
 function assertTrustedSender(event: IpcMainInvokeEvent): void {
@@ -224,6 +264,7 @@ async function refreshMenuContext(): Promise<void> {
     menuContext = { connected: nextConnected, host };
     if (changed) {
       applyApplicationMenu();
+      trayController?.updateMenu(menuContext.connected);
     }
   } catch {
     // Keep existing menu context on store read error
@@ -299,6 +340,7 @@ async function createWindow(): Promise<void> {
 
   nativeTheme.themeSource = preferences.themeMode;
   currentScheme = resolveColorScheme(preferences.themeMode, nativeTheme.shouldUseDarkColors);
+  closeToTrayEnabled = preferences.closeToTray;
 
   const preloadPath = fileURLToPath(new URL("./preload.cjs", import.meta.url));
   const iconPath = app.isPackaged
@@ -352,9 +394,32 @@ async function createWindow(): Promise<void> {
   window.on("maximize", () => persistWindowBoundsNow(window));
   window.on("unmaximize", () => persistWindowBoundsNow(window));
 
-  window.on("close", () => {
-    apiProxy?.abortAllStreams();
+  window.on("close", (event) => {
     persistWindowBoundsNow(window);
+
+    const hideInsteadOfClose = shouldHideWindowOnClose({
+      isQuitting,
+      closeToTrayEnabled,
+      trayAvailable: trayController?.isAvailable() ?? false,
+    });
+
+    if (!hideInsteadOfClose) {
+      apiProxy?.abortAllStreams();
+      return;
+    }
+
+    // 隐藏到托盘时故意不中止流：让后台生成继续，完成通知仍可弹出。
+    event.preventDefault();
+    if (window.isFullScreen()) {
+      window.once("leave-full-screen", () => {
+        if (!window.isDestroyed() && !isQuitting) {
+          window.hide();
+        }
+      });
+      window.setFullScreen(false);
+    } else {
+      window.hide();
+    }
   });
 
   window.on("closed", () => {
@@ -491,7 +556,8 @@ function registerIpcHandlers(): void {
   handleIpc(IPC_CHANNELS.PREFERENCES_LOAD, () => desktopStore!.loadPreferences());
 
   handleIpc(IPC_CHANNELS.PREFERENCES_SAVE, async (prefs: DesktopPreferences) => {
-    await desktopStore!.savePreferences(prefs);
+    const saved = await desktopStore!.savePreferences(prefs);
+    closeToTrayEnabled = saved.closeToTray;
   });
 
   handleIpc(IPC_CHANNELS.AUTH_HAS_TOKEN, (profileId: string) => tokenStore!.hasToken(profileId));
@@ -570,10 +636,7 @@ if (!app.requestSingleInstanceLock()) {
   }
 
   app.on("second-instance", () => {
-    if (!mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+    showAndFocusMainWindow();
   });
 
   app.on("window-all-closed", () => {
@@ -583,13 +646,13 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on("before-quit", () => {
+    isQuitting = true;
     apiProxy?.abortAllStreams();
+    trayController?.destroy();
   });
 
   app.on("activate", () => {
-    if (!mainWindow && app.isReady()) {
-      void createWindow();
-    }
+    showAndFocusMainWindow();
   });
 
   void app
@@ -653,7 +716,31 @@ if (!app.requestSingleInstanceLock()) {
       powerMonitor.on("unlock-screen", refreshActiveSessionOnWake);
 
       registerIpcHandlers();
+
+      trayController = createDesktopTrayController({
+        Tray,
+        buildFromTemplate: (template) => Menu.buildFromTemplate(template),
+        nativeImage,
+        platform: process.platform,
+        iconPath: resolveTrayIconPath({
+          isPackaged: app.isPackaged,
+          platform: process.platform,
+          resourcesPath: process.resourcesPath,
+          devBuildDir: fileURLToPath(new URL("../build", import.meta.url)),
+        }),
+        handlers: {
+          showWindow: () => showAndFocusMainWindow(),
+          newChat: () => {
+            showAndFocusMainWindow();
+            sendToRenderer(IPC_CHANNELS.WINDOW_COMMAND, "new-chat");
+          },
+          quitApp: () => requestAppQuit(),
+        },
+      });
+      trayController.init();
+
       await refreshMenuContext();
+      trayController.updateMenu(menuContext.connected);
       if (!mainWindow) {
         await createWindow();
       }
