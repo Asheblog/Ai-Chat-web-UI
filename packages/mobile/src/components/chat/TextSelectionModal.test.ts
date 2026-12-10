@@ -132,7 +132,25 @@ describe("extractSelectableMessageText", () => {
           ],
         },
       }),
-    ).toBe("第一段\n\n第二段");
+    ).toBe("  第一段  \n\n第二段");
+  });
+
+  it("保留 text part 的首尾空白与代码缩进", () => {
+    expect(
+      extractSelectableMessageText({
+        content: "   ",
+        richPayload: {
+          layout: "stack",
+          parts: [
+            {
+              type: "text",
+              text: "```ts\n  const value = 1;\n```\n",
+              format: "markdown",
+            },
+          ],
+        },
+      }),
+    ).toBe("```ts\n  const value = 1;\n```\n");
   });
 
   it("既无正文也无富文本时返回空串", () => {
@@ -247,9 +265,11 @@ describe("TextSelectionModal 平台分支", () => {
 
     const buttons = findElements(tree, (el) => el.type === "Button");
     expect(buttons.map((el) => el.props.label)).toEqual(["复制全文"]);
-    expect(findElements(tree, (el) => el.type === "Text").map((el) => el.props.children)).not.toContain(
-      "已选择 0 个字符",
+    const contents = findElements(tree, (el) => el.type === "Text").map(
+      (el) => el.props.children,
     );
+    expect(contents).toContain("长按文字选择，使用系统「复制」；也可复制全文");
+    expect(contents).not.toContain("已选择 0 个字符");
   });
 
   it("Android 渲染 ScrollView + 可选中 Text，且没有 TextInput", () => {
@@ -279,7 +299,7 @@ describe("TextSelectionModal 平台分支", () => {
     const texts = findElements(tree, (el) => el.type === "Text");
     const contents = texts.map((el) => el.props.children);
     expect(contents).toContain("选择消息文字");
-    expect(contents).toContain("长按或拖动文字以选择需要复制的内容");
+    expect(contents).toContain("长按文字选择，使用系统「复制」；也可复制全文");
 
     const closeButtons = findElements(
       tree,

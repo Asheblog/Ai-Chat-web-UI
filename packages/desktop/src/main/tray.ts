@@ -43,6 +43,7 @@ export type NativeImageFactory<TImage> = {
 export type TrayLike = {
   setToolTip(toolTip: string): void;
   setContextMenu(menu: unknown): void;
+  popUpContextMenu(menu: unknown): void;
   on(event: string, listener: () => void): unknown;
   isDestroyed(): boolean;
   destroy(): void;
@@ -148,14 +149,18 @@ export function createDesktopTrayController<TImage extends ResizableTrayImage<TI
 
   let tray: TrayLike | null = null;
   let connectedState = false;
+  // macOS shows the context menu on a normal click when it is attached with
+  // setContextMenu(), which would swallow the click event we use to wake the window.
+  const usesNativeContextMenu = deps.platform !== "darwin";
 
   const isAvailable = (): boolean => Boolean(tray && !tray.isDestroyed());
 
+  const buildMenu = (connected: boolean): unknown =>
+    deps.buildFromTemplate(buildTrayMenu({ connected, handlers: deps.handlers }));
+
   const applyMenu = (connected: boolean): void => {
-    if (!tray || tray.isDestroyed()) return;
-    tray.setContextMenu(
-      deps.buildFromTemplate(buildTrayMenu({ connected, handlers: deps.handlers })),
-    );
+    if (!usesNativeContextMenu || !tray || tray.isDestroyed()) return;
+    tray.setContextMenu(buildMenu(connected));
   };
 
   return {
@@ -178,10 +183,15 @@ export function createDesktopTrayController<TImage extends ResizableTrayImage<TI
       created.setToolTip(TRAY_TOOLTIP);
       applyMenu(connectedState);
 
-      if (deps.platform !== "darwin") {
-        created.on("click", () => deps.handlers.showWindow());
-      }
+      created.on("click", () => deps.handlers.showWindow());
       created.on("double-click", () => deps.handlers.showWindow());
+      if (!usesNativeContextMenu) {
+        // macOS: the menu is only produced on demand so left click keeps waking the window.
+        created.on("right-click", () => {
+          if (!tray || tray.isDestroyed()) return;
+          tray.popUpContextMenu(buildMenu(connectedState));
+        });
+      }
       return true;
     },
 

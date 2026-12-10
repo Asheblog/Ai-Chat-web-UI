@@ -93,9 +93,9 @@ export function extractSelectableMessageText(
   const texts: string[] = [];
   for (const part of message.richPayload?.parts ?? []) {
     if (part.type !== "text") continue;
-    const trimmed = part.text.trim();
-    if (trimmed.length > 0) {
-      texts.push(trimmed);
+    // 只丢弃纯空白 parts；正文本身必须原样保留，否则复制代码块会丢掉缩进与换行。
+    if (part.text.trim().length > 0) {
+      texts.push(part.text);
     }
   }
   return texts.join("\n\n");
@@ -144,6 +144,9 @@ export function TextSelectionModal({
 
   const selectedText = extractSelectedText(text, selection);
   const hasSelection = selectedText.length > 0;
+  // Android 的 selectable Text 由系统 ActionMode 负责复制，应用内拿不到选区，
+  // 因此不能渲染「复制选中内容」，也不能用「已选择」文案暗示应用接管了选区。
+  const canCopySelection = isIos && hasSelection;
 
   const flashCopied = (kind: "selection" | "all") => {
     setCopiedKind(kind);
@@ -165,8 +168,9 @@ export function TextSelectionModal({
     flashCopied("all");
   };
 
-  const subtitle =
-    isIos && hasSelection
+  const subtitle = !isIos
+    ? "长按文字选择，使用系统「复制」；也可复制全文"
+    : hasSelection
       ? `已选择 ${selectedText.length} 个字符`
       : "长按或拖动文字以选择需要复制的内容";
 
@@ -255,7 +259,7 @@ export function TextSelectionModal({
               },
             ]}
           >
-            {hasSelection ? (
+            {canCopySelection ? (
               <Button
                 icon="content-copy"
                 label={copiedKind === "selection" ? "已复制选中" : "复制选中内容"}
@@ -271,7 +275,7 @@ export function TextSelectionModal({
               onPress={() => void handleCopyAll()}
               style={styles.footerButton}
               theme={theme}
-              variant={hasSelection ? "secondary" : "primary"}
+              variant={canCopySelection ? "secondary" : "primary"}
             />
           </View>
         </View>

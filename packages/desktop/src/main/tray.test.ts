@@ -65,6 +65,7 @@ function createFakeNativeImage(options?: { empty?: boolean }) {
 interface FakeTray extends TrayLike {
   tooltip: string | null;
   menus: MenuItemConstructorOptions[][];
+  popups: MenuItemConstructorOptions[][];
   listeners: Record<string, Array<() => void>>;
   destroyed: boolean;
   destroyCalls: number;
@@ -76,6 +77,7 @@ function createFakeTrayFactory(options?: { throwOnConstruct?: boolean }) {
   class FakeTrayCtor implements TrayLike {
     tooltip: string | null = null;
     menus: MenuItemConstructorOptions[][] = [];
+    popups: MenuItemConstructorOptions[][] = [];
     listeners: Record<string, Array<() => void>> = {};
     destroyed = false;
     destroyCalls = 0;
@@ -93,6 +95,10 @@ function createFakeTrayFactory(options?: { throwOnConstruct?: boolean }) {
 
     setContextMenu(menu: MenuItemConstructorOptions[]): void {
       this.menus.push(menu);
+    }
+
+    popUpContextMenu(menu: MenuItemConstructorOptions[]): void {
+      this.popups.push(menu);
     }
 
     on(event: string, listener: () => void): this {
@@ -332,19 +338,48 @@ describe("createDesktopTrayController", () => {
       expect(typeof tray.listeners["click"]).toBe("object");
       expect(tray.listeners["click"]).toHaveLength(1);
       expect(tray.listeners["double-click"]).toHaveLength(1);
+      // Windows/Linux rely on the native context menu and never pop it up manually.
+      expect(tray.listeners["right-click"]).toBeUndefined();
     }
   });
 
-  it("skips the plain click handler on darwin but keeps double-click", () => {
+  it("wakes on a plain click on darwin without letting the context menu steal it", () => {
     const { controller, handlers, trayFactory } = createController({ platform: "darwin" });
     controller.init();
 
     const tray = trayFactory.instances[0]!;
-    expect(tray.listeners["click"]).toBeUndefined();
+    // macOS shows a menu on left click when setContextMenu is used, which swallows the click event.
+    expect(tray.menus).toHaveLength(0);
+    expect(tray.listeners["click"]).toHaveLength(1);
     expect(tray.listeners["double-click"]).toHaveLength(1);
 
+    tray.emit("click");
     tray.emit("double-click");
-    expect(handlers.showWindow).toHaveBeenCalledTimes(1);
+    expect(handlers.showWindow).toHaveBeenCalledTimes(2);
+  });
+
+  it("pops up the context menu from right-click on darwin", () => {
+    const { controller, trayFactory } = createController({ platform: "darwin" });
+    controller.init();
+    const tray = trayFactory.instances[0]!;
+
+    expect(tray.listeners["right-click"]).toHaveLength(1);
+    tray.emit("right-click");
+    expect(tray.popups).toHaveLength(1);
+    expect(
+      (tray.popups[0] as MenuItemConstructorOptions[]).map((item) => item.label ?? item.type),
+    ).toEqual(["显示主窗口", "新建对话", "separator", "退出"]);
+  });
+
+  it("pops up the latest menu after updateMenu on darwin", () => {
+    const { controller, trayFactory } = createController({ platform: "darwin" });
+    controller.init();
+    const tray = trayFactory.instances[0]!;
+
+    controller.updateMenu(true);
+    tray.emit("right-click");
+    const popped = tray.popups.at(-1) as MenuItemConstructorOptions[];
+    expect(findByLabel(popped, "新建对话")?.enabled).toBe(true);
   });
 
   it("wakes the window on win32 click and double-click", () => {

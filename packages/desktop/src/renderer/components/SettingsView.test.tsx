@@ -190,7 +190,9 @@ describe("SettingsView", () => {
     const enabled = screen.getByRole("switch", { name: "关闭窗口时最小化到托盘" });
     expect(enabled).toHaveAttribute("aria-checked", "true");
     expect(
-      screen.getByText("点击关闭按钮时隐藏到任务栏托盘，右键托盘图标可彻底退出"),
+      screen.getByText(
+        "点击关闭按钮时隐藏到系统托盘（macOS 为菜单栏），右键托盘图标可彻底退出",
+      ),
     ).toBeInTheDocument();
     fireEvent.click(enabled);
     expect(first.onUpdatePreferences).toHaveBeenCalledWith({ closeToTray: false });
