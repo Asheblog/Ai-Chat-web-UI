@@ -1,6 +1,6 @@
 import { AppInfoService } from './app-info-service'
 import { MAX_SYSTEM_PROMPT_LENGTH } from '../../constants/prompt'
-import { APP_SEMVER, DEFAULT_APP_VERSION } from '../../constants/version'
+import { DEFAULT_APP_VERSION } from '../../constants/version'
 
 describe('AppInfoService', () => {
   const originalAppVersion = process.env.APP_VERSION
@@ -28,7 +28,7 @@ describe('AppInfoService', () => {
     expect(info.limits.system_prompt_max_length).toBe(MAX_SYSTEM_PROMPT_LENGTH)
   })
 
-  it('returns restricted mode and default version containing v2.2.1 when APP_VERSION is unset', async () => {
+  it('returns restricted mode and the v2.2.1 release baseline when APP_VERSION is unset', async () => {
     delete process.env.APP_VERSION
     const prisma = {
       systemSetting: {
@@ -39,9 +39,7 @@ describe('AppInfoService', () => {
     const info = await service.getAppInfo()
     expect(info.mode).toBe('restricted')
     expect(info.features.registration).toBe(false)
-    expect(info.version).toBe(DEFAULT_APP_VERSION)
-    expect(info.version).toContain(`v${APP_SEMVER}`)
-    expect(info.version).toContain('v2.2.1')
+    expect(info.version).toBe('v2.2.1 · 2026-12-10 11:30 · ca6c8c8')
   })
 
   it('uses trimmed process.env.APP_VERSION when explicit version is omitted', async () => {
