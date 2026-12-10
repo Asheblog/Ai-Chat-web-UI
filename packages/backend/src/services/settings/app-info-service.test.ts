@@ -28,7 +28,7 @@ describe('AppInfoService', () => {
     expect(info.limits.system_prompt_max_length).toBe(MAX_SYSTEM_PROMPT_LENGTH)
   })
 
-  it('returns restricted mode and default version containing v2.2.0 when APP_VERSION is unset', async () => {
+  it('returns restricted mode and default version containing v2.2.1 when APP_VERSION is unset', async () => {
     delete process.env.APP_VERSION
     const prisma = {
       systemSetting: {
@@ -41,11 +41,11 @@ describe('AppInfoService', () => {
     expect(info.features.registration).toBe(false)
     expect(info.version).toBe(DEFAULT_APP_VERSION)
     expect(info.version).toContain(`v${APP_SEMVER}`)
-    expect(info.version).toContain('v2.2.0')
+    expect(info.version).toContain('v2.2.1')
   })
 
   it('uses trimmed process.env.APP_VERSION when explicit version is omitted', async () => {
-    process.env.APP_VERSION = '  v2.2.0 · 2026-12-02 23:50 · deadbeef  '
+    process.env.APP_VERSION = '  v2.2.1 · 2026-12-10 12:50 · deadbeef  '
     const prisma = {
       systemSetting: {
         findUnique: jest.fn().mockResolvedValue({ value: 'true' }),
@@ -53,7 +53,7 @@ describe('AppInfoService', () => {
     }
     const service = new AppInfoService({ prisma: prisma as any })
     const info = await service.getAppInfo()
-    expect(info.version).toBe('v2.2.0 · 2026-12-02 23:50 · deadbeef')
+    expect(info.version).toBe('v2.2.1 · 2026-12-10 12:50 · deadbeef')
   })
 
   it('falls back to DEFAULT_APP_VERSION when APP_VERSION or explicit version is blank', async () => {

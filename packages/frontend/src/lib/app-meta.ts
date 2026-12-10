@@ -1,10 +1,10 @@
-export const APP_RELEASE_VERSION = '2.2.0'
+export const APP_RELEASE_VERSION = '2.2.1'
 
 // 未注入构建元数据时，使用引入该版本的提交。
-export const APP_HEAD_COMMIT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT?.trim() || '027ff74'
+export const APP_HEAD_COMMIT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT?.trim() || '131d217'
 
 /** 构建提交或版本基线的北京时间（分钟精度） */
-export const APP_HEAD_COMMIT_AT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT_AT?.trim() || '2026-12-02 23:52'
+export const APP_HEAD_COMMIT_AT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT_AT?.trim() || '2026-12-10 11:21'
 
 /**
  * 系统版本标识：发布版本号 + 提交时间 + 短 commit。
@@ -23,11 +23,19 @@ export const PROJECT_HOST_PATH = 'github.com/Asheblog/Ai-Chat-web-UI'
 
 export const APP_COMMIT_BASE_URL = 'https://github.com/Asheblog/Ai-Chat-web-UI/commit'
 
-export const APP_UPDATE_DATE = '2026-12-02'
+export const APP_UPDATE_DATE = '2026-12-10'
 
-export const APP_UPDATE_SCOPE = 'v2.2.0 近期核心更新'
+export const APP_UPDATE_SCOPE = 'v2.2.1 近期核心更新'
 
 export const APP_UPDATE_NOTES = [
+  {
+    commit: '131d217',
+    summary: '修复移动端复制选中文本时丢失原文空白与换行、桌面端托盘左键无法唤回主窗口的回归。',
+  },
+  {
+    commit: '6e63374',
+    summary: '移动端支持自由选择并复制指定文字内容（跨段落、分平台弹窗），桌面端支持关闭窗口最小化到托盘、点击托盘快速唤醒与右键菜单彻底退出。',
+  },
   {
     commit: '053ae81',
     summary: '稳定系统连接面板认证类型选择交互与测试断言。',
@@ -51,13 +59,5 @@ export const APP_UPDATE_NOTES = [
   {
     commit: '8576c1d',
     summary: '桌面端升级全宽对话布局与紧凑四页签设置弹窗，并优化多窗口响应式体验。',
-  },
-  {
-    commit: '6c5fc03',
-    summary: '桌面端重构为独立 Ink & Mist 原生应用，支持无 CORS 代理与 safeStorage 凭据隔离。',
-  },
-  {
-    commit: 'af4f39f',
-    summary: '修复 Agent 流式运行生命周期与工具取消边界回归，保障断连后服务端独立执行。',
   },
 ] as const
