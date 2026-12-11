@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { ChatImageService } from './chat-image-service'
 
@@ -99,5 +100,97 @@ describe('ChatImageService.cleanupExpired 保留语义', () => {
     await Promise.all([p1, p2])
     expect(generatedImageStorage.cleanupExpired).toHaveBeenCalledTimes(1)
     expect(generatedImageStorage.cleanupExpired).toHaveBeenCalledWith(30)
+  })
+})
+
+describe('ChatImageService.loadImageByRelativePath', () => {
+  let storageRoot = ''
+
+  beforeEach(async () => {
+    storageRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'chat-image-load-'))
+  })
+
+  afterEach(async () => {
+    await fs.rm(storageRoot, { recursive: true, force: true })
+    jest.restoreAllMocks()
+  })
+
+  const writeStored = async (relativePath: string, content: Buffer) => {
+    const absolute = path.join(storageRoot, relativePath)
+    await fs.mkdir(path.dirname(absolute), { recursive: true })
+    await fs.writeFile(absolute, content)
+    return absolute
+  }
+
+  it('loads a stored image with the base64 payload and its mime type', async () => {
+    const buffer = Buffer.from('historic-image-bytes')
+    await writeStored('2026/02/01/turn-one.png', buffer)
+    const service = new ChatImageService({ prisma: createPrisma(), storageRoot })
+
+    const result = await service.loadImageByRelativePath('2026/02/01/turn-one.png')
+
+    expect(result).toEqual({
+      status: 'loaded',
+      image: { data: buffer.toString('base64'), mime: 'image/png' },
+      byteLength: buffer.byteLength,
+    })
+  })
+
+  it.each([
+    ['path traversal', '../escape.png'],
+    ['empty path', ''],
+    ['posix absolute path', '/etc/passwd'],
+  ])('rejects %s as missing instead of reading outside the storage root', async (_label, relativePath) => {
+    const service = new ChatImageService({ prisma: createPrisma(), storageRoot })
+    const readSpy = jest.spyOn(fs, 'readFile')
+
+    const result = await service.loadImageByRelativePath(relativePath)
+
+    expect(result).toEqual({ status: 'missing' })
+    expect(readSpy).not.toHaveBeenCalled()
+  })
+
+  it('rejects a native absolute path as missing instead of reading outside the storage root', async () => {
+    const service = new ChatImageService({ prisma: createPrisma(), storageRoot })
+    const readSpy = jest.spyOn(fs, 'readFile')
+
+    const result = await service.loadImageByRelativePath(path.join(storageRoot, 'stored.png'))
+
+    expect(result).toEqual({ status: 'missing' })
+    expect(readSpy).not.toHaveBeenCalled()
+  })
+
+  it('reports missing when the stored file has been cleaned up', async () => {
+    const service = new ChatImageService({ prisma: createPrisma(), storageRoot })
+
+    const result = await service.loadImageByRelativePath('2026/02/01/gone.png')
+
+    expect(result).toEqual({ status: 'missing' })
+  })
+
+  it('reports too_large from stat without reading the file into memory', async () => {
+    const buffer = Buffer.alloc(2048, 7)
+    await writeStored('2026/02/01/big.png', buffer)
+    const service = new ChatImageService({ prisma: createPrisma(), storageRoot })
+    const readSpy = jest.spyOn(fs, 'readFile')
+
+    const result = await service.loadImageByRelativePath('2026/02/01/big.png', { maxBytes: 16 })
+
+    expect(result).toEqual({ status: 'too_large', byteLength: buffer.byteLength })
+    expect(readSpy).not.toHaveBeenCalled()
+  })
+
+  it('keeps loading when the byte budget is generous enough', async () => {
+    const buffer = Buffer.from('small')
+    await writeStored('2026/02/01/small.webp', buffer)
+    const service = new ChatImageService({ prisma: createPrisma(), storageRoot })
+
+    const result = await service.loadImageByRelativePath('2026/02/01/small.webp', { maxBytes: 1024 })
+
+    expect(result).toMatchObject({
+      status: 'loaded',
+      image: { mime: 'image/webp' },
+      byteLength: buffer.byteLength,
+    })
   })
 })

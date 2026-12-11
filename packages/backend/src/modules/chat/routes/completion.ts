@@ -209,6 +209,7 @@ export const registerChatCompletionRoutes = (
           historyUpperBound,
           systemSettings: turnContext.systemSettings,
           historySnapshot: turnContext.history,
+          currentUserMessageId: userMessageRecord?.id ?? null,
         });
       } catch (error) {
         if (error instanceof ChatCompletionServiceError) {

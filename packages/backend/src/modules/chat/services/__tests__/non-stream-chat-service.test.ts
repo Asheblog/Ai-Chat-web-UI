@@ -156,6 +156,41 @@ describe('NonStreamChatService', () => {
     })
   })
 
+  it('forwards the current user message id so history exclusion stays id-based', async () => {
+    const { service, requestBuilder } = buildService()
+
+    await service.execute({
+      session: baseSession as any,
+      payload: basePayload,
+      content: 'hello',
+      images: [],
+      quotaSnapshot: null,
+      personalPrompt: null,
+      currentUserMessageId: 4242,
+    })
+
+    expect(requestBuilder.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ currentUserMessageId: 4242 }),
+    )
+  })
+
+  it('passes a null current user message id when the caller has none', async () => {
+    const { service, requestBuilder } = buildService()
+
+    await service.execute({
+      session: baseSession as any,
+      payload: basePayload,
+      content: 'hello',
+      images: [],
+      quotaSnapshot: null,
+      personalPrompt: null,
+    })
+
+    expect(requestBuilder.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ currentUserMessageId: null }),
+    )
+  })
+
   it('throws ChatCompletionServiceError when provider response is not ok', async () => {
     const { service } = buildService({ fetchOk: false })
     await expect(

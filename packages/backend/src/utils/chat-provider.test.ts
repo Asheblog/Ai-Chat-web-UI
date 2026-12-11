@@ -83,3 +83,66 @@ describe('retired provider rejection', () => {
     expect(() => resolveToolProviderAdapter('anthropic')).not.toThrow()
   })
 })
+
+describe('Google GenAI multimodal conversion', () => {
+  const imageUrl = 'data:image/png;base64,aGlzdG9yaWM='
+
+  it('maps historical text plus base64 images to inlineData parts', () => {
+    const request = buildChatProviderRequest({
+      provider: 'google_genai',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      rawModelId: 'gemini-2.5-pro',
+      stream: false,
+      body: {
+        messages: [
+          { role: 'system', content: 'Keep it brief.' },
+          { role: 'user', content: 'What causes rain?' },
+          { role: 'assistant', content: 'Water vapor condenses.' },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Is this a rain cloud?' },
+              { type: 'image_url', image_url: { url: imageUrl } },
+            ],
+          },
+        ],
+      },
+    })
+
+    expect(request.body.contents).toEqual([
+      { role: 'system', parts: [{ text: 'Keep it brief.' }] },
+      { role: 'user', parts: [{ text: 'What causes rain?' }] },
+      { role: 'assistant', parts: [{ text: 'Water vapor condenses.' }] },
+      {
+        role: 'user',
+        parts: [
+          { text: 'Is this a rain cloud?' },
+          { inlineData: { mimeType: 'image/png', data: 'aGlzdG9yaWM=' } },
+        ],
+      },
+    ])
+  })
+
+  it('keeps image-only turns image-only and degrades remote URLs to text refs', () => {
+    const request = buildChatProviderRequest({
+      provider: 'google_genai',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      rawModelId: 'gemini-2.5-pro',
+      stream: false,
+      body: {
+        messages: [
+          { role: 'user', content: [{ type: 'image_url', image_url: { url: imageUrl } }] },
+          {
+            role: 'user',
+            content: [{ type: 'image_url', image_url: { url: 'https://example.com/a.png' } }],
+          },
+        ],
+      },
+    })
+
+    expect(request.body.contents).toEqual([
+      { role: 'user', parts: [{ inlineData: { mimeType: 'image/png', data: 'aGlzdG9yaWM=' } }] },
+      { role: 'user', parts: [{ text: '[image:https://example.com/a.png]' }] },
+    ])
+  })
+})

@@ -41,6 +41,8 @@ interface NonStreamChatRequest {
   historyUpperBound?: Date | null
   systemSettings?: SystemSettingsMap | null
   historySnapshot?: PreStreamHistorySnapshot | null
+  /** 当前轮刚入库的用户消息 id：历史上下文按 id 精确排除，不按文案比对 */
+  currentUserMessageId?: number | null
 }
 
 export interface NonStreamChatResult {
@@ -98,6 +100,7 @@ export class NonStreamChatService {
       historyUpperBound,
       systemSettings,
       historySnapshot,
+      currentUserMessageId,
     } = request
     const prepared = await this.requestBuilder.prepare({
       session,
@@ -110,6 +113,7 @@ export class NonStreamChatService {
       historyUpperBound: historyUpperBound ?? null,
       systemSettings,
       historySnapshot,
+      currentUserMessageId: currentUserMessageId ?? null,
     })
 
     const response = await this.performProviderRequest({

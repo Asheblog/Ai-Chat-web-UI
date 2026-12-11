@@ -491,6 +491,7 @@ export const createChatStreamHandler = (deps: ChatStreamRoutesDeps) => {
         ragContext,
         systemSettings: turnContext.systemSettings,
         historySnapshot: turnContext.history,
+        currentUserMessageId: userMessageRecord?.id ?? null,
       });
 
       const promptTokens = preparedRequest.promptTokens;

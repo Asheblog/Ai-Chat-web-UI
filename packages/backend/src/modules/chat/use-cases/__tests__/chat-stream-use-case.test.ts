@@ -285,6 +285,18 @@ describe('createChatStreamHandler error handling', () => {
     expect(mockPrepare.mock.calls[0][0].contextEnabled).toBe(false)
   })
 
+  it('passes the persisted user message id so history exclusion stays id-based', async () => {
+    const mockPrepare = jest.fn().mockRejectedValue(new Error('stop after wiring check'))
+    const deps = createMinimalDeps({ mockPrepare })
+    const { c } = createMockContext()
+
+    const handler = createChatStreamHandler(deps)
+    await handler(c)
+
+    // message-service mock 固定返回 id 100 的用户消息
+    expect(mockPrepare.mock.calls[0][0].currentUserMessageId).toBe(100)
+  })
+
   it('keeps the compression gate on when the account preference is enabled', async () => {
     const mockPrepare = jest.fn().mockRejectedValue(new Error('stop after wiring check'))
     const deps = createMinimalDeps({ mockPrepare })

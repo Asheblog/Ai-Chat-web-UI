@@ -1,6 +1,11 @@
 import type { PrismaClient } from '@prisma/client'
+import { isMessageAttachmentTableMissing } from '../../utils/chat-images'
 
 export type SystemSettingsMap = Record<string, string>
+
+export type HistoryMessageAttachmentRow = {
+  relativePath: string
+}
 
 export type HistoryMessageRow = {
   id: number
@@ -8,6 +13,8 @@ export type HistoryMessageRow = {
   content: string
   createdAt: Date
   messageGroupId: number | null
+  /** 用户消息附带的图片附件（仅相对路径），供多轮上下文回放历史图片。 */
+  attachments?: HistoryMessageAttachmentRow[]
 }
 
 export type HistoryGroupRow = {
@@ -56,17 +63,37 @@ export async function loadPreStreamHistorySnapshot(
     ...(params.historyUpperBound ? { createdAt: { lte: params.historyUpperBound } } : {}),
   }
 
-  const messages = (await (prisma as any).message.findMany({
-    where: messageWhere,
-    select: {
-      id: true,
-      role: true,
-      content: true,
-      createdAt: true,
-      messageGroupId: true,
-    },
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-  })) as HistoryMessageRow[]
+  const messageSelect = {
+    id: true,
+    role: true,
+    content: true,
+    createdAt: true,
+    messageGroupId: true,
+  } as const
+
+  // 历史快照要带附件相对路径，后续按预算回放历史图片；未迁移的库没有
+  // message_attachments 表，此时退回不带附件的查询，不能让整个会话打不开。
+  let messages: HistoryMessageRow[]
+  try {
+    messages = (await (prisma as any).message.findMany({
+      where: messageWhere,
+      select: {
+        ...messageSelect,
+        attachments: {
+          select: { relativePath: true },
+          orderBy: { id: 'asc' },
+        },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    })) as HistoryMessageRow[]
+  } catch (error) {
+    if (!isMessageAttachmentTableMissing(error)) throw error
+    messages = (await (prisma as any).message.findMany({
+      where: messageWhere,
+      select: messageSelect,
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    })) as HistoryMessageRow[]
+  }
 
   const groupedIds = Array.from(
     new Set(

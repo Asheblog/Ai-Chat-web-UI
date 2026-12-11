@@ -6,6 +6,15 @@ import {
   resolveContextLimit as defaultResolveContextLimit,
 } from '../services/context/legacy-utils'
 import { cleanupExpiredChatImages as defaultCleanupExpiredChatImages } from '../services/attachment/legacy-utils'
+import {
+  loadPersistedChatImageByRelativePath as defaultLoadPersistedChatImageByRelativePath,
+  type LoadedChatImageResult,
+} from '../services/attachment/legacy-utils'
+import {
+  resolveModelCapabilitiesForSession as defaultResolveModelCapabilitiesForSession,
+} from '../utils/model-capabilities'
+import { isMessageAttachmentTableMissing } from '../utils/chat-images'
+import type { CapabilityFlags } from '../utils/capabilities'
 import { SecretVaultService } from '../services/secret-vault'
 import { ConnectionServiceError } from '../services/connections/connection-service'
 import { CHAT_IMAGE_DEFAULT_RETENTION_DAYS } from '../config/storage'
@@ -24,6 +33,14 @@ import { resolveStreamConfig } from '../services/stream/stream-config-resolver'
 
 /** provider 超时的设置契约下限，与 api/settings.ts 的校验保持一致。 */
 const MIN_PROVIDER_TIMEOUT_MS = 10_000
+
+/**
+ * 多轮上下文回放历史图片的默认预算。
+ * 只要历史里的用户消息带过图，就按此预算把图重新带回上下文（纯文本追问、
+ * 多图对比追问都受益）；按张数与总字节双限，避免长会话把请求体/上下文撑爆。
+ */
+export const DEFAULT_HISTORY_IMAGE_MAX_COUNT = 8
+export const DEFAULT_HISTORY_IMAGE_MAX_TOTAL_BYTES = 20 * 1024 * 1024
 
 /** Anthropic 的 max_tokens 必填；自动模式下用保守值，避免把上下文总上限当输出上限。 */
 const AUTO_ANTHROPIC_MAX_OUTPUT_TOKENS = 4096
@@ -91,6 +108,12 @@ export interface PrepareChatRequestParams {
   systemSettings?: SystemSettingsMap | null
   /** 同 turn 历史快照，避免重复扫消息 */
   historySnapshot?: PreStreamHistorySnapshot | null
+  /**
+   * 当前轮刚入库的用户消息 id。
+   * 有它时按 id 精确排除，避免历史里同文案的上一条消息（例如只发图片时的
+   * 默认提示语）被 content 相等判定一起误删。
+   */
+  currentUserMessageId?: number | null
 }
 
 export interface ChatRequestBuilderDeps {
@@ -99,6 +122,12 @@ export interface ChatRequestBuilderDeps {
   resolveContextLimit?: typeof defaultResolveContextLimit
   resolveCompletionLimit?: typeof defaultResolveCompletionLimit
   cleanupExpiredChatImages?: typeof defaultCleanupExpiredChatImages
+  loadChatImageByRelativePath?: typeof defaultLoadPersistedChatImageByRelativePath
+  resolveModelCapabilities?: typeof defaultResolveModelCapabilitiesForSession
+  /** 上下文回放历史图片的张数上限 */
+  historyImageMaxCount?: number
+  /** 上下文回放历史图片的总字节上限 */
+  historyImageMaxTotalBytes?: number
   secretVault?: SecretVaultService
 }
 
@@ -120,6 +149,10 @@ export class ChatRequestBuilder {
   private resolveContextLimit: typeof defaultResolveContextLimit
   private resolveCompletionLimit: typeof defaultResolveCompletionLimit
   private cleanupExpiredChatImages: typeof defaultCleanupExpiredChatImages
+  private loadChatImageByRelativePath: typeof defaultLoadPersistedChatImageByRelativePath
+  private resolveModelCapabilities: typeof defaultResolveModelCapabilitiesForSession
+  private historyImageMaxCount: number
+  private historyImageMaxTotalBytes: number
   private secretVault?: SecretVaultService
   private readonly defaultSessionPromptTemplate = '你是一位乐于助人的AI助手。'
 
@@ -129,7 +162,25 @@ export class ChatRequestBuilder {
     this.resolveContextLimit = deps.resolveContextLimit ?? defaultResolveContextLimit
     this.resolveCompletionLimit = deps.resolveCompletionLimit ?? defaultResolveCompletionLimit
     this.cleanupExpiredChatImages = deps.cleanupExpiredChatImages ?? defaultCleanupExpiredChatImages
+    this.loadChatImageByRelativePath =
+      deps.loadChatImageByRelativePath ?? defaultLoadPersistedChatImageByRelativePath
+    this.resolveModelCapabilities =
+      deps.resolveModelCapabilities ?? defaultResolveModelCapabilitiesForSession
+    this.historyImageMaxCount = this.resolveNonNegativeInt(
+      deps.historyImageMaxCount,
+      DEFAULT_HISTORY_IMAGE_MAX_COUNT,
+    )
+    this.historyImageMaxTotalBytes = this.resolveNonNegativeInt(
+      deps.historyImageMaxTotalBytes,
+      DEFAULT_HISTORY_IMAGE_MAX_TOTAL_BYTES,
+    )
     this.secretVault = deps.secretVault
+  }
+
+  /** 预算配置只接受非负整数；非法值回落到默认，避免 `maxCount: -1` 静默禁用回放。 */
+  private resolveNonNegativeInt(value: number | undefined, fallback: number): number {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return fallback
+    return Math.floor(value)
   }
 
   async prepare(params: PrepareChatRequestParams): Promise<PreparedChatRequest> {
@@ -244,6 +295,7 @@ export class ChatRequestBuilder {
       contextEnabled,
       historyUpperBound: params.historyUpperBound ?? null,
       pinnedSystemMessages: cleanedSystemPrompts,
+      currentUserMessageId: params.currentUserMessageId ?? null,
     })
 
     const contextMessages = contextInfo.truncatedContext
@@ -351,6 +403,8 @@ export class ChatRequestBuilder {
     historyUpperBound: Date | null
     historySnapshot?: PreStreamHistorySnapshot | null
     pinnedSystemMessages: Array<{ role: 'system'; content: string }>
+    /** 当前轮刚入库的用户消息 id；有它时按 id 精确排除，而不是按文案比对 */
+    currentUserMessageId: number | null
   }) {
     const contextLimit = await this.resolveContextLimit({
       connectionId: params.connectionId,
@@ -366,8 +420,16 @@ export class ChatRequestBuilder {
 
     let truncatedConversation: Array<{ role: string; content: string }>
     let compressionSummaries: Array<{ role: string; content: string }> = []
+    // 历史用户消息的附件路径，按消息对象身份关联；截断后仍留在上下文里的消息才回放图片。
+    const attachmentPathsByMessage = new WeakMap<object, string[]>()
     if (params.contextEnabled) {
-      let ungroupedMessages: Array<{ id: number; role: string; content: string; createdAt: Date }>
+      let ungroupedMessages: Array<{
+        id: number
+        role: string
+        content: string
+        createdAt: Date
+        attachments?: Array<{ relativePath: string }>
+      }>
       let groupedMessageRefs: Array<{ id: number; messageGroupId: number | null; createdAt: Date }>
       let groups: Array<{ id: number; summary: string; metadataJson?: string | null }>
 
@@ -379,6 +441,7 @@ export class ChatRequestBuilder {
             role: msg.role,
             content: msg.content,
             createdAt: msg.createdAt,
+            attachments: msg.attachments,
           }))
         groupedMessageRefs = params.historySnapshot.messages
           .filter((msg) => typeof msg.messageGroupId === 'number')
@@ -394,20 +457,57 @@ export class ChatRequestBuilder {
           ...(params.historyUpperBound ? { createdAt: { lte: params.historyUpperBound } } : {}),
         }
 
+        const ungroupedSelect = {
+          id: true,
+          role: true,
+          content: true,
+          createdAt: true,
+        } as const
+        // 历史需要回放图片，所以顺带取附件相对路径；未迁移的库没有该表，
+        // 退回不带附件的查询而不是让整轮对话失败。
+        const loadUngrouped = async () => {
+          try {
+            return (await (this.prisma as any).message.findMany({
+              where: {
+                ...messageWhere,
+                messageGroupId: null,
+              },
+              select: {
+                ...ungroupedSelect,
+                attachments: {
+                  select: { relativePath: true },
+                  orderBy: { id: 'asc' },
+                },
+              },
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            })) as Array<{
+              id: number
+              role: string
+              content: string
+              createdAt: Date
+              attachments?: Array<{ relativePath: string }>
+            }>
+          } catch (error) {
+            if (!isMessageAttachmentTableMissing(error)) throw error
+            return (await (this.prisma as any).message.findMany({
+              where: {
+                ...messageWhere,
+                messageGroupId: null,
+              },
+              select: ungroupedSelect,
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            })) as Array<{
+              id: number
+              role: string
+              content: string
+              createdAt: Date
+              attachments?: Array<{ relativePath: string }>
+            }>
+          }
+        }
+
         const [loadedUngrouped, loadedGroupedRefs] = await Promise.all([
-          (this.prisma as any).message.findMany({
-            where: {
-              ...messageWhere,
-              messageGroupId: null,
-            },
-            select: {
-              id: true,
-              role: true,
-              content: true,
-              createdAt: true,
-            },
-            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-          }) as Promise<Array<{ id: number; role: string; content: string; createdAt: Date }>>,
+          loadUngrouped(),
           (this.prisma as any).message.findMany({
             where: {
               ...messageWhere,
@@ -448,15 +548,23 @@ export class ChatRequestBuilder {
       }
 
       const conversationItems: Array<{
+        id: number
         role: string
         content: string
         createdAt: Date
         sortKey: string
+        attachmentPaths: string[]
       }> = ungroupedMessages.map((msg) => ({
+        id: msg.id,
         role: msg.role,
         content: msg.content,
         createdAt: msg.createdAt,
         sortKey: `m:${msg.id}`,
+        attachmentPaths: Array.isArray(msg.attachments)
+          ? msg.attachments
+              .map((attachment) => attachment?.relativePath)
+              .filter((path): path is string => typeof path === 'string' && path.trim().length > 0)
+          : [],
       }))
 
       // 压缩摘要独立收集，将置于固定位置（system prompt 之后、对话历史之前），
@@ -505,14 +613,27 @@ export class ChatRequestBuilder {
         }
       }
 
+      const currentUserMessageId = params.currentUserMessageId
       const conversation = conversationItems
         .sort((a, b) => {
           const timeDiff = a.createdAt.getTime() - b.createdAt.getTime()
           if (timeDiff !== 0) return timeDiff
           return a.sortKey.localeCompare(b.sortKey)
         })
-        .map((item) => ({ role: item.role, content: item.content }))
-        .filter((msg) => msg.role !== 'user' || msg.content !== params.actorContent)
+        // 当前轮刚入库的用户消息要剔除（下面单独追加），但只能按 id 剔除：
+        // 按 content 比对会把历史里同文案的上一轮一起删掉（例如只发图片时的默认提示语）。
+        .filter((item) =>
+          typeof currentUserMessageId === 'number'
+            ? item.id !== currentUserMessageId
+            : item.role !== 'user' || item.content !== params.actorContent,
+        )
+        .map((item) => {
+          const entry = { role: item.role, content: item.content }
+          if (item.role === 'user' && item.attachmentPaths.length > 0) {
+            attachmentPathsByMessage.set(entry, item.attachmentPaths)
+          }
+          return entry
+        })
 
       const toTruncate = conversation.concat([{ role: 'user', content: params.actorContent }])
       // 扣除压缩摘要的 token 预算，确保它们始终被包含
@@ -529,6 +650,12 @@ export class ChatRequestBuilder {
     }
 
     const combined = [...pinned, ...compressionSummaries, ...truncatedConversation]
+    const contextMessages = await this.hydrateHistoricalImages({
+      messages: combined,
+      attachmentPathsByMessage,
+      connectionId: params.connectionId,
+      modelRawId: params.modelRawId,
+    })
     const promptTokens = await this.tokenizer.countConversationTokens(combined)
     const contextRemaining = Math.max(0, contextLimit - promptTokens)
     const completionLimit = await this.resolveCompletionLimit({
@@ -549,12 +676,133 @@ export class ChatRequestBuilder {
         : Math.max(1, Math.min(requestedLimit, Math.max(1, contextRemaining)))
 
     return {
-      truncatedContext: combined,
+      truncatedContext: contextMessages,
       promptTokens,
       contextLimit,
       contextRemaining,
       appliedMaxTokens,
     }
+  }
+
+  /**
+   * 把留在上下文里的历史用户消息图片重新加载成多模态内容。
+   *
+   * 背景：每轮请求只携带「本轮新图」，历史图片只在库里；若历史只回放文字，
+   * 模型下一轮就看不到上一轮图，用户追问时会反问「再提供一下图片」。
+   *
+   * 预算与降级：按张数/总字节双限，从最新消息往回载入；不可用（过期、被清理）
+   * 与超预算都不用静默丢图，而是追加一句提示，让模型知道自己看不到什么。
+   */
+  private async hydrateHistoricalImages(params: {
+    messages: Array<{ role: string; content: any }>
+    attachmentPathsByMessage: WeakMap<object, string[]>
+    connectionId: number
+    modelRawId: string
+  }) {
+    const targets = params.messages
+      .map((message, index) => ({ message, index }))
+      .filter(({ message }) => {
+        if (message?.role !== 'user') return false
+        const paths = params.attachmentPathsByMessage.get(message)
+        return Array.isArray(paths) && paths.length > 0
+      })
+    // 纯文本会话（绝大多数情况）走快路径：不多查一次能力、不碰磁盘。
+    if (targets.length === 0) return params.messages
+
+    const capabilities = await this.resolveModelCapabilities(this.prisma, {
+      connectionId: params.connectionId,
+      modelRawId: params.modelRawId,
+    })
+    // 未知（undefined）按支持处理，与 Web/移动/桌面端 `?? true` 的判定一致：
+    // 能力启发式只认固定前缀串，gemini / gpt-5 / 自建中转会落在未知，不能当成不支持。
+    const visionSupported = this.isVisionSupported(capabilities)
+
+    const hydratedByIndex = new Map<number, { role: string; content: any }>()
+    let usedCount = 0
+    let usedBytes = 0
+
+    // 从最新往旧回放：超预算时被舍弃的是最早的历史图，而不是刚刚发过的那张。
+    for (let cursor = targets.length - 1; cursor >= 0; cursor -= 1) {
+      const { message, index } = targets[cursor]
+      const paths = params.attachmentPathsByMessage.get(message) ?? []
+      const baseText = typeof message.content === 'string' ? message.content.trim() : ''
+
+      if (!visionSupported) {
+        const note = `[该历史消息附带 ${paths.length} 张图片，当前模型不支持视觉输入，无法查看图片]`
+        hydratedByIndex.set(index, {
+          role: 'user',
+          content: baseText ? `${baseText}\n\n${note}` : note,
+        })
+        continue
+      }
+
+      const loadedImages: Array<{ data: string; mime: string }> = []
+      let omittedCount = 0
+      let missingCount = 0
+
+      for (const relativePath of paths) {
+        const remainingBytes = this.historyImageMaxTotalBytes - usedBytes
+        if (usedCount >= this.historyImageMaxCount || remainingBytes <= 0) {
+          omittedCount += 1
+          continue
+        }
+        const loaded: LoadedChatImageResult = await this.loadChatImageByRelativePath(relativePath, {
+          maxBytes: remainingBytes,
+        })
+        if (loaded.status === 'loaded') {
+          loadedImages.push(loaded.image)
+          usedCount += 1
+          usedBytes += loaded.byteLength
+        } else if (loaded.status === 'too_large') {
+          omittedCount += 1
+        } else {
+          // 过期/清理掉的图片不占用预算：不该因为它把还能用的旧图挤下去。
+          missingCount += 1
+        }
+      }
+
+      const notes: string[] = []
+      if (missingCount > 0) {
+        notes.push(
+          loadedImages.length > 0
+            ? `[该历史消息另有 ${missingCount} 张图片已过期或不可用，无法重新查看]`
+            : `[该历史消息原有 ${missingCount} 张图片已过期或不可用，无法重新查看]`,
+        )
+      }
+      if (omittedCount > 0) {
+        notes.push(
+          loadedImages.length > 0
+            ? `[该历史消息另有 ${omittedCount} 张图片因上下文体积限制未重新载入]`
+            : `[该历史消息原有 ${omittedCount} 张图片因上下文体积限制未重新载入]`,
+        )
+      }
+
+      const combinedText = notes.length > 0 ? [baseText, ...notes].filter(Boolean).join('\n\n') : baseText
+
+      if (loadedImages.length > 0) {
+        const parts: Array<{ type: string; text?: string; image_url?: { url: string } }> = []
+        // 空 text 块会被 Anthropic 拒绝，纯图片历史消息只发图片块。
+        if (combinedText) {
+          parts.push({ type: 'text', text: combinedText })
+        }
+        for (const image of loadedImages) {
+          parts.push({
+            type: 'image_url',
+            image_url: { url: `data:${image.mime};base64,${image.data}` },
+          })
+        }
+        hydratedByIndex.set(index, { role: 'user', content: parts })
+      } else if (combinedText) {
+        hydratedByIndex.set(index, { role: 'user', content: combinedText })
+      }
+    }
+
+    if (hydratedByIndex.size === 0) return params.messages
+    return params.messages.map((message, index) => hydratedByIndex.get(index) ?? message)
+  }
+
+  private isVisionSupported(capabilities: CapabilityFlags | null | undefined): boolean {
+    return capabilities?.vision !== false
   }
 
   private appendUserContent(

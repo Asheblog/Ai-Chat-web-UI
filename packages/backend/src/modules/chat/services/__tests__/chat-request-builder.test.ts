@@ -30,7 +30,13 @@ const baseSession = {
   },
 }
 
-const buildBuilder = () => {
+const buildBuilder = (overrides: {
+  loadChatImageByRelativePath?: jest.Mock
+  resolveModelCapabilities?: jest.Mock
+  historyImageMaxCount?: number
+  historyImageMaxTotalBytes?: number
+  prismaModelCatalogFindFirst?: jest.Mock
+} = {}) => {
   const prisma = {
     message: {
       findMany: jest.fn(),
@@ -40,6 +46,7 @@ const buildBuilder = () => {
     },
     modelCatalog: {
       findMany: jest.fn(),
+      findFirst: overrides.prismaModelCatalogFindFirst ?? jest.fn(async () => null),
     },
   }
   const tokenizer = {
@@ -49,6 +56,11 @@ const buildBuilder = () => {
   const resolveContextLimit = jest.fn()
   const resolveCompletionLimit = jest.fn()
   const cleanupExpiredChatImages = jest.fn(() => Promise.resolve())
+  // 默认历史图片不可用：现有用例都不带附件，这个默认值只是防真实读盘。
+  const loadChatImageByRelativePath = overrides.loadChatImageByRelativePath
+    ?? jest.fn(async () => ({ status: 'missing' }))
+  const resolveModelCapabilities = overrides.resolveModelCapabilities
+    ?? jest.fn(async () => ({}))
   const secretVault = { decryptById: jest.fn(() => Promise.resolve('decoded')) }
 
   const builder = new ChatRequestBuilder({
@@ -57,6 +69,14 @@ const buildBuilder = () => {
     resolveContextLimit,
     resolveCompletionLimit,
     cleanupExpiredChatImages,
+    loadChatImageByRelativePath: loadChatImageByRelativePath as any,
+    resolveModelCapabilities: resolveModelCapabilities as any,
+    ...(overrides.historyImageMaxCount === undefined
+      ? {}
+      : { historyImageMaxCount: overrides.historyImageMaxCount }),
+    ...(overrides.historyImageMaxTotalBytes === undefined
+      ? {}
+      : { historyImageMaxTotalBytes: overrides.historyImageMaxTotalBytes }),
     secretVault: secretVault as any,
   })
 
@@ -66,6 +86,8 @@ const buildBuilder = () => {
     resolveContextLimit,
     resolveCompletionLimit,
     cleanupExpiredChatImages,
+    loadChatImageByRelativePath,
+    resolveModelCapabilities,
     secretVault,
     builder,
   }
@@ -887,5 +909,482 @@ describe('ChatRequestBuilder prompt caching & prefix stability', () => {
       payload: { custom_body: { prompt_cache_key: null } },
     })
     expect('prompt_cache_key' in disabledPrepared.baseRequestBody).toBe(false)
+  })
+})
+
+describe('ChatRequestBuilder multi-turn historical image replay', () => {
+  const IMAGE_BASE64 = 'aGlzdG9yaWM='
+  const IMAGE_DATA_URL = `data:image/png;base64,${IMAGE_BASE64}`
+  const TURN_ONE_AT = new Date('2026-02-01T10:00:00Z')
+  const TURN_TWO_AT = new Date('2026-02-01T10:01:00Z')
+
+  const buildHistory = (options: {
+    turnOneContent?: string
+    turnOnePaths?: string[]
+    extraTurns?: Array<{
+      id: number
+      role: string
+      content: string
+      createdAt: Date
+      attachmentPaths?: string[]
+    }>
+  } = {}) => {
+    const turnOne = {
+      id: 11,
+      role: 'user',
+      content: options.turnOneContent ?? '这张图里是什么？',
+      createdAt: TURN_ONE_AT,
+      messageGroupId: null,
+      attachments: (options.turnOnePaths ?? ['2026/02/01/turn-one.png']).map((relativePath) => ({
+        relativePath,
+      })),
+    }
+    const assistant = {
+      id: 12,
+      role: 'assistant',
+      content: '图上是一只猫。',
+      createdAt: new Date('2026-02-01T10:00:30Z'),
+      messageGroupId: null,
+    }
+    const extra = (options.extraTurns ?? []).map((turn) => ({
+      id: turn.id,
+      role: turn.role,
+      content: turn.content,
+      createdAt: turn.createdAt,
+      messageGroupId: null,
+      attachments: (turn.attachmentPaths ?? []).map((relativePath) => ({ relativePath })),
+    }))
+    return { messages: [turnOne, assistant, ...extra], groups: [] }
+  }
+
+  const prepareFollowUp = async (options: {
+    overrides?: Parameters<typeof buildBuilder>[0]
+    history?: any
+    content?: string
+    currentUserMessageId?: number | null
+    contextEnabled?: boolean
+    session?: any
+    useDbFallback?: boolean
+    dbMessages?: any[]
+  } = {}) => {
+    const harness = buildBuilder(options.overrides ?? {})
+    harness.prisma.systemSetting.findMany.mockResolvedValue([])
+    harness.prisma.modelCatalog.findMany.mockResolvedValue([])
+    harness.prisma.message.findMany.mockResolvedValue(
+      options.useDbFallback ? options.dbMessages ?? [] : [],
+    )
+    // 透传截断，确保历史对象身份不变，WeakMap 能命中附件路径。
+    harness.tokenizer.truncateMessages.mockImplementation(
+      async (messages: any[]) => messages.slice(),
+    )
+    harness.tokenizer.countConversationTokens.mockResolvedValue(10)
+    harness.resolveContextLimit.mockResolvedValue(4000)
+    harness.resolveCompletionLimit.mockResolvedValue(500)
+
+    const content = options.content ?? '那它是什么品种？'
+    const prepared = await harness.builder.prepare({
+      session: options.session ?? (baseSession as any),
+      payload: { sessionId: 1, content } as any,
+      content,
+      images: [],
+      mode: 'stream',
+      contextEnabled: options.contextEnabled ?? true,
+      currentUserMessageId: options.currentUserMessageId ?? null,
+      ...(options.useDbFallback ? {} : { historySnapshot: options.history ?? buildHistory() }),
+    })
+
+    return { ...harness, prepared }
+  }
+
+  it('replays the previous turn image into the OpenAI payload on a text-only follow-up', async () => {
+    const loadChatImageByRelativePath = jest.fn(async () => ({
+      status: 'loaded',
+      image: { data: IMAGE_BASE64, mime: 'image/png' },
+      byteLength: 12,
+    }))
+    const { prepared } = await prepareFollowUp({
+      overrides: { loadChatImageByRelativePath },
+    })
+
+    const payload = prepared.baseRequestBody.messages
+    const historical = payload.find(
+      (msg: any) => msg.role === 'user' && Array.isArray(msg.content),
+    )
+    expect(historical).toBeTruthy()
+    expect(historical.content).toEqual([
+      { type: 'text', text: '这张图里是什么？' },
+      { type: 'image_url', image_url: { url: IMAGE_DATA_URL } },
+    ])
+    // 只读一次：当前轮消息不带附件，不会重复加载同一张图。
+    expect(loadChatImageByRelativePath).toHaveBeenCalledTimes(1)
+    expect(loadChatImageByRelativePath).toHaveBeenCalledWith('2026/02/01/turn-one.png', {
+      maxBytes: expect.any(Number),
+    })
+
+    const last = payload[payload.length - 1]
+    expect(last.role).toBe('user')
+    expect(last.content).toEqual([
+      { type: 'text', text: '那它是什么品种？' },
+      { type: 'text', text: expect.stringContaining('[当前时间:') },
+    ])
+  })
+
+  it.each([
+    {
+      provider: 'openai_responses',
+      assert: (body: any) => {
+        const message = body.input.find(
+          (item: any) => item.role === 'user' && Array.isArray(item.content)
+            && item.content.some((part: any) => part.type === 'input_image'),
+        )
+        expect(message.content).toEqual([
+          { type: 'input_text', text: '这张图里是什么？' },
+          { type: 'input_image', detail: 'auto', image_url: IMAGE_DATA_URL },
+        ])
+      },
+    },
+    {
+      provider: 'anthropic',
+      assert: (body: any) => {
+        const message = body.messages.find(
+          (item: any) => item.role === 'user' && Array.isArray(item.content)
+            && item.content.some((part: any) => part.type === 'image'),
+        )
+        expect(message.content).toEqual([
+          { type: 'text', text: '这张图里是什么？' },
+          {
+            type: 'image',
+            source: { type: 'base64', media_type: 'image/png', data: IMAGE_BASE64 },
+          },
+        ])
+      },
+    },
+    {
+      provider: 'google_genai',
+      assert: (body: any) => {
+        const content = body.contents.find(
+          (item: any) => item.role === 'user'
+            && item.parts.some((part: any) => part.inlineData),
+        )
+        expect(content.parts).toEqual([
+          { text: '这张图里是什么？' },
+          { inlineData: { mimeType: 'image/png', data: IMAGE_BASE64 } },
+        ])
+      },
+    },
+  ])('replays the historical image through $provider conversion', async ({ provider, assert }) => {
+    const loadChatImageByRelativePath = jest.fn(async () => ({
+      status: 'loaded',
+      image: { data: IMAGE_BASE64, mime: 'image/png' },
+      byteLength: 12,
+    }))
+    const { prepared } = await prepareFollowUp({
+      overrides: { loadChatImageByRelativePath },
+      session: {
+        ...baseSession,
+        connection: { ...baseSession.connection, provider },
+      },
+    })
+
+    expect(prepared.providerRequest.providerLabel).toBe(provider)
+    assert(prepared.providerRequest.body)
+  })
+
+  it('replays historical images loaded from the database when no snapshot is provided', async () => {
+    const loadChatImageByRelativePath = jest.fn(async () => ({
+      status: 'loaded',
+      image: { data: IMAGE_BASE64, mime: 'image/png' },
+      byteLength: 12,
+    }))
+    const { prepared, prisma } = await prepareFollowUp({
+      overrides: { loadChatImageByRelativePath },
+      useDbFallback: true,
+      dbMessages: buildHistory().messages.map((msg) => ({
+        ...msg,
+        attachments: (msg as any).attachments ?? [],
+      })),
+    })
+
+    const ungroupedQuery = prisma.message.findMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => args?.where?.messageGroupId === null)
+    expect(ungroupedQuery.select.attachments).toEqual({
+      select: { relativePath: true },
+      orderBy: { id: 'asc' },
+    })
+    expect(JSON.stringify(prepared.baseRequestBody.messages)).toContain(IMAGE_DATA_URL)
+  })
+
+  it('keeps image-only historical turns image-only without an empty text block', async () => {
+    const loadChatImageByRelativePath = jest.fn(async () => ({
+      status: 'loaded',
+      image: { data: IMAGE_BASE64, mime: 'image/png' },
+      byteLength: 12,
+    }))
+    const { prepared } = await prepareFollowUp({
+      overrides: { loadChatImageByRelativePath },
+      history: buildHistory({ turnOneContent: '' }),
+    })
+
+    const historical = prepared.baseRequestBody.messages.find(
+      (msg: any) => msg.role === 'user' && Array.isArray(msg.content),
+    )
+    expect(historical.content).toEqual([
+      { type: 'image_url', image_url: { url: IMAGE_DATA_URL } },
+    ])
+  })
+
+  it('excludes only the current message id so identical earlier prompts keep their images', async () => {
+    const loadChatImageByRelativePath = jest.fn(async () => ({
+      status: 'loaded',
+      image: { data: IMAGE_BASE64, mime: 'image/png' },
+      byteLength: 12,
+    }))
+    const history = buildHistory({
+      turnOneContent: '请查看这些图片',
+      turnOnePaths: ['2026/02/01/first.png'],
+      extraTurns: [
+        {
+          id: 14,
+          role: 'assistant',
+          content: '第一张图是一只狗。',
+          createdAt: new Date('2026-02-01T10:00:45Z'),
+        },
+        {
+          id: 15,
+          role: 'user',
+          content: '请查看这些图片',
+          createdAt: TURN_TWO_AT,
+          attachmentPaths: ['2026/02/01/second.png'],
+        },
+        {
+          id: 16,
+          role: 'assistant',
+          content: '第二张图是一只猫。',
+          createdAt: new Date('2026-02-01T10:01:30Z'),
+        },
+      ],
+    })
+
+    const { prepared } = await prepareFollowUp({
+      overrides: { loadChatImageByRelativePath },
+      history,
+      content: '那第一张图是什么？',
+      currentUserMessageId: 17,
+    })
+
+    // 两轮同文案的图片消息都必须留在历史里，各自带回自己的图。
+    expect(loadChatImageByRelativePath).toHaveBeenCalledWith(
+      '2026/02/01/first.png',
+      { maxBytes: expect.any(Number) },
+    )
+    expect(loadChatImageByRelativePath).toHaveBeenCalledWith(
+      '2026/02/01/second.png',
+      { maxBytes: expect.any(Number) },
+    )
+    const imageParts = prepared.baseRequestBody.messages.flatMap((msg: any) =>
+      Array.isArray(msg.content) ? msg.content.filter((part: any) => part.type === 'image_url') : [],
+    )
+    expect(imageParts).toHaveLength(2)
+    expect(imageParts.map((part: any) => part.image_url.url)).toEqual([
+      IMAGE_DATA_URL,
+      IMAGE_DATA_URL,
+    ])
+  })
+
+  it('keeps the current turn images only once when the snapshot already contains that turn', async () => {
+    const CURRENT_BASE64 = 'Y3VycmVudA=='
+    const loadChatImageByRelativePath = jest.fn(async () => ({
+      status: 'loaded',
+      image: { data: IMAGE_BASE64, mime: 'image/png' },
+      byteLength: 12,
+    }))
+    const harness = buildBuilder({ loadChatImageByRelativePath })
+    harness.prisma.systemSetting.findMany.mockResolvedValue([])
+    harness.prisma.modelCatalog.findMany.mockResolvedValue([])
+    harness.prisma.message.findMany.mockResolvedValue([])
+    harness.tokenizer.truncateMessages.mockImplementation(async (messages: any[]) => messages.slice())
+    harness.tokenizer.countConversationTokens.mockResolvedValue(10)
+    harness.resolveContextLimit.mockResolvedValue(4000)
+    harness.resolveCompletionLimit.mockResolvedValue(500)
+
+    // 快照里已经包含当前第 2 轮（id 15），且与第 1 轮同文案、各自带图。
+    const history = buildHistory({
+      turnOneContent: '请查看这些图片',
+      turnOnePaths: ['2026/02/01/first.png'],
+      extraTurns: [
+        {
+          id: 15,
+          role: 'user',
+          content: '请查看这些图片',
+          createdAt: TURN_TWO_AT,
+          attachmentPaths: ['2026/02/01/second.png'],
+        },
+      ],
+    })
+
+    const prepared = await harness.builder.prepare({
+      session: baseSession as any,
+      payload: { sessionId: 1, content: '请查看这些图片' } as any,
+      content: '请查看这些图片',
+      images: [{ data: CURRENT_BASE64, mime: 'image/png' }],
+      mode: 'stream',
+      historySnapshot: history as any,
+      currentUserMessageId: 15,
+    })
+
+    // 当前轮（id 15）从历史里剔除，所以只回放第 1 轮的图；本轮自身带图由 images 负责。
+    expect(loadChatImageByRelativePath).toHaveBeenCalledTimes(1)
+    expect(loadChatImageByRelativePath).toHaveBeenCalledWith(
+      '2026/02/01/first.png',
+      { maxBytes: expect.any(Number) },
+    )
+    expect(loadChatImageByRelativePath).not.toHaveBeenCalledWith(
+      '2026/02/01/second.png',
+      expect.anything(),
+    )
+
+    const messages = prepared.baseRequestBody.messages
+    const imageParts = messages.flatMap((msg: any) =>
+      Array.isArray(msg.content) ? msg.content.filter((part: any) => part.type === 'image_url') : [],
+    )
+    expect(imageParts.map((part: any) => part.image_url.url)).toEqual([
+      IMAGE_DATA_URL,
+      `data:image/png;base64,${CURRENT_BASE64}`,
+    ])
+    // 当前轮只出现一次（历史里的同 id 消息被剔除，没有重复提问）。
+    // 注意：第 1 轮与当前轮文案相同，所以不能按文案计数；改按角色消息数与内容判定。
+    const userMessages = messages.filter((msg: any) => msg.role === 'user')
+    expect(userMessages).toHaveLength(2)
+    expect(JSON.stringify(messages)).not.toContain('2026/02/01/second.png')
+    const lastUser = userMessages[userMessages.length - 1]
+    expect(lastUser.content).toEqual([
+      { type: 'text', text: '请查看这些图片' },
+      { type: 'image_url', image_url: { url: `data:image/png;base64,${CURRENT_BASE64}` } },
+      { type: 'text', text: expect.stringContaining('[当前时间:') },
+    ])
+  })
+
+  it('degrades to a text notice when the model reports no vision support', async () => {
+    const loadChatImageByRelativePath = jest.fn()
+    const { prepared } = await prepareFollowUp({
+      overrides: {
+        loadChatImageByRelativePath,
+        resolveModelCapabilities: jest.fn(async () => ({ vision: false })),
+      },
+    })
+
+    const serialized = JSON.stringify(prepared.baseRequestBody.messages)
+    expect(serialized).not.toContain('image_url')
+    expect(serialized).toContain('当前模型不支持视觉输入，无法查看图片')
+    expect(loadChatImageByRelativePath).not.toHaveBeenCalled()
+  })
+
+  it('still replays images when vision capability is unknown', async () => {
+    const loadChatImageByRelativePath = jest.fn(async () => ({
+      status: 'loaded',
+      image: { data: IMAGE_BASE64, mime: 'image/png' },
+      byteLength: 12,
+    }))
+    const { prepared, resolveModelCapabilities } = await prepareFollowUp({
+      overrides: {
+        loadChatImageByRelativePath,
+        resolveModelCapabilities: jest.fn(async () => ({})),
+      },
+    })
+
+    expect(resolveModelCapabilities).toHaveBeenCalled()
+    expect(JSON.stringify(prepared.baseRequestBody.messages)).toContain(IMAGE_DATA_URL)
+  })
+
+  it('degrades gracefully when a stored attachment is gone and keeps the text turn', async () => {
+    const loadChatImageByRelativePath = jest.fn(async () => ({ status: 'missing' }))
+    const { prepared } = await prepareFollowUp({
+      overrides: { loadChatImageByRelativePath },
+    })
+
+    const serialized = JSON.stringify(prepared.baseRequestBody.messages)
+    expect(serialized).not.toContain('image_url')
+    expect(serialized).toContain('已过期或不可用')
+    expect(serialized).toContain('这张图里是什么？')
+  })
+
+  it('caps replayed image count from the newest history first and notes the skipped ones', async () => {
+    const loadChatImageByRelativePath = jest.fn(async (relativePath: string) => ({
+      status: 'loaded',
+      image: { data: `${IMAGE_BASE64}-${relativePath}`, mime: 'image/png' },
+      byteLength: 1,
+    }))
+    const history = buildHistory({
+      turnOneContent: '这是第一张',
+      turnOnePaths: ['2026/02/01/first.png'],
+      extraTurns: [
+        {
+          id: 14,
+          role: 'assistant',
+          content: '收到。',
+          createdAt: new Date('2026-02-01T10:00:45Z'),
+        },
+        {
+          id: 15,
+          role: 'user',
+          content: '这是第二张',
+          createdAt: TURN_TWO_AT,
+          attachmentPaths: ['2026/02/01/second.png'],
+        },
+        {
+          id: 16,
+          role: 'assistant',
+          content: '收到第二张。',
+          createdAt: new Date('2026-02-01T10:01:30Z'),
+        },
+      ],
+    })
+
+    const { prepared, loadChatImageByRelativePath: loader } = await prepareFollowUp({
+      overrides: { loadChatImageByRelativePath, historyImageMaxCount: 1 },
+      history,
+      content: '两张图有什么区别？',
+      currentUserMessageId: 17,
+    })
+
+    // 只回放最新一轮的图，旧的被计数并为它追加降级提示。
+    expect(loader).toHaveBeenCalledTimes(1)
+    expect(loader).toHaveBeenCalledWith('2026/02/01/second.png', { maxBytes: expect.any(Number) })
+    const serialized = JSON.stringify(prepared.baseRequestBody.messages)
+    expect(serialized).toContain('因上下文体积限制未重新载入')
+  })
+
+  it('skips images that exceed the remaining byte budget without dropping the turn', async () => {
+    const loadChatImageByRelativePath = jest.fn(async () => ({
+      status: 'too_large',
+      byteLength: 999,
+    }))
+    const { prepared } = await prepareFollowUp({
+      overrides: {
+        loadChatImageByRelativePath,
+        historyImageMaxTotalBytes: 10,
+      },
+    })
+
+    const serialized = JSON.stringify(prepared.baseRequestBody.messages)
+    expect(serialized).not.toContain('image_url')
+    expect(serialized).toContain('因上下文体积限制未重新载入')
+    expect(serialized).toContain('这张图里是什么？')
+  })
+
+  it('never loads historical images when context is disabled', async () => {
+    const loadChatImageByRelativePath = jest.fn()
+    const { prepared, resolveModelCapabilities } = await prepareFollowUp({
+      overrides: {
+        loadChatImageByRelativePath,
+        resolveModelCapabilities: jest.fn(async () => ({ vision: true })),
+      },
+      contextEnabled: false,
+    })
+
+    expect(loadChatImageByRelativePath).not.toHaveBeenCalled()
+    expect(resolveModelCapabilities).not.toHaveBeenCalled()
+    expect(JSON.stringify(prepared.baseRequestBody.messages)).not.toContain('image_url')
   })
 })

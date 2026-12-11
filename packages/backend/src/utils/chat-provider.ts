@@ -18,6 +18,46 @@ export function flattenMessageContent(content: unknown): string {
     .join('\n')
 }
 
+type GoogleGenaiPart =
+  | { text: string }
+  | { inlineData: { mimeType: string; data: string } }
+
+/**
+ * 内部 Chat Completions 内容 -> Gemini generateContent parts。
+ *
+ * 之前这里把多模态内容整体 flatten 成字符串，等于告诉模型「这里有一张图」但没给图，
+ * 多轮历史图片与带图首轮在 google_genai 上都会失明。base64 data URL 走 inlineData，
+ * 非 data URL 仍降级为文字引用（Gemini 不支持任意远端 URL 直传）。
+ */
+export function toGoogleGenaiParts(content: unknown): GoogleGenaiPart[] {
+  if (typeof content === 'string') return [{ text: content }]
+  if (!Array.isArray(content)) return [{ text: '' }]
+
+  const parts: GoogleGenaiPart[] = []
+  for (const part of content) {
+    if (!part || typeof part !== 'object') continue
+    if (part.type === 'text') {
+      if (typeof part.text === 'string' && part.text) parts.push({ text: part.text })
+      continue
+    }
+    if (part.type === 'image_url') {
+      const url = part?.image_url?.url
+      if (typeof url !== 'string' || !url) continue
+      const dataUrl = /^data:([^;]+);base64,([\s\S]*)$/.exec(url)
+      if (dataUrl) {
+        parts.push({
+          inlineData: { mimeType: dataUrl[1] || 'image/png', data: dataUrl[2] },
+        })
+      } else {
+        parts.push({ text: `[image:${url}]` })
+      }
+    }
+  }
+
+  if (parts.length === 0) return [{ text: '' }]
+  return parts
+}
+
 export function buildChatProviderRequest(params: {
   provider: ProviderType
   baseUrl: string
@@ -68,11 +108,7 @@ export function buildChatProviderRequest(params: {
       body: {
         contents: (params.body?.messages || []).map((msg: any) => ({
           role: msg?.role,
-          parts: [
-            {
-              text: flattenMessageContent(msg?.content),
-            },
-          ],
+          parts: toGoogleGenaiParts(msg?.content),
         })),
         generationConfig: {
           temperature: params.body?.temperature,
