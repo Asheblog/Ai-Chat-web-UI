@@ -112,6 +112,25 @@ const buildService = (overrides?: { prepared?: PreparedChatRequest; fetchOk?: bo
 }
 
 describe('NonStreamChatService', () => {
+  it('persists Gemini candidate text without mixing in thought parts', async () => {
+    const prepared = buildPrepared()
+    prepared.providerRequest.providerLabel = 'google_genai'
+    const { service, prisma, requester } = buildService({ prepared })
+    requester.requestWithBackoff.mockResolvedValue(new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ text: 'thinking', thought: true }, { text: '是松树。' }] } }],
+      usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 5, totalTokenCount: 25 },
+    })))
+
+    const result = await service.execute({
+      session: baseSession as any, payload: basePayload, content: '是什么树？', quotaSnapshot: null,
+    })
+
+    expect(result.content).toBe('是松树。')
+    expect(result.usage).toMatchObject({ prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 })
+    expect(prisma.message.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ content: '是松树。', reasoning: 'thinking' }),
+    })
+  })
   it('executes provider call and persists results', async () => {
     const { service, prisma, requestBuilder } = buildService()
     const result = await service.execute({

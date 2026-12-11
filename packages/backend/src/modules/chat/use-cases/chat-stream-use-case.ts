@@ -3,7 +3,7 @@ import { Prisma, type PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 import type { ApiResponse, Actor, Message, UsageQuotaSnapshot } from '../../../types';
 import type { ProviderType } from '../../../utils/providers';
-import { buildChatProviderRequest } from '../../../utils/chat-provider';
+import { buildChatProviderRequest, readGoogleGenaiCandidate } from '../../../utils/chat-provider';
 import { Tokenizer } from '../../../services/tokenizer/legacy-utils';
 import { cleanupExpiredChatImages, loadPersistedChatImages } from '../../../services/attachment/legacy-utils';
 import { determineChatImageBaseUrl } from '../../../utils/chat-images';
@@ -1676,6 +1676,14 @@ export const createChatStreamHandler = (deps: ChatStreamRoutesDeps) => {
                   }
 	                  continue;
 	                }
+
+                if (provider === 'google_genai') {
+                  const { text, reasoning, finishReason, usage } = readGoogleGenaiCandidate(parsed)
+                  parsed = {
+                    choices: [{ delta: { content: text, reasoning_content: reasoning }, finish_reason: finishReason }],
+                    usage,
+                  }
+                }
 
 	                const responsesEvent = extractOpenAIResponsesStreamEvent(parsed)
 	                if (responsesEvent) {

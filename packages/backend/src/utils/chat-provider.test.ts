@@ -87,6 +87,19 @@ describe('retired provider rejection', () => {
 describe('Google GenAI multimodal conversion', () => {
   const imageUrl = 'data:image/png;base64,aGlzdG9yaWM='
 
+  it('requests SSE for streaming chat', () => {
+    const request = buildChatProviderRequest({
+      provider: 'google_genai',
+      baseUrl: 'https://provider.example/v1beta',
+      rawModelId: 'gemini',
+      body: { messages: [{ role: 'user', content: '继续' }] },
+      stream: true,
+    })
+
+    expect(request.url).toBe('https://provider.example/v1beta/models/gemini:streamGenerateContent?alt=sse')
+    expect(request.streamMode).toBe('sse')
+  })
+
   it('maps historical text plus base64 images to inlineData parts', () => {
     const request = buildChatProviderRequest({
       provider: 'google_genai',
@@ -109,10 +122,10 @@ describe('Google GenAI multimodal conversion', () => {
       },
     })
 
+    expect(request.body.systemInstruction).toEqual({ parts: [{ text: 'Keep it brief.' }] })
     expect(request.body.contents).toEqual([
-      { role: 'system', parts: [{ text: 'Keep it brief.' }] },
       { role: 'user', parts: [{ text: 'What causes rain?' }] },
-      { role: 'assistant', parts: [{ text: 'Water vapor condenses.' }] },
+      { role: 'model', parts: [{ text: 'Water vapor condenses.' }] },
       {
         role: 'user',
         parts: [

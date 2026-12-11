@@ -379,6 +379,54 @@ describe('createChatStreamHandler error handling', () => {
     expect(prepareArg).not.toHaveProperty('visionAttachmentImageCount')
     expect(prepareArg).not.toHaveProperty('historyImageDescriptions')
   })
+
+  it('delivers native Gemini SSE text and does not retry after a valid answer', async () => {
+    const providerRequest = {
+      providerLabel: 'google_genai', providerHost: 'provider.example',
+      url: 'https://provider.example/models/gemini:streamGenerateContent?alt=sse',
+      authHeader: {}, extraHeaders: {}, timeoutMs: 60000,
+    }
+    const mockPrepare = jest.fn().mockResolvedValue({
+      promptTokens: 10, contextLimit: 100, contextRemaining: 90, contextEnabled: true,
+      systemSettings: {}, messagesPayload: [], baseRequestBody: {}, providerRequest,
+      reasoning: { enabled: false, effort: 'medium' },
+    })
+    const deps = createMinimalDeps({
+      mockPrepare,
+      depsOverrides: {
+        providerRequester: {
+          requestWithBackoff: jest.fn().mockResolvedValue(new Response([
+            'data: {"candidates":[{"content":{"parts":[{"text":"是松树。"}]}}]}\n\n',
+            'data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":25}}\n\n',
+          ].join(''), { headers: { 'Content-Type': 'text/event-stream' } })),
+        },
+        assistantProgressService: {
+          persistProgress: jest.fn().mockResolvedValue({ recovered: false, messageId: null }),
+        },
+        nonStreamFallbackService: { execute: jest.fn().mockResolvedValue(null) },
+        streamUsageService: {
+          finalize: jest.fn().mockResolvedValue({
+            assistantMessageId: 1,
+            finalUsage: { prompt: 10, completion: 15, total: 25, contextLimit: 100 },
+          }),
+        },
+      },
+    })
+    const { c } = createMockContext()
+    c.newResponse.mockImplementation((body: ReadableStream) => new Response(body))
+    const enqueue = jest.fn().mockReturnValue(true)
+    deps.streamSseService.createEmitter.mockReturnValue({
+      enqueue, isClosed: jest.fn().mockReturnValue(false), markClosed: jest.fn(),
+    })
+
+    const response = await createChatStreamHandler(deps)(c)
+    await response.text()
+
+    expect(enqueue).toHaveBeenCalledWith(expect.stringContaining('"content":"是松树。"'))
+    expect(enqueue).toHaveBeenCalledWith(expect.stringContaining('"reason":"STOP"'))
+    expect(enqueue).toHaveBeenCalledWith(expect.stringContaining('"type":"complete"'))
+    expect(deps.nonStreamFallbackService.execute).not.toHaveBeenCalled()
+  })
 })
 describe('知识库功能闸门按调用方角色放行', () => {
   const RAGContextBuilderMock = RAGContextBuilder as unknown as jest.Mock

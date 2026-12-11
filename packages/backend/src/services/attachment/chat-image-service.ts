@@ -5,7 +5,7 @@
  */
 
 import type { PrismaClient } from '@prisma/client'
-import { promises as fs } from 'node:fs'
+import { constants, promises as fs } from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { Prisma } from '@prisma/client'
@@ -65,6 +65,12 @@ function resolveMimeFromExt(ext: string): string {
 
 function normalizeRelativePath(parts: string[]): string {
   return parts.join('/').replace(/\/{2,}/g, '/')
+}
+
+function isWithinStorageRoot(root: string, absolute: string): boolean {
+  const relative = path.relative(root, absolute)
+  return relative !== '' && relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
 }
 
 async function ensureDir(dir: string) {
@@ -144,23 +150,12 @@ export class ChatImageService {
    * 但仍按不可信输入处理，避免读/删到存储根之外的文件。
    */
   private resolveContainedPath(relativePath: string): string | null {
-    const normalized = (relativePath || '').trim()
-    // 绝对路径在 join 前就拒绝：posix 风格绝对路径（/etc/passwd）在 Windows 上
-    // 单独用 path.isAbsolute 识别不到，仍会被拼进根目录。
-    if (!normalized || path.isAbsolute(normalized) || path.posix.isAbsolute(normalized)) {
+    const normalized = relativePath.trim().replace(/\\/g, '/')
+    if (!normalized || path.posix.isAbsolute(normalized) || path.win32.parse(normalized).root) {
       return null
     }
     const absolute = path.join(this.storageRoot, normalized)
-    const containedPath = path.relative(this.storageRoot, absolute)
-    if (
-      containedPath === '' ||
-      containedPath === '..' ||
-      containedPath.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(containedPath)
-    ) {
-      return null
-    }
-    return absolute
+    return isWithinStorageRoot(this.storageRoot, absolute) ? absolute : null
   }
 
   private async deleteStoredAttachment(relativePath: string): Promise<void> {
@@ -300,31 +295,37 @@ export class ChatImageService {
       typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes >= 0 && byteLength > maxBytes
 
     try {
-      const stat = await fs.stat(absolute)
-      if (!stat.isFile()) return { status: 'missing' }
-      if (exceedsBudget(stat.size)) {
-        return { status: 'too_large', byteLength: stat.size }
-      }
-    } catch (error: any) {
-      if (error?.code !== 'ENOENT') {
-        log.warn('[chat-image-service] failed to stat attachment', { relativePath, error })
-      }
-      return { status: 'missing' }
-    }
+      const [realRoot, realPath] = await Promise.all([fs.realpath(this.storageRoot), fs.realpath(absolute)])
+      if (!isWithinStorageRoot(realRoot, realPath)) return { status: 'missing' }
 
-    try {
-      const buffer = await fs.readFile(absolute)
-      // stat 与 read 之间文件可能被清理，读回后再校验一次体积。
-      if (exceedsBudget(buffer.byteLength)) {
-        return { status: 'too_large', byteLength: buffer.byteLength }
-      }
-      return {
-        status: 'loaded',
-        image: {
-          data: buffer.toString('base64'),
-          mime: resolveMimeFromExt(path.extname(relativePath)),
-        },
-        byteLength: buffer.byteLength,
+      const file = await fs.open(realPath, constants.O_RDONLY | constants.O_NONBLOCK)
+      try {
+        const stat = await file.stat()
+        const { size } = stat
+        if (!stat.isFile() || size === 0) return { status: 'missing' }
+        if (exceedsBudget(size)) return { status: 'too_large', byteLength: size }
+
+        // 在同一文件句柄上最多读取已检查的字节数，拒绝读到一半变化的文件。
+        const buffer = Buffer.alloc(size)
+        let offset = 0
+        while (offset < size) {
+          const { bytesRead } = await file.read(buffer, offset, size - offset, offset)
+          if (bytesRead === 0) return { status: 'missing' }
+          offset += bytesRead
+        }
+        const finalSize = (await file.stat()).size
+        if (exceedsBudget(finalSize)) return { status: 'too_large', byteLength: finalSize }
+        if (finalSize !== size) return { status: 'missing' }
+        return {
+          status: 'loaded',
+          image: {
+            data: buffer.toString('base64'),
+            mime: resolveMimeFromExt(path.extname(relativePath)),
+          },
+          byteLength: size,
+        }
+      } finally {
+        await file.close()
       }
     } catch (error: any) {
       if (error?.code !== 'ENOENT') {

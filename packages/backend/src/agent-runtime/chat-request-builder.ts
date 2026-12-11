@@ -5,16 +5,14 @@ import {
   resolveCompletionLimit as defaultResolveCompletionLimit,
   resolveContextLimit as defaultResolveContextLimit,
 } from '../services/context/legacy-utils'
-import { cleanupExpiredChatImages as defaultCleanupExpiredChatImages } from '../services/attachment/legacy-utils'
 import {
+  cleanupExpiredChatImages as defaultCleanupExpiredChatImages,
   loadPersistedChatImageByRelativePath as defaultLoadPersistedChatImageByRelativePath,
-  type LoadedChatImageResult,
 } from '../services/attachment/legacy-utils'
 import {
   resolveModelCapabilitiesForSession as defaultResolveModelCapabilitiesForSession,
 } from '../utils/model-capabilities'
 import { isMessageAttachmentTableMissing } from '../utils/chat-images'
-import type { CapabilityFlags } from '../utils/capabilities'
 import { SecretVaultService } from '../services/secret-vault'
 import { ConnectionServiceError } from '../services/connections/connection-service'
 import { CHAT_IMAGE_DEFAULT_RETENTION_DAYS } from '../config/storage'
@@ -41,6 +39,10 @@ const MIN_PROVIDER_TIMEOUT_MS = 10_000
  */
 export const DEFAULT_HISTORY_IMAGE_MAX_COUNT = 8
 export const DEFAULT_HISTORY_IMAGE_MAX_TOTAL_BYTES = 20 * 1024 * 1024
+
+/** Gemini 图片指南对 inline 输入整包建议的上限；留空间给协议字段和降级提示。 */
+const GOOGLE_GENAI_INLINE_REQUEST_BYTES = 20_000_000
+const GOOGLE_GENAI_REQUEST_OVERHEAD_BYTES = 64 * 1024
 
 /** Anthropic 的 max_tokens 必填；自动模式下用保守值，避免把上下文总上限当输出上限。 */
 const AUTO_ANTHROPIC_MAX_OUTPUT_TOKENS = 4096
@@ -87,6 +89,10 @@ export interface PreparedChatRequest {
   }
   requestedSkills: RequestedSkillsPayload
 }
+
+type ContextTextMessage = { role: string; content: string; attachmentPaths?: string[] }
+type ChatContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
+type ChatContextMessage = { role: string; content: string | ChatContentPart[] }
 
 export interface PrepareChatRequestParams {
   session: ChatSessionWithResolvedConnection
@@ -284,6 +290,11 @@ export class ChatRequestBuilder {
 
     // 过滤掉清理后变为空的 system prompt（动态时间清理已在模板替换前完成）
     const cleanedSystemPrompts = systemPrompts.filter((sp) => sp.content.length > 0)
+    // 附加到本轮用户消息末尾，保留多轮请求的共同前缀。
+    const dateString = templateVariables['day time']
+    const cacheSafeSuffix = ragUserSuffix
+      ? `${ragUserSuffix}\n\n[当前时间: ${dateString}]`
+      : `[当前时间: ${dateString}]`
 
     const contextInfo = await this.buildContextMessages({
       sessionId: params.session.id,
@@ -292,6 +303,8 @@ export class ChatRequestBuilder {
       provider: params.session.connection.provider as ProviderType,
       historySnapshot: params.historySnapshot ?? null,
       actorContent: params.content,
+      currentImages: params.images ?? [],
+      currentUserSuffix: cacheSafeSuffix,
       contextEnabled,
       historyUpperBound: params.historyUpperBound ?? null,
       pinnedSystemMessages: cleanedSystemPrompts,
@@ -306,12 +319,6 @@ export class ChatRequestBuilder {
       params.images ?? [],
     )
 
-    // 将当前日期时间和 RAG 上下文追加到最后一条用户消息末尾
-    // 放在既有历史与用户输入之后，避免下轮从 DB 读回历史时首条用户消息即发生前缀分叉
-    const dateString = templateVariables['day time']
-    const cacheSafeSuffix = ragUserSuffix
-      ? `${ragUserSuffix}\n\n[当前时间: ${dateString}]`
-      : `[当前时间: ${dateString}]`
     if (messagesPayload.length > 0) {
       this.appendUserContent(messagesPayload, cacheSafeSuffix)
     }
@@ -399,6 +406,8 @@ export class ChatRequestBuilder {
     modelRawId: string
     provider: ProviderType
     actorContent: string
+    currentImages: NonNullable<PrepareChatRequestParams['images']>
+    currentUserSuffix: string
     contextEnabled: boolean
     historyUpperBound: Date | null
     historySnapshot?: PreStreamHistorySnapshot | null
@@ -418,10 +427,8 @@ export class ChatRequestBuilder {
       : 0
     const remainingBudget = Math.max(0, contextLimit - pinnedTokens)
 
-    let truncatedConversation: Array<{ role: string; content: string }>
+    let truncatedConversation: ContextTextMessage[]
     let compressionSummaries: Array<{ role: string; content: string }> = []
-    // 历史用户消息的附件路径，按消息对象身份关联；截断后仍留在上下文里的消息才回放图片。
-    const attachmentPathsByMessage = new WeakMap<object, string[]>()
     if (params.contextEnabled) {
       let ungroupedMessages: Array<{
         id: number
@@ -547,26 +554,6 @@ export class ChatRequestBuilder {
             : []
       }
 
-      const conversationItems: Array<{
-        id: number
-        role: string
-        content: string
-        createdAt: Date
-        sortKey: string
-        attachmentPaths: string[]
-      }> = ungroupedMessages.map((msg) => ({
-        id: msg.id,
-        role: msg.role,
-        content: msg.content,
-        createdAt: msg.createdAt,
-        sortKey: `m:${msg.id}`,
-        attachmentPaths: Array.isArray(msg.attachments)
-          ? msg.attachments
-              .map((attachment) => attachment?.relativePath)
-              .filter((path): path is string => typeof path === 'string' && path.trim().length > 0)
-          : [],
-      }))
-
       // 压缩摘要独立收集，将置于固定位置（system prompt 之后、对话历史之前），
       // 而非按时间顺序插入对话中。此举可稳定 DeepSeek 缓存前缀。
       compressionSummaries = []
@@ -614,12 +601,7 @@ export class ChatRequestBuilder {
       }
 
       const currentUserMessageId = params.currentUserMessageId
-      const conversation = conversationItems
-        .sort((a, b) => {
-          const timeDiff = a.createdAt.getTime() - b.createdAt.getTime()
-          if (timeDiff !== 0) return timeDiff
-          return a.sortKey.localeCompare(b.sortKey)
-        })
+      const conversation = ungroupedMessages
         // 当前轮刚入库的用户消息要剔除（下面单独追加），但只能按 id 剔除：
         // 按 content 比对会把历史里同文案的上一轮一起删掉（例如只发图片时的默认提示语）。
         .filter((item) =>
@@ -627,13 +609,14 @@ export class ChatRequestBuilder {
             ? item.id !== currentUserMessageId
             : item.role !== 'user' || item.content !== params.actorContent,
         )
-        .map((item) => {
-          const entry = { role: item.role, content: item.content }
-          if (item.role === 'user' && item.attachmentPaths.length > 0) {
-            attachmentPathsByMessage.set(entry, item.attachmentPaths)
-          }
-          return entry
-        })
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id - b.id)
+        .map<ContextTextMessage>(({ role, content, attachments }) => ({
+          role,
+          content,
+          ...(role === 'user' && attachments?.length
+            ? { attachmentPaths: attachments.map(({ relativePath }) => relativePath) }
+            : {}),
+        }))
 
       const toTruncate = conversation.concat([{ role: 'user', content: params.actorContent }])
       // 扣除压缩摘要的 token 预算，确保它们始终被包含
@@ -649,10 +632,12 @@ export class ChatRequestBuilder {
       truncatedConversation = [{ role: 'user', content: params.actorContent }]
     }
 
-    const combined = [...pinned, ...compressionSummaries, ...truncatedConversation]
+    const combined: ContextTextMessage[] = [...pinned, ...compressionSummaries, ...truncatedConversation]
     const contextMessages = await this.hydrateHistoricalImages({
+      provider: params.provider,
       messages: combined,
-      attachmentPathsByMessage,
+      currentImages: params.currentImages,
+      currentUserSuffix: params.currentUserSuffix,
       connectionId: params.connectionId,
       modelRawId: params.modelRawId,
     })
@@ -694,20 +679,15 @@ export class ChatRequestBuilder {
    * 与超预算都不用静默丢图，而是追加一句提示，让模型知道自己看不到什么。
    */
   private async hydrateHistoricalImages(params: {
-    messages: Array<{ role: string; content: any }>
-    attachmentPathsByMessage: WeakMap<object, string[]>
+    provider: ProviderType
+    messages: ContextTextMessage[]
+    currentImages: NonNullable<PrepareChatRequestParams['images']>
+    currentUserSuffix: string
     connectionId: number
     modelRawId: string
-  }) {
-    const targets = params.messages
-      .map((message, index) => ({ message, index }))
-      .filter(({ message }) => {
-        if (message?.role !== 'user') return false
-        const paths = params.attachmentPathsByMessage.get(message)
-        return Array.isArray(paths) && paths.length > 0
-      })
+  }): Promise<ChatContextMessage[]> {
     // 纯文本会话（绝大多数情况）走快路径：不多查一次能力、不碰磁盘。
-    if (targets.length === 0) return params.messages
+    if (!params.messages.some((message) => message.attachmentPaths?.length)) return params.messages
 
     const capabilities = await this.resolveModelCapabilities(this.prisma, {
       connectionId: params.connectionId,
@@ -715,24 +695,35 @@ export class ChatRequestBuilder {
     })
     // 未知（undefined）按支持处理，与 Web/移动/桌面端 `?? true` 的判定一致：
     // 能力启发式只认固定前缀串，gemini / gpt-5 / 自建中转会落在未知，不能当成不支持。
-    const visionSupported = this.isVisionSupported(capabilities)
+    const visionSupported = capabilities?.vision !== false
+    let maxTotalBytes = this.historyImageMaxTotalBytes
+    if (visionSupported && params.provider === 'google_genai') {
+      const textBytes = Buffer.byteLength(JSON.stringify([
+        ...params.messages.map(({ content }) => content), params.currentUserSuffix,
+      ]))
+      const currentImageBytes = params.currentImages.reduce((total, image) => total + image.data.length, 0)
+      const inlineBytes = GOOGLE_GENAI_INLINE_REQUEST_BYTES - GOOGLE_GENAI_REQUEST_OVERHEAD_BYTES
+        - textBytes - currentImageBytes
+      // Base64 每 3 个原始字节写成 4 个字符；先给本轮输入留空间，再分配给历史图片。
+      maxTotalBytes = Math.min(maxTotalBytes, Math.floor(inlineBytes / 4) * 3)
+    }
 
-    const hydratedByIndex = new Map<number, { role: string; content: any }>()
+    const hydrated: ChatContextMessage[] = [...params.messages]
     let usedCount = 0
     let usedBytes = 0
 
     // 从最新往旧回放：超预算时被舍弃的是最早的历史图，而不是刚刚发过的那张。
-    for (let cursor = targets.length - 1; cursor >= 0; cursor -= 1) {
-      const { message, index } = targets[cursor]
-      const paths = params.attachmentPathsByMessage.get(message) ?? []
-      const baseText = typeof message.content === 'string' ? message.content.trim() : ''
+    for (let index = params.messages.length - 1; index >= 0; index -= 1) {
+      const { attachmentPaths: paths, content } = params.messages[index]
+      if (!paths?.length) continue
+      const baseText = content.trim()
 
       if (!visionSupported) {
         const note = `[该历史消息附带 ${paths.length} 张图片，当前模型不支持视觉输入，无法查看图片]`
-        hydratedByIndex.set(index, {
+        hydrated[index] = {
           role: 'user',
           content: baseText ? `${baseText}\n\n${note}` : note,
-        })
+        }
         continue
       }
 
@@ -741,12 +732,12 @@ export class ChatRequestBuilder {
       let missingCount = 0
 
       for (const relativePath of paths) {
-        const remainingBytes = this.historyImageMaxTotalBytes - usedBytes
+        const remainingBytes = maxTotalBytes - usedBytes
         if (usedCount >= this.historyImageMaxCount || remainingBytes <= 0) {
           omittedCount += 1
           continue
         }
-        const loaded: LoadedChatImageResult = await this.loadChatImageByRelativePath(relativePath, {
+        const loaded = await this.loadChatImageByRelativePath(relativePath, {
           maxBytes: remainingBytes,
         })
         if (loaded.status === 'loaded') {
@@ -780,7 +771,7 @@ export class ChatRequestBuilder {
       const combinedText = notes.length > 0 ? [baseText, ...notes].filter(Boolean).join('\n\n') : baseText
 
       if (loadedImages.length > 0) {
-        const parts: Array<{ type: string; text?: string; image_url?: { url: string } }> = []
+        const parts: ChatContentPart[] = []
         // 空 text 块会被 Anthropic 拒绝，纯图片历史消息只发图片块。
         if (combinedText) {
           parts.push({ type: 'text', text: combinedText })
@@ -791,18 +782,13 @@ export class ChatRequestBuilder {
             image_url: { url: `data:${image.mime};base64,${image.data}` },
           })
         }
-        hydratedByIndex.set(index, { role: 'user', content: parts })
-      } else if (combinedText) {
-        hydratedByIndex.set(index, { role: 'user', content: combinedText })
+        hydrated[index] = { role: 'user', content: parts }
+      } else {
+        hydrated[index] = { role: 'user', content: combinedText }
       }
     }
 
-    if (hydratedByIndex.size === 0) return params.messages
-    return params.messages.map((message, index) => hydratedByIndex.get(index) ?? message)
-  }
-
-  private isVisionSupported(capabilities: CapabilityFlags | null | undefined): boolean {
-    return capabilities?.vision !== false
+    return hydrated
   }
 
   private appendUserContent(
@@ -823,12 +809,12 @@ export class ChatRequestBuilder {
   }
 
   private buildMessagesPayload(
-    messages: Array<{ role: string; content: string | Array<{ type: string; text?: string; image_url?: { url: string } }> }>,
+    messages: ChatContextMessage[],
     content: string,
     images: Array<{ data: string; mime: string }>,
   ) {
     const payload = messages.map((msg) => ({ role: msg.role, content: msg.content }))
-    const parts: Array<{ type: string; text?: string; image_url?: { url: string } }> = []
+    const parts: ChatContentPart[] = []
     const text = content?.trim() || ''
     if (text) {
       parts.push({ type: 'text', text })

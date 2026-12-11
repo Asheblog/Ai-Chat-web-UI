@@ -43,10 +43,10 @@ export class Tokenizer {
     return resolveTokenizerService().countConversationTokens(messages)
   }
 
-  static async truncateMessages(
-    messages: Array<{ role: string; content: string }>,
+  static async truncateMessages<T extends { role: string; content: string }>(
+    messages: T[],
     maxTokens: number,
-  ): Promise<Array<{ role: string; content: string }>> {
+  ): Promise<T[]> {
     return resolveTokenizerService().truncateMessages(messages, maxTokens)
   }
 }

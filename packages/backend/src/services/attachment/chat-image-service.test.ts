@@ -168,6 +168,47 @@ describe('ChatImageService.loadImageByRelativePath', () => {
     expect(result).toEqual({ status: 'missing' })
   })
 
+  it('reports an empty attachment as missing', async () => {
+    await writeStored('empty.png', Buffer.alloc(0))
+    const service = new ChatImageService({ prisma: createPrisma(), storageRoot })
+
+    await expect(service.loadImageByRelativePath('empty.png', { maxBytes: 16 }))
+      .resolves.toEqual({ status: 'missing' })
+  })
+
+  it('rejects an attachment resolving outside the configured root', async () => {
+    await writeStored('outside.png', Buffer.from('fixture'))
+    const root = path.join(storageRoot, 'root')
+    await fs.mkdir(root)
+    await fs.symlink(storageRoot, path.join(root, 'linked'), 'junction')
+    const service = new ChatImageService({ prisma: createPrisma(), storageRoot: root })
+
+    await expect(service.loadImageByRelativePath('linked/outside.png', { maxBytes: 16 }))
+      .resolves.toEqual({ status: 'missing' })
+  })
+
+  it('bounds the actual read when a file grows after the size check', async () => {
+    const absolute = await writeStored('growing.png', Buffer.from('1234'))
+    const handle = await fs.open(absolute, 'r')
+    const stat = handle.stat.bind(handle)
+    jest.spyOn(handle, 'stat').mockImplementationOnce(async () => {
+      const observed = await stat()
+      await fs.appendFile(absolute, '5678')
+      return observed
+    })
+    jest.spyOn(fs, 'open').mockResolvedValueOnce(handle)
+    const read = jest.spyOn(handle, 'read')
+    const readFile = jest.spyOn(handle, 'readFile')
+    const close = jest.spyOn(handle, 'close')
+    const service = new ChatImageService({ prisma: createPrisma(), storageRoot })
+
+    await expect(service.loadImageByRelativePath('growing.png', { maxBytes: 4 }))
+      .resolves.toEqual({ status: 'too_large', byteLength: 8 })
+    expect(read.mock.calls).toEqual([[expect.any(Buffer), 0, 4, 0]])
+    expect(readFile).not.toHaveBeenCalled()
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
   it('reports too_large from stat without reading the file into memory', async () => {
     const buffer = Buffer.alloc(2048, 7)
     await writeStored('2026/02/01/big.png', buffer)
@@ -185,7 +226,7 @@ describe('ChatImageService.loadImageByRelativePath', () => {
     await writeStored('2026/02/01/small.webp', buffer)
     const service = new ChatImageService({ prisma: createPrisma(), storageRoot })
 
-    const result = await service.loadImageByRelativePath('2026/02/01/small.webp', { maxBytes: 1024 })
+    const result = await service.loadImageByRelativePath('2026/02/01/small.webp', { maxBytes: buffer.byteLength })
 
     expect(result).toMatchObject({
       status: 'loaded',

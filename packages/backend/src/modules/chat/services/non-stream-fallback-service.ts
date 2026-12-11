@@ -1,10 +1,10 @@
-import { convertOpenAIReasoningPayload, isSupportedProvider } from '../../../utils/providers'
+import { isSupportedProvider } from '../../../utils/providers'
+import { buildChatProviderRequest, readGoogleGenaiCandidate } from '../../../utils/chat-provider'
 import {
-  convertChatCompletionsRequestToResponses,
   extractReasoningFromResponsesResponse,
   extractTextFromResponsesResponse,
 } from '../../../utils/openai-responses'
-import { convertChatCompletionsRequestToAnthropic, readProviderJson } from '../../../utils/anthropic'
+import { readProviderJson } from '../../../utils/anthropic'
 import type { GeneratedImage } from '../../../services/image-generation'
 import type { TaskTraceRecorder } from '../../../utils/task-trace'
 import { redactHeadersForTrace, summarizeBodyForTrace, summarizeErrorForTrace } from '../../../utils/trace-helpers'
@@ -48,32 +48,23 @@ export class NonStreamFallbackService {
     const traceContext = params.traceContext || {}
     const logTrace = (eventType: string, payload: Record<string, unknown>) =>
       traceRecorder?.log(eventType, { ...traceContext, ...payload })
-    const nonStreamData = { ...params.requestData, stream: false } as any
     const ac = new AbortController()
     const fallbackTimeout = setTimeout(
       () => ac.abort(new Error('provider non-stream timeout')),
       params.timeoutMs,
     )
     try {
-      let url = ''
-      let body: any = { ...nonStreamData }
-      let headers: Record<string, string> = {
+      const { url, body } = buildChatProviderRequest({
+        provider: params.provider,
+        baseUrl: params.baseUrl,
+        rawModelId: params.modelRawId,
+        body: params.requestData,
+        stream: false,
+      })
+      const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         ...params.authHeader,
         ...params.extraHeaders,
-      }
-      if (params.provider === 'openai') {
-        body = convertOpenAIReasoningPayload(body)
-        url = `${params.baseUrl}/chat/completions`
-      } else if (params.provider === 'google_genai') {
-        body = convertOpenAIReasoningPayload(body)
-        url = `${params.baseUrl}/models/${encodeURIComponent(params.modelRawId)}:generateContent`
-      } else if (params.provider === 'openai_responses') {
-        body = convertChatCompletionsRequestToResponses(convertOpenAIReasoningPayload(body))
-        url = `${params.baseUrl}/responses`
-      } else if (params.provider === 'anthropic') {
-        body = convertChatCompletionsRequestToAnthropic(convertOpenAIReasoningPayload(body))
-        url = `${params.baseUrl}/messages`
       }
 
       logTrace('http:provider_request', {
@@ -115,6 +106,10 @@ export class NonStreamFallbackService {
         return null
       }
       const json = (await readProviderJson(resp, params.provider)) as any
+      if (params.provider === 'google_genai') {
+        const { text, reasoning, usage } = readGoogleGenaiCandidate(json)
+        return text ? { text, reasoning, usage } : null
+      }
       
       // 调试日志：记录完整响应结构以便分析图片数据位置
       const message = json?.choices?.[0]?.message

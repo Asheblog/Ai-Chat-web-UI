@@ -14,6 +14,7 @@ jest.mock('../../../../db', () => ({
 import { ChatRequestBuilder } from '../../../../agent-runtime/chat-request-builder'
 import { resolveContextEnabled } from '../../../../agent-runtime/request-options'
 import { ConnectionServiceError } from '../../../../services/connections/connection-service'
+import { TokenizerService } from '../../../../services/tokenizer/tokenizer-service'
 
 const baseSession = {
   id: 1,
@@ -36,6 +37,7 @@ const buildBuilder = (overrides: {
   historyImageMaxCount?: number
   historyImageMaxTotalBytes?: number
   prismaModelCatalogFindFirst?: jest.Mock
+    tokenizer?: TokenizerService
 } = {}) => {
   const prisma = {
     message: {
@@ -65,7 +67,7 @@ const buildBuilder = (overrides: {
 
   const builder = new ChatRequestBuilder({
     prisma: prisma as any,
-    tokenizer,
+    tokenizer: overrides.tokenizer ?? tokenizer,
     resolveContextLimit,
     resolveCompletionLimit,
     cleanupExpiredChatImages,
@@ -749,6 +751,7 @@ describe('ChatRequestBuilder prompt caching & prefix stability', () => {
     payload?: Record<string, any>
     content?: string
     images?: Array<{ data: string; mime: string }>
+    images?: Array<{ data: string; mime: string }>
     ragContext?: string | null
     personalPrompt?: string | null
     truncatedMessages?: Array<{ role: string; content: any }>
@@ -973,7 +976,7 @@ describe('ChatRequestBuilder multi-turn historical image replay', () => {
     harness.prisma.message.findMany.mockResolvedValue(
       options.useDbFallback ? options.dbMessages ?? [] : [],
     )
-    // 透传截断，确保历史对象身份不变，WeakMap 能命中附件路径。
+    // 大多数用例聚焦图片预算和协议转换，保留所有历史；另有用例走真实截断。
     harness.tokenizer.truncateMessages.mockImplementation(
       async (messages: any[]) => messages.slice(),
     )
@@ -986,7 +989,7 @@ describe('ChatRequestBuilder multi-turn historical image replay', () => {
       session: options.session ?? (baseSession as any),
       payload: { sessionId: 1, content } as any,
       content,
-      images: [],
+      images: options.images ?? [],
       mode: 'stream',
       contextEnabled: options.contextEnabled ?? true,
       currentUserMessageId: options.currentUserMessageId ?? null,
@@ -1355,6 +1358,78 @@ describe('ChatRequestBuilder multi-turn historical image replay', () => {
     expect(serialized).toContain('因上下文体积限制未重新载入')
   })
 
+  it('replays the higher message id first when history timestamps tie', async () => {
+    const history = {
+      groups: [],
+      messages: [9, 10].map((id) => ({
+        id,
+        role: 'user',
+        content: '第 ' + id + ' 条',
+        createdAt: TURN_ONE_AT,
+        messageGroupId: null,
+        attachments: [{ relativePath: 'image-' + id + '.png' }],
+      })),
+    }
+    const loadChatImageByRelativePath = jest.fn(async () => ({
+      status: 'loaded', image: { data: IMAGE_BASE64, mime: 'image/png' }, byteLength: 8,
+    }))
+    const { prepared } = await prepareFollowUp({
+      overrides: { loadChatImageByRelativePath, historyImageMaxCount: 1 },
+      history,
+    })
+    const users = prepared.baseRequestBody.messages.filter((msg: any) => msg.role === 'user')
+    expect(users[0].content).toContain('第 9 条')
+    expect(users[1].content).toEqual([
+      { type: 'text', text: '第 10 条' },
+      { type: 'image_url', image_url: { url: IMAGE_DATA_URL } },
+    ])
+    expect(loadChatImageByRelativePath).toHaveBeenCalledWith('image-10.png', expect.anything())
+  })
+
+  it('keeps the retained turn’s images when the tokenizer returns copies of the truncated history', async () => {
+    class CopyingTokenizer extends TokenizerService {
+      override async truncateMessages<T extends { role: string; content: string }>(
+        messages: T[],
+        maxTokens: number,
+      ): Promise<T[]> {
+        return (await super.truncateMessages(messages, maxTokens)).map((message) => ({ ...message }))
+      }
+    }
+    const history = buildHistory({ turnOneContent: '旧'.repeat(4000) })
+    history.messages.push({
+      id: 13,
+      role: 'user',
+      content: '新图',
+      createdAt: TURN_TWO_AT,
+      messageGroupId: null,
+      attachments: [{ relativePath: 'latest.png' }],
+    })
+    const loadChatImageByRelativePath = jest.fn(async () => ({
+      status: 'loaded', image: { data: IMAGE_BASE64, mime: 'image/png' }, byteLength: 8,
+    }))
+    const { prepared } = await prepareFollowUp({
+      overrides: {
+        loadChatImageByRelativePath,
+        tokenizer: new CopyingTokenizer({ encoderFactory: async () => null }),
+      },
+      history,
+    })
+    const users = prepared.baseRequestBody.messages.filter((msg: any) => msg.role === 'user')
+    expect(users).toHaveLength(2)
+    expect(users[0].content).toEqual([
+      { type: 'text', text: '新图' },
+      { type: 'image_url', image_url: { url: IMAGE_DATA_URL } },
+    ])
+    expect(loadChatImageByRelativePath.mock.calls).toEqual([['latest.png', expect.anything()]])
+  })
+
+  it('tells the model about an unavailable attachment even when its stored path is blank', async () => {
+    const { prepared } = await prepareFollowUp({
+      history: buildHistory({ turnOnePaths: [''] }),
+    })
+    expect(JSON.stringify(prepared.baseRequestBody.messages)).toContain('1 张图片已过期或不可用')
+  })
+
   it('skips images that exceed the remaining byte budget without dropping the turn', async () => {
     const loadChatImageByRelativePath = jest.fn(async () => ({
       status: 'too_large',
@@ -1371,6 +1446,27 @@ describe('ChatRequestBuilder multi-turn historical image replay', () => {
     expect(serialized).not.toContain('image_url')
     expect(serialized).toContain('因上下文体积限制未重新载入')
     expect(serialized).toContain('这张图里是什么？')
+  })
+
+  it('keeps the Gemini follow-up within the inline request budget without dropping the current image', async () => {
+    const byteLength = 13_000_000
+    const loadChatImageByRelativePath = jest.fn(async (_path: string, { maxBytes }) =>
+      maxBytes < byteLength
+        ? { status: 'too_large', byteLength }
+        : { status: 'loaded', byteLength, image: { data: 'A'.repeat(17_333_336), mime: 'image/png' } },
+    )
+    const currentImage = { data: 'B'.repeat(4_000_000), mime: 'image/png' }
+    const { prepared } = await prepareFollowUp({
+      overrides: { loadChatImageByRelativePath },
+      images: [currentImage],
+      session: { ...baseSession, connection: { ...baseSession.connection, provider: 'google_genai' } },
+    })
+    const body = prepared.providerRequest.body
+    expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThan(20_000_000)
+    expect(body.contents.at(-1).parts.some((part: any) => part.inlineData?.data === currentImage.data)).toBe(true)
+    const historical = body.contents.flatMap((item: any) => item.parts)
+      .find((part: any) => part.text?.includes('这张图里是什么？'))
+    expect(historical?.text).toContain('因上下文体积限制未重新载入')
   })
 
   it('never loads historical images when context is disabled', async () => {

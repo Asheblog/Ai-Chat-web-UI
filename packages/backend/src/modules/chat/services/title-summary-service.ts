@@ -3,7 +3,7 @@ import { prisma as defaultPrisma } from '../../../db'
 import type { SecretVaultService } from '../../../services/secret-vault'
 import { buildHeaders, assertSupportedProvider, type ProviderType, type AuthType } from '../../../utils/providers'
 import { extractTextFromResponsesResponse } from '../../../utils/openai-responses'
-import { buildChatProviderRequest } from '../../../utils/chat-provider'
+import { buildChatProviderRequest, readGoogleGenaiCandidate } from '../../../utils/chat-provider'
 import { readProviderJson } from '../../../utils/anthropic'
 import { BackendLogger as log } from '../../../utils/logger'
 import {
@@ -244,11 +244,7 @@ export function extractTitleFromProviderResponse(json: any, provider: string): s
     return extractTextFromResponsesResponse(json) || ''
   }
   if (provider === 'google_genai') {
-    const parts = json?.candidates?.[0]?.content?.parts
-    if (!Array.isArray(parts)) return ''
-    return parts
-      .map((part: any) => (typeof part?.text === 'string' ? part.text : ''))
-      .join('')
+    return readGoogleGenaiCandidate(json).text
   }
   return (
     json?.choices?.[0]?.message?.content ||

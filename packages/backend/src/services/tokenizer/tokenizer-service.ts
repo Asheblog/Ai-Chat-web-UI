@@ -122,10 +122,10 @@ export class TokenizerService {
     return totalTokens
   }
 
-  async truncateMessages(
-    messages: Array<{ role: string; content: string }>,
+  async truncateMessages<T extends { role: string; content: string }>(
+    messages: T[],
     maxTokens: number,
-  ): Promise<Array<{ role: string; content: string }>> {
+  ): Promise<T[]> {
     if (messages.length === 0) return messages
     let reversedMessages = [...messages].reverse()
     let accumulatedTokens = 3

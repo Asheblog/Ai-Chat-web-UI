@@ -22,6 +22,21 @@ type GoogleGenaiPart =
   | { text: string }
   | { inlineData: { mimeType: string; data: string } }
 
+export function readGoogleGenaiCandidate(json: any) {
+  const candidate = json?.candidates?.[0]
+  const parts = candidate?.content?.parts
+  let text = ''
+  let reasoning = ''
+  if (Array.isArray(parts)) {
+    for (const part of parts) {
+      if (typeof part?.text !== 'string') continue
+      if (part.thought === true) reasoning += part.text
+      else text += part.text
+    }
+  }
+  return { text, reasoning, finishReason: candidate?.finishReason, usage: json?.usageMetadata }
+}
+
 /**
  * 内部 Chat Completions 内容 -> Gemini generateContent parts。
  *
@@ -29,7 +44,7 @@ type GoogleGenaiPart =
  * 多轮历史图片与带图首轮在 google_genai 上都会失明。base64 data URL 走 inlineData，
  * 非 data URL 仍降级为文字引用（Gemini 不支持任意远端 URL 直传）。
  */
-export function toGoogleGenaiParts(content: unknown): GoogleGenaiPart[] {
+function toGoogleGenaiParts(content: unknown): GoogleGenaiPart[] {
   if (typeof content === 'string') return [{ text: content }]
   if (!Array.isArray(content)) return [{ text: '' }]
 
@@ -46,7 +61,7 @@ export function toGoogleGenaiParts(content: unknown): GoogleGenaiPart[] {
       const dataUrl = /^data:([^;]+);base64,([\s\S]*)$/.exec(url)
       if (dataUrl) {
         parts.push({
-          inlineData: { mimeType: dataUrl[1] || 'image/png', data: dataUrl[2] },
+          inlineData: { mimeType: dataUrl[1], data: dataUrl[2] },
         })
       } else {
         parts.push({ text: `[image:${url}]` })
@@ -102,21 +117,29 @@ export function buildChatProviderRequest(params: {
   }
 
   if (params.provider === 'google_genai') {
-    const endpoint = stream ? ':streamGenerateContent' : ':generateContent'
+    const endpoint = stream ? ':streamGenerateContent?alt=sse' : ':generateContent'
+    const systemParts: Array<{ text: string }> = []
+    const contents: Array<{ role: 'user' | 'model'; parts: GoogleGenaiPart[] }> = []
+    for (const { role, content } of params.body?.messages ?? []) {
+      if (role === 'system' || role === 'developer') {
+        const text = flattenMessageContent(content)
+        if (text) systemParts.push({ text })
+      } else if (role === 'user' || role === 'assistant') {
+        contents.push({ role: role === 'assistant' ? 'model' : 'user', parts: toGoogleGenaiParts(content) })
+      }
+    }
     return {
       url: `${baseUrl}/models/${encodeURIComponent(params.rawModelId)}${endpoint}`,
       body: {
-        contents: (params.body?.messages || []).map((msg: any) => ({
-          role: msg?.role,
-          parts: toGoogleGenaiParts(msg?.content),
-        })),
+        contents,
+        ...(systemParts.length ? { systemInstruction: { parts: systemParts } } : {}),
         generationConfig: {
           temperature: params.body?.temperature,
           topP: params.body?.top_p,
           maxOutputTokens: params.body?.max_tokens || params.body?.max_output_tokens,
         },
       },
-      streamMode,
+      streamMode: stream ? 'sse' : 'json',
     }
   }
 

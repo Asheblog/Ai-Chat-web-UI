@@ -7,6 +7,7 @@ import type { TaskTraceRecorder } from '../../../utils/task-trace'
 import { redactHeadersForTrace, summarizeBodyForTrace } from '../../../utils/trace-helpers'
 import { truncateString } from '../../../utils/task-trace'
 import { parseApiError } from '../../../utils/api-error-parser'
+import { readGoogleGenaiCandidate } from '../../../utils/chat-provider'
 import type { ProviderChatCompletionResponse } from '../chat-common'
 import { sendMessageSchema } from '../chat-common'
 import { extractReasoningFromResponsesResponse, extractTextFromResponsesResponse } from '../../../utils/openai-responses'
@@ -157,16 +158,17 @@ export class NonStreamChatService {
     })
 
     const providerLabel = prepared.providerRequest.providerLabel
+    const gemini = providerLabel === 'google_genai' ? readGoogleGenaiCandidate(json) : null
     const text =
-      providerLabel === 'openai_responses'
+      gemini ? gemini.text : providerLabel === 'openai_responses'
         ? extractTextFromResponsesResponse(json)
         : (json?.choices?.[0]?.message?.content || '')
     const fallbackReasoning =
-      providerLabel === 'openai_responses'
+      gemini ? gemini.reasoning : providerLabel === 'openai_responses'
         ? (extractReasoningFromResponsesResponse(json) ?? undefined)
         : (json?.choices?.[0]?.message?.reasoning_content || undefined)
 
-    const usage = this.buildUsage(json, {
+    const usage = this.buildUsage(gemini ? { usage: gemini.usage } : json, {
       promptTokens: prepared.promptTokens,
       contextLimit: prepared.contextLimit,
       contextRemaining: prepared.contextRemaining,
