@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DesktopBridge } from "../shared/ipc-contract";
+import type { DesktopBridge, ProxyRequest, ProxyResponse } from "../shared/ipc-contract";
 import type { DesktopUser, ServerProfile } from "../shared/types";
 import { App } from "./App";
 import { DEFAULT_DESKTOP_PREFERENCES } from "./domain/preferences";
@@ -461,6 +461,7 @@ describe("desktop renderer smoke", () => {
   it("打开设置以全屏设置页呈现：对话视图保持挂载、草稿不丢失，且叠加服务器管理弹窗时 Escape 隔离", async () => {
     installMatchMedia();
     const profile = makeProfile("srv-ws", "https://chat.example.com", "Demo Studio");
+    const inactive = makeProfile("srv-other", "https://other.example.com", "备用站");
     const request = vi.fn(async (req: { path: string; rawEnvelope?: boolean }) => {
       const reply = (data: unknown) =>
         ok(req.rawEnvelope ? { success: true, data } : data);
@@ -509,7 +510,7 @@ describe("desktop renderer smoke", () => {
       return NOT_FOUND;
     });
     window.aichatDesktop = createMockDesktopBridge({
-      servers: serversBridge([profile], profile.id),
+      servers: serversBridge([profile, inactive], profile.id),
       auth: authBridge(true),
       api: apiBridge(request),
     });
@@ -555,7 +556,7 @@ describe("desktop renderer smoke", () => {
       expect(screen.getByRole("dialog", { name: "多服务器连接管理" })).toBeInTheDocument();
     });
 
-    const removeServer = screen.getByRole("button", { name: /删除服务器/ });
+    const removeServer = screen.getByRole("button", { name: "删除服务器 备用站" });
     removeServer.focus();
     fireEvent.click(removeServer);
     expect(within(screen.getByRole("dialog", { name: "移除服务器" }))
@@ -569,6 +570,16 @@ describe("desktop renderer smoke", () => {
     });
     await waitFor(() => expect(openManager).toHaveFocus());
     expect(screen.getByRole("dialog", { name: "设置与偏好" })).toBeInTheDocument();
+
+    fireEvent.click(openManager);
+    fireEvent.click(screen.getByRole("button", { name: "删除服务器 备用站" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "移除服务器" })).getByRole("button", { name: "移除" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "删除服务器 备用站" })).not.toBeInTheDocument());
+    expect(window.aichatDesktop.auth.clearToken).toHaveBeenCalledWith(inactive.id);
+    const { useAuthStore } = await import("@/store/auth-store");
+    expect(useAuthStore.getState().user?.username).toBe("alice");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(openManager).toHaveFocus());
 
     fireEvent.click(screen.getByRole("button", { name: "关闭设置" }));
     await waitFor(() => {
@@ -824,5 +835,54 @@ describe("desktop renderer smoke", () => {
     await waitFor(() => {
       expect(clearSessionCache.mock.calls.length).toBeGreaterThan(cacheClearCountBeforeSwitch);
     });
+  });
+
+  it("旧服务器登出晚到时不清空当前服务器的设置账号", async () => {
+    installMatchMedia();
+    const first = makeProfile("srv-old", "https://old.example.com", "旧站");
+    const second = makeProfile("srv-new", "https://new.example.com", "新站");
+    const bob = { ...alice, id: 2, username: "bob" };
+    let finishLogout!: (response: ProxyResponse) => void;
+    const pendingLogout = new Promise<ProxyResponse>((resolve) => { finishLogout = resolve; });
+    const request = vi.fn(async (req: ProxyRequest): Promise<ProxyResponse> => {
+      const user = req.profileId === first.id ? alice : bob;
+      if (req.path === "/api/auth/me") return ok(user);
+      if (req.path === "/api/auth/logout") return pendingLogout;
+      if (req.path === "/api/auth/actor") {
+        return ok({ success: true, data: { actor: { type: "user", ...user }, user, quota: null } });
+      }
+      if (req.path === "/api/settings/branding") return ok({ brand_text: req.profileId === first.id ? "旧站" : "新站" });
+      if (req.path === "/api/settings/system" || req.path === "/api/settings/personal") {
+        return ok(req.rawEnvelope ? { success: true, data: {} } : {});
+      }
+      if (req.path.startsWith("/api/sessions?")) return ok(emptySessions());
+      if (req.path === "/api/catalog/models") return ok([]);
+      return NOT_FOUND;
+    });
+    window.aichatDesktop = createMockDesktopBridge({
+      servers: serversBridge([first, second], first.id),
+      auth: authBridge(true),
+      api: apiBridge(request),
+    });
+    render(<App />);
+
+    fireEvent.click(await screen.findByTitle("设置与偏好"));
+    fireEvent.click(await screen.findByRole("button", { name: "桌面客户端" }, LAZY_TIMEOUT));
+    fireEvent.click(await screen.findByRole("button", { name: "服务器与账号" }));
+    fireEvent.click(await screen.findByRole("button", { name: "退出当前账号" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "退出当前账号" })).getByRole("button", { name: "退出" }));
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ path: "/api/auth/logout", profileId: first.id }));
+
+    fireEvent.click(screen.getByRole("button", { name: /管理或切换服务器/ }));
+    fireEvent.click(screen.getByRole("button", { name: /切换到服务器 新站/ }));
+    await screen.findByRole("button", { name: /当前服务器：新站，点击管理/ });
+    fireEvent.click(await screen.findByTitle("设置与偏好"));
+    await screen.findByRole("button", { name: "个人设置" }, LAZY_TIMEOUT);
+    const { useAuthStore } = await import("@/store/auth-store");
+    expect(useAuthStore.getState().user?.username).toBe("bob");
+
+    await act(async () => { finishLogout(ok(undefined)); });
+    expect(window.aichatDesktop.auth.clearToken).toHaveBeenCalledWith(first.id);
+    expect(useAuthStore.getState().user?.username).toBe("bob");
   });
 });

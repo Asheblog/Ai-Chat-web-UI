@@ -280,6 +280,30 @@ describe("SettingsView (桌面端复用 Web 完整设置)", () => {
     expect(screen.queryByLabelText("搜索设置")).not.toBeInTheDocument();
   });
 
+  it("discards an actor response that arrives after the server session is reset", async () => {
+    const { useAuthStore } = await import("@/store/auth-store");
+    let resolveActor!: (response: ProxyResponse) => void;
+    const pendingActor = new Promise<ProxyResponse>((resolve) => { resolveActor = resolve; });
+    const { request, unmount } = renderSettings({ user: MEMBER });
+    const reply = request.getMockImplementation()!;
+    request.mockImplementation((req) =>
+      req.path === "/api/auth/actor" ? pendingActor : reply(req),
+    );
+    const actorRequest = await waitFor(() => {
+      const call = request.mock.calls.find(([req]) => req.path === "/api/auth/actor");
+      expect(call).toBeDefined();
+      return call![0];
+    }, LAZY_TIMEOUT);
+    const fetchActor = useAuthStore.getState().fetchActor();
+
+    unmount();
+    resetDesktopWebSettingsIfLoaded();
+    resolveActor(await reply(actorRequest));
+    await fetchActor;
+
+    expect(useAuthStore.getState()).toMatchObject({ user: null, actor: null, actorState: "anonymous" });
+  });
+
   it("bridges the Web theme control to desktop preferences", async () => {
     const onUpdatePreferences = vi.fn();
     renderSettings({ onUpdatePreferences });

@@ -587,7 +587,6 @@ export function App() {
       setErrorMessage(null);
       setSuccessMessage(null);
       apiClientRef.current?.clearCache();
-      resetDesktopWebSettingsIfLoaded();
       void window.aichatDesktop?.auth?.clearSessionCache?.()?.catch?.(() => undefined);
     },
     [applyEndpointDraft, replaceEndpointDraft, saveProfiles],
@@ -609,7 +608,6 @@ export function App() {
         setErrorMessage(null);
         setSuccessMessage(null);
         apiClientRef.current?.clearCache();
-        resetDesktopWebSettingsIfLoaded();
         await window.aichatDesktop?.auth?.clearToken?.(profileId).catch(() => undefined);
         await window.aichatDesktop?.auth?.clearSessionCache?.()?.catch?.(() => undefined);
       } catch {
@@ -649,12 +647,12 @@ export function App() {
       // clear local token first
     } finally {
       apiClient?.clearCache();
-      resetDesktopWebSettingsIfLoaded();
       if (profileId) {
         await window.aichatDesktop?.auth?.clearToken?.(profileId).catch(() => undefined);
       }
       await window.aichatDesktop?.auth?.clearSessionCache?.()?.catch?.(() => undefined);
       if (activeProfileIdRef.current === profileId) {
+        resetDesktopWebSettingsIfLoaded();
         applySession(null);
         setRestoreError(null);
         setAuthNotice(null);

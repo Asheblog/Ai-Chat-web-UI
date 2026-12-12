@@ -20,7 +20,7 @@ import { AboutPage } from "@/components/settings/pages/About";
 import { useAuthStore } from "@/store/auth-store";
 import { useModelsStore } from "@/store/models-store";
 import { useSettingsStore } from "@/store/settings-store";
-import { runAccountResetHandlers } from "@/store/account-reset";
+import { notifyAuthSessionChanged } from "./desktop-auth-refresh";
 import {
   emitDesktopWebSettingsRuntime,
   notifyDesktopThemeMode,
@@ -221,15 +221,8 @@ export function DesktopWebSettingsHost({
   // 登出 / 切站时清掉 Web 设置域状态。resetter 常驻：宿主卸载（关闭设置）后仍需可清理。
   useEffect(() => {
     registerDesktopWebSettingsResetter(() => {
-      runAccountResetHandlers();
-      useAuthStore.setState({
-        actor: null,
-        user: null,
-        quota: null,
-        actorState: "anonymous",
-        isLoading: false,
-        error: null,
-      });
+      void notifyAuthSessionChanged();
+      useAuthStore.getState().setActorContext(null);
       useSettingsStore.setState({
         systemSettings: null,
         isLoading: false,

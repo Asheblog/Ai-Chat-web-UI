@@ -2133,6 +2133,55 @@ describe("api-proxy", () => {
     expect(exportCalls).toEqual(["Bearer expired-token", "Bearer fresh-token"]);
   });
 
+  it("requires the standard response mode for credential handling", async () => {
+    const dir = await makeTempDir();
+    const fetchSpy = vi.fn<typeof fetch>();
+    const proxy = createApiProxy({
+      tokenStore: createTestTokenStore(join(dir, "tokens.json")),
+      getProfile: () => PROFILE_A,
+      fetch: fetchSpy,
+    });
+
+    for (const path of ["/api/auth/login", "/api/auth/register", "/api/auth/refresh"]) {
+      expect(await proxy.request({
+        profileId: PROFILE_A.id,
+        endpoint: PROFILE_A.endpoint,
+        path,
+        method: "POST",
+        responseType: "binary",
+      })).toMatchObject({ ok: false, status: 400 });
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([200, 400])("cancels a binary download as soon as its body exceeds the limit (HTTP %s)", async (status) => {
+    const dir = await makeTempDir();
+    const chunk = new Uint8Array(1024 * 1024);
+    const cancel = vi.fn();
+    let pulls = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(chunk);
+        if (++pulls === 60) controller.close();
+      },
+      cancel,
+    });
+    const proxy = createApiProxy({
+      tokenStore: createTestTokenStore(join(dir, "tokens.json")),
+      getProfile: () => PROFILE_A,
+      fetch: async () => new Response(body, { status }),
+    });
+
+    expect(await proxy.request({
+      profileId: PROFILE_A.id,
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/exports/report",
+      responseType: "binary",
+    })).toMatchObject({ ok: false, status, message: "服务端响应体超过下载体积限制。" });
+    expect(pulls).toBeLessThan(60);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it("uploads multiple files with repeated field entries and raw envelopes", async () => {
     const dir = await makeTempDir();
     const tokenStore = createTestTokenStore(join(dir, "tokens.json"));

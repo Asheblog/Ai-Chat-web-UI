@@ -37,6 +37,42 @@ const MAX_MULTIPART_FILE_BYTES = 100 * 1024 * 1024;
 const MAX_BINARY_RESPONSE_BYTES = 50 * 1024 * 1024;
 const MAX_DEVICE_NAME_LENGTH = 120;
 
+async function readBinaryResponse(response: Response): Promise<Uint8Array | null> {
+  const body = response.body;
+  if (!body) return new Uint8Array(0);
+
+  if (Number(response.headers.get("content-length")) > MAX_BINARY_RESPONSE_BYTES) {
+    void body.cancel().catch(() => undefined);
+    return null;
+  }
+
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > MAX_BINARY_RESPONSE_BYTES) {
+        void reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
 /** 表单业务校验失败（改密当前密码错误、登录凭据错误）：绝不触发刷新，也不触发全局登出。 */
 const BUSINESS_AUTH_ERROR_CODES = new Set<string>([
   "AUTH_PASSWORD_INCORRECT",
@@ -1045,11 +1081,11 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
     // 必须继续由主进程剥进 safeStorage，绝不能透传出去（ADR 0053）。
     const wantsRawEnvelope = req.rawEnvelope === true;
     const wantsBinary = req.responseType === "binary";
-    if (wantsRawEnvelope && target.credentialRoute) {
+    if ((wantsRawEnvelope || wantsBinary) && target.credentialRoute) {
       return {
         ok: false,
         status: 400,
-        message: "认证凭据路由不支持原始响应透传。",
+        message: "认证凭据路由不支持原始或二进制响应透传。",
       };
     }
 
@@ -1140,8 +1176,31 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
         };
       }
 
-      // 二进制成功响应必须保留原始字节，不能先按文本消费掉流。
-      const rawText = wantsBinary && response.ok ? "" : await response.text().catch(() => "");
+      let rawText: string;
+      if (wantsBinary) {
+        let bytes: Uint8Array | null;
+        try {
+          bytes = await readBinaryResponse(response);
+        } catch (error) {
+          return { ok: false, status: response.status, message: formatFetchError(error) };
+        }
+        if (!bytes) {
+          return { ok: false, status: response.status, message: "服务端响应体超过下载体积限制。" };
+        }
+        if (response.ok) {
+          const contentType = response.headers.get("content-type");
+          return {
+            ok: true,
+            status: response.status,
+            data: bytes as T,
+            ...(contentType ? { contentType } : {}),
+          };
+        }
+        // 下载错误仍走 JSON 错误识别和 401 刷新流程。
+        rawText = new TextDecoder().decode(bytes);
+      } else {
+        rawText = await response.text().catch(() => "");
+      }
       lastRawText = rawText;
       parsedOutcome = tryParseJsonText(rawText);
       const parsedJson = parsedOutcome.kind === "json" ? parsedOutcome.value : null;
@@ -1280,36 +1339,6 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
               ...(responseContentType ? { contentType: responseContentType } : {}),
             }
           : {}),
-      };
-    }
-
-    if (wantsBinary) {
-      const declaredLength = Number.parseInt(response.headers.get("content-length") ?? "", 10);
-      if (Number.isFinite(declaredLength) && declaredLength > MAX_BINARY_RESPONSE_BYTES) {
-        return {
-          ok: false,
-          status: response.status,
-          message: "服务端响应体超过下载体积限制。",
-        };
-      }
-      let buffer: ArrayBuffer;
-      try {
-        buffer = await response.arrayBuffer();
-      } catch (error) {
-        return { ok: false, status: response.status, message: formatFetchError(error) };
-      }
-      if (buffer.byteLength > MAX_BINARY_RESPONSE_BYTES) {
-        return {
-          ok: false,
-          status: response.status,
-          message: "服务端响应体超过下载体积限制。",
-        };
-      }
-      return {
-        ok: true,
-        status: response.status,
-        data: new Uint8Array(buffer) as T,
-        ...(responseContentType ? { contentType: responseContentType } : {}),
       };
     }
 
