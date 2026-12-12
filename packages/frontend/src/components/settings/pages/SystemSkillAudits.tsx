@@ -55,6 +55,31 @@ const normalizePayload = (raw: string | null | undefined) => {
   }
 }
 
+export type LogsAuditTab = 'skill-audit' | 'task-trace' | 'system-logs'
+
+const PENDING_AUDIT_TAB_EVENT = 'aichat:logs-audit-tab'
+const PENDING_AUDIT_TAB_KEY = '__AICHAT_PENDING_AUDIT_TAB__'
+
+/**
+ * 请求「日志与审计」页切换到指定标签。
+ *
+ * 任务追踪 / 运行日志卡片的「查看日志」按钮只需预先设好目标标签再切叶子，
+ * 页面首次挂载（懒加载）时就能直接落在正确标签上，无需等待事件时序。
+ */
+export function requestLogsAuditTab(tab: LogsAuditTab): void {
+  if (typeof window === 'undefined') return
+  ;(window as unknown as Record<string, unknown>)[PENDING_AUDIT_TAB_KEY] = tab
+  window.dispatchEvent(new CustomEvent(PENDING_AUDIT_TAB_EVENT, { detail: { tab } }))
+}
+
+function consumePendingAuditTab(): LogsAuditTab | null {
+  if (typeof window === 'undefined') return null
+  const holder = window as unknown as Record<string, unknown>
+  const raw = holder[PENDING_AUDIT_TAB_KEY]
+  delete holder[PENDING_AUDIT_TAB_KEY]
+  return raw === 'task-trace' || raw === 'system-logs' || raw === 'skill-audit' ? raw : null
+}
+
 const AUDIT_TABS: SettingsTabDef[] = [
   {
     key: 'skill-audit',
@@ -78,6 +103,21 @@ const AUDIT_TABS: SettingsTabDef[] = [
 
 export function SystemSkillAuditsPage() {
   const { toast } = useToast()
+  const [activeTab, setActiveTab] = useState<LogsAuditTab>(() => consumePendingAuditTab() ?? 'skill-audit')
+
+  // 页面已挂载时（例如从卡片「查看日志」返回）仍可直接切到目标标签。
+  useEffect(() => {
+    const onSwitchTab = (event: Event) => {
+      const detail = (event as CustomEvent<{ tab?: LogsAuditTab }>).detail
+      if (detail?.tab === 'task-trace' || detail?.tab === 'system-logs' || detail?.tab === 'skill-audit') {
+        setActiveTab(detail.tab)
+      }
+    }
+    window.addEventListener(PENDING_AUDIT_TAB_EVENT, onSwitchTab as EventListener)
+    return () => {
+      window.removeEventListener(PENDING_AUDIT_TAB_EVENT, onSwitchTab as EventListener)
+    }
+  }, [])
   const [loading, setLoading] = useState(true)
   const [items, setItems] = useState<SkillExecutionAuditItem[]>([])
   const [skills, setSkills] = useState<SkillCatalogItem[]>([])
@@ -163,6 +203,12 @@ export function SystemSkillAuditsPage() {
       <SettingsTabs
         tabs={AUDIT_TABS}
         defaultTab="skill-audit"
+        value={activeTab}
+        onValueChange={(key) => {
+          if (key === 'task-trace' || key === 'system-logs' || key === 'skill-audit') {
+            setActiveTab(key)
+          }
+        }}
         titleOf={(tab) => `${tab.label}日志`}
         renderContent={(activeKey) => (
           <>

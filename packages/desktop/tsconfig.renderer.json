@@ -1,6 +1,5 @@
 {
   "compilerOptions": {
-    "composite": true,
     "target": "ES2022",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "module": "ESNext",
@@ -8,12 +7,25 @@
     "jsx": "react-jsx",
     "strict": true,
     "skipLibCheck": true,
+    "noEmit": true,
     "esModuleInterop": true,
     "allowSyntheticDefaultImports": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
     "forceConsistentCasingInFileNames": true,
-    "types": ["node", "vite/client", "vitest/globals"]
+    "types": ["node", "vite/client", "vitest/globals"],
+    "baseUrl": ".",
+    "paths": {
+      "@/lib/api": ["./src/renderer/web-settings/desktop-http-client.ts"],
+      "@/lib/http/auth-refresh": ["./src/renderer/web-settings/desktop-auth-refresh.ts"],
+      "@/lib/avatar-image-cache": ["./src/renderer/web-settings/desktop-avatar-cache.ts"],
+      "next/dynamic": ["./src/renderer/web-settings/shims/next-dynamic.tsx"],
+      "next/link": ["./src/renderer/web-settings/shims/next-link.tsx"],
+      "next/navigation": ["./src/renderer/web-settings/shims/next-navigation.ts"],
+      "next-themes": ["./src/renderer/web-settings/shims/next-themes.tsx"],
+      "@/*": ["../frontend/src/*"],
+      "@": ["../frontend/src"]
+    }
   },
   "include": ["src/renderer/**/*.ts", "src/renderer/**/*.tsx", "src/shared/**/*.ts"]
 }

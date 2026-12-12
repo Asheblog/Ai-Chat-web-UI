@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - "packages/desktop/**"
+      - "packages/frontend/src/**"
       - "packages/shared/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -17,6 +18,7 @@ on:
     branches: [main]
     paths:
       - "packages/desktop/**"
+      - "packages/frontend/src/**"
       - "packages/shared/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"

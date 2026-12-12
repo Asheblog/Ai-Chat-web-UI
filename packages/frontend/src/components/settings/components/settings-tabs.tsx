@@ -18,6 +18,10 @@ export interface SettingsTabsProps {
   tabs: SettingsTabDef[]
   /** 初始激活 tab key */
   defaultTab: string
+  /** 可选：受控激活 tab（传入时忽略内部 state） */
+  value?: string
+  /** 可选：受控切换回调 */
+  onValueChange?: (key: string) => void
   /** 可选标题格式化函数，默认取 tab.label（SystemSkillAudits 传 (t) => `${t.label}日志` 保持文案不变） */
   titleOf?: (tab: SettingsTabDef) => string
   /** 内容渲染：接收当前激活 tab key */
@@ -28,8 +32,14 @@ export interface SettingsTabsProps {
  * 泛化 tab 容器：卡头（图标 + 标题 + 描述）+ 分段控件 + 内容区。
  * 分段控件外底 surface-subtle、选中项白底 + 发丝线。行为/文案与源实现逐字一致，仅补 aria-pressed。
  */
-export function SettingsTabs({ tabs, defaultTab, titleOf, renderContent }: SettingsTabsProps) {
-  const [activeTab, setActiveTab] = useState(defaultTab)
+export function SettingsTabs({ tabs, defaultTab, value, onValueChange, titleOf, renderContent }: SettingsTabsProps) {
+  const [internalTab, setInternalTab] = useState(defaultTab)
+  const controlled = typeof value === "string"
+  const activeTab = controlled ? value : internalTab
+  const setActiveTab = (next: string) => {
+    if (!controlled) setInternalTab(next)
+    onValueChange?.(next)
+  }
 
   const activeTabDef = tabs.find((tab) => tab.key === activeTab) || tabs[0]
   const ActiveIcon = activeTabDef.icon

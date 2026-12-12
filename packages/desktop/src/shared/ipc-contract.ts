@@ -30,16 +30,26 @@ export type ProxyRequest = {
   headers?: Record<string, string>;
   allowInsecure?: boolean;
   timeoutMs?: number;
+  /**
+   * 原样回传 JSON 信封（不展开 `{ success, data }`）。Web 设置页共用同一套 API 客户端，
+   * 需要读取完整响应体；凭据路由（登录/注册/刷新）禁止使用，避免明文令牌流出主进程。
+   */
+  rawEnvelope?: boolean;
+  /** `binary` 时主进程返回 `Uint8Array` 与 `contentType`，供导出下载类接口使用。 */
+  responseType?: "json" | "binary";
 };
 
 export type ProxyResponse<T = unknown> =
-  | { ok: true; status: number; data: T }
+  | { ok: true; status: number; data: T; contentType?: string }
   | {
       ok: false;
       status: number | null;
       message: string;
       unauthorized?: boolean;
       code?: string;
+      /** 服务端原始响应体（JSON 已解析），供前端复用原有错误解析逻辑。 */
+      rawBody?: unknown;
+      contentType?: string;
     };
 
 export type AuthCredentialStatus =
@@ -73,21 +83,33 @@ export type EnsureFreshSessionResult = {
   message?: string;
 };
 
+export type ProxyUploadFile = {
+  name: string;
+  mimeType?: string;
+  filePath?: string;
+  base64?: string;
+  bytes?: Uint8Array;
+  /** 单文件字段名；缺省时回落到顶层 `fieldName` 或 `file`。 */
+  fieldName?: string;
+};
+
 export type ProxyUploadRequest = {
   profileId: string;
   endpoint: string;
   path: string;
   fieldName?: string;
-  file: {
-    name: string;
-    mimeType?: string;
-    filePath?: string;
-    base64?: string;
-    bytes?: Uint8Array;
-  };
+  /** 单文件上传（向后兼容）。 */
+  file?: ProxyUploadFile;
+  /** 多文件上传；与 `file` 同时存在时优先使用本字段。 */
+  files?: ProxyUploadFile[];
   fields?: Record<string, string>;
+  /** 需要保留重复字段名的表单键值（例如多次 `files`）。 */
+  fieldEntries?: Array<[string, string]>;
   authenticated?: boolean;
   allowInsecure?: boolean;
+  timeoutMs?: number;
+  /** 原样回传 JSON 信封，见 `ProxyRequest.rawEnvelope`。 */
+  rawEnvelope?: boolean;
 };
 
 export type ProxyStreamStartRequest = {

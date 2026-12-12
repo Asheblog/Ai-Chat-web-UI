@@ -5,8 +5,10 @@ import {
   applyThemeToDocument,
   createTheme,
   DARK_THEME,
+  hexToHslTriplet,
   LIGHT_THEME,
   resolveColorScheme,
+  resolveWebSettingsCssVariables,
 } from "./theme";
 
 describe("Ink & Mist 桌面端主题 (theme)", () => {
@@ -86,5 +88,61 @@ describe("Ink & Mist 桌面端主题 (theme)", () => {
     expect(document.documentElement.style.colorScheme).toBe("light");
     expect(document.documentElement.style.getPropertyValue("--bg")).toBe("#F6F6F2");
     expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#0F766E");
+  });
+
+  it("hexToHslTriplet 输出 Web 可用的 HSL 三元组，非法输入返回 null", () => {
+    expect(hexToHslTriplet("#0F766E")).toMatch(/^\d+(\.\d+)? \d+(\.\d+)?% \d+(\.\d+)?%$/);
+    expect(hexToHslTriplet("#FFFFFF")).toBe("0 0% 100%");
+    expect(hexToHslTriplet("#FFFFFF")).not.toContain("#");
+    expect(hexToHslTriplet("not-a-color")).toBeNull();
+  });
+
+  it("applyThemeToDocument 同时写入桌面 hex 变量与 Web 设置所需的 HSL / --ws-* 变量", () => {
+    const dark = createTheme("dark", { brand_primary: "#2563eb" });
+    applyThemeToDocument(dark, document);
+    const root = document.documentElement;
+
+    // 桌面聊天界面的 hex 变量保持不变
+    expect(root.style.getPropertyValue("--bg")).toBe("#0D0F0B");
+    expect(root.style.getPropertyValue("--primary")).toBe("#2563EB");
+    expect(root.style.getPropertyValue("--border")).toBe(dark.border);
+
+    // Web 设置界面的 HSL 变量：不能是 hex，否则 hsl(var(--x)) 会失效
+    expect(root.style.getPropertyValue("--background")).not.toContain("#");
+    expect(root.style.getPropertyValue("--foreground")).not.toContain("#");
+    expect(root.style.getPropertyValue("--ws-border")).not.toContain("#");
+    expect(root.style.getPropertyValue("--ws-primary")).toBe(hexToHslTriplet("#2563EB"));
+    expect(root.style.getPropertyValue("--ws-surface")).toBe(hexToHslTriplet(dark.surface));
+    // 设置页内部以 var(--signal) 间接引用信号色
+    expect(root.style.getPropertyValue("--signal")).toBe("var(--ws-primary)");
+
+    const light = createTheme("light");
+    applyThemeToDocument(light, document);
+    expect(root.style.getPropertyValue("--bg")).toBe("#F6F6F2");
+    expect(root.style.getPropertyValue("--ws-surface")).toBe(hexToHslTriplet("#FFFFFF"));
+    expect(root.style.getPropertyValue("--ws-primary")).toBe(hexToHslTriplet("#0F766E"));
+
+    // 变量清单必须覆盖全部 12 个重名冲突项，避免遗漏导致设置页配色错乱
+    const names = new Set(resolveWebSettingsCssVariables(light).map(([name]) => name));
+    for (const name of [
+      "--ws-surface",
+      "--ws-surface-subtle",
+      "--ws-surface-hover",
+      "--ws-border",
+      "--ws-border-strong",
+      "--ws-primary",
+      "--ws-signal-text",
+      "--ws-user-bubble",
+      "--ws-code-bg",
+      "--ws-code-header",
+      "--ws-success",
+      "--ws-warning",
+    ]) {
+      expect(names.has(name)).toBe(true);
+    }
+    // 不能写入与桌面 hex 重名的原名，否则会覆盖聊天界面配色
+    expect(names.has("--surface")).toBe(false);
+    expect(names.has("--border")).toBe(false);
+    expect(names.has("--primary")).toBe(false);
   });
 });

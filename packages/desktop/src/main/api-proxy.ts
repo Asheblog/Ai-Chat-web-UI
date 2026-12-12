@@ -10,6 +10,7 @@ import type {
   ProxyResponse,
   ProxyStreamEvent,
   ProxyStreamStartRequest,
+  ProxyUploadFile,
   ProxyUploadRequest,
 } from "../shared/ipc-contract";
 import type { ServerProfile } from "../shared/types";
@@ -33,6 +34,7 @@ const ENSURE_FRESH_LEEWAY_MS = 120_000;
 const INLINE_PROACTIVE_REFRESH_LEEWAY_MS = 60_000;
 const MAX_MEDIA_REDIRECTS = 5;
 const MAX_MULTIPART_FILE_BYTES = 100 * 1024 * 1024;
+const MAX_BINARY_RESPONSE_BYTES = 50 * 1024 * 1024;
 const MAX_DEVICE_NAME_LENGTH = 120;
 
 /** 表单业务校验失败（改密当前密码错误、登录凭据错误）：绝不触发刷新，也不触发全局登出。 */
@@ -466,7 +468,7 @@ function sanitizeUploadFilename(name: string): string {
 }
 
 async function resolveUploadBuffer(
-  file: ProxyUploadRequest["file"],
+  file: ProxyUploadFile,
   isApprovedFilePath?: (filePath: string) => boolean,
 ): Promise<{ ok: true; data: Uint8Array } | { ok: false; message: string }> {
   if (file.bytes instanceof Uint8Array) {
@@ -1039,6 +1041,18 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
       return { ok: false, status: null, message: target.message };
     }
 
+    // 原始信封允许渲染进程读取完整响应体，但凭据路由例外：登录/注册/刷新响应携带明文令牌，
+    // 必须继续由主进程剥进 safeStorage，绝不能透传出去（ADR 0053）。
+    const wantsRawEnvelope = req.rawEnvelope === true;
+    const wantsBinary = req.responseType === "binary";
+    if (wantsRawEnvelope && target.credentialRoute) {
+      return {
+        ok: false,
+        status: 400,
+        message: "认证凭据路由不支持原始响应透传。",
+      };
+    }
+
     let usedToken: string | null = null;
     let usedCredentials: StoredAuthCredentials | null = null;
     if (isAuthenticated) {
@@ -1084,11 +1098,12 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
 
     let response: Response | null = null;
     let parsedOutcome: JsonParseOutcome = { kind: "empty" };
+    let lastRawText = "";
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const headers = new Headers(req.headers ?? {});
       if (!headers.has("Accept")) {
-        headers.set("Accept", "application/json");
+        headers.set("Accept", wantsBinary ? "*/*" : "application/json");
       }
       if (
         target.authRoute === "login" ||
@@ -1125,7 +1140,9 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
         };
       }
 
-      const rawText = await response.text().catch(() => "");
+      // 二进制成功响应必须保留原始字节，不能先按文本消费掉流。
+      const rawText = wantsBinary && response.ok ? "" : await response.text().catch(() => "");
+      lastRawText = rawText;
       parsedOutcome = tryParseJsonText(rawText);
       const parsedJson = parsedOutcome.kind === "json" ? parsedOutcome.value : null;
       const errorCode = extractErrorCode(parsedJson);
@@ -1238,6 +1255,7 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
 
     const parsedJson = parsedOutcome.kind === "json" ? parsedOutcome.value : null;
     const errorCode = extractErrorCode(parsedJson);
+    const responseContentType = response.headers.get("content-type") ?? undefined;
 
     if (!response.ok) {
       if (
@@ -1255,6 +1273,58 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
         status: response.status,
         message,
         ...(errorCode ? { code: errorCode } : {}),
+        ...(wantsRawEnvelope || wantsBinary
+          ? {
+              rawBody:
+                parsedOutcome.kind === "json" ? parsedOutcome.value : lastRawText || undefined,
+              ...(responseContentType ? { contentType: responseContentType } : {}),
+            }
+          : {}),
+      };
+    }
+
+    if (wantsBinary) {
+      const declaredLength = Number.parseInt(response.headers.get("content-length") ?? "", 10);
+      if (Number.isFinite(declaredLength) && declaredLength > MAX_BINARY_RESPONSE_BYTES) {
+        return {
+          ok: false,
+          status: response.status,
+          message: "服务端响应体超过下载体积限制。",
+        };
+      }
+      let buffer: ArrayBuffer;
+      try {
+        buffer = await response.arrayBuffer();
+      } catch (error) {
+        return { ok: false, status: response.status, message: formatFetchError(error) };
+      }
+      if (buffer.byteLength > MAX_BINARY_RESPONSE_BYTES) {
+        return {
+          ok: false,
+          status: response.status,
+          message: "服务端响应体超过下载体积限制。",
+        };
+      }
+      return {
+        ok: true,
+        status: response.status,
+        data: new Uint8Array(buffer) as T,
+        ...(responseContentType ? { contentType: responseContentType } : {}),
+      };
+    }
+
+    if (wantsRawEnvelope) {
+      const rawData =
+        parsedOutcome.kind === "json"
+          ? parsedOutcome.value
+          : parsedOutcome.kind === "empty"
+            ? undefined
+            : lastRawText;
+      return {
+        ok: true,
+        status: response.status,
+        data: rawData as T,
+        ...(responseContentType ? { contentType: responseContentType } : {}),
       };
     }
 
@@ -1312,6 +1382,17 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
       return { ok: false, status: null, message: target.message };
     }
 
+    // 原始信封允许渲染进程读取完整响应体，但凭据路由例外：登录/注册/刷新响应携带明文令牌，
+    // 必须继续由主进程剥进 safeStorage，绝不能透传出去（ADR 0053）。
+    const wantsRawEnvelope = req.rawEnvelope === true;
+    if (wantsRawEnvelope && target.credentialRoute) {
+      return {
+        ok: false,
+        status: 400,
+        message: "认证凭据路由不支持原始响应透传。",
+      };
+    }
+
     let usedToken: string | null = null;
     let usedCredentials: StoredAuthCredentials | null = null;
     if (isAuthenticated) {
@@ -1323,19 +1404,57 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
       usedCredentials = auth.credentials;
     }
 
-    const fileBuffer = await resolveUploadBuffer(req.file, deps.isApprovedFilePath);
-    if (!fileBuffer.ok) {
-      return { ok: false, status: null, message: fileBuffer.message };
+    // 归一化上传目标：多文件（知识库批量上传）与单文件（聊天附件）共用同一条通道。
+    const uploadDescriptors: Array<{ fieldName: string; file: ProxyUploadFile }> = [];
+    if (Array.isArray(req.files) && req.files.length > 0) {
+      for (const item of req.files) {
+        uploadDescriptors.push({ fieldName: item.fieldName || req.fieldName || "file", file: item });
+      }
+    } else if (req.file) {
+      uploadDescriptors.push({
+        fieldName: req.file.fieldName || req.fieldName || "file",
+        file: req.file,
+      });
+    }
+    if (uploadDescriptors.length === 0) {
+      return { ok: false, status: null, message: "缺少待上传的文件内容。" };
     }
 
-    const mimeType = req.file.mimeType || "application/octet-stream";
-    const fileName = sanitizeUploadFilename(req.file.name);
+    const resolvedFiles: Array<{
+      fieldName: string;
+      bytes: Uint8Array;
+      mimeType: string;
+      fileName: string;
+    }> = [];
+    let totalBytes = 0;
+    for (const entry of uploadDescriptors) {
+      const resolved = await resolveUploadBuffer(entry.file, deps.isApprovedFilePath);
+      if (!resolved.ok) {
+        return { ok: false, status: null, message: resolved.message };
+      }
+      totalBytes += resolved.data.byteLength;
+      if (totalBytes > MAX_MULTIPART_FILE_BYTES) {
+        return { ok: false, status: null, message: "上传文件超过体积限制。" };
+      }
+      resolvedFiles.push({
+        fieldName: entry.fieldName,
+        bytes: resolved.data,
+        mimeType: entry.file.mimeType || "application/octet-stream",
+        fileName: sanitizeUploadFilename(entry.file.name),
+      });
+    }
 
     const buildFormData = (): FormData => {
       const formData = new FormData();
-      const byteCopy = new Uint8Array(fileBuffer.data.byteLength);
-      byteCopy.set(fileBuffer.data);
-      formData.append(req.fieldName || "file", new Blob([byteCopy], { type: mimeType }), fileName);
+      for (const item of resolvedFiles) {
+        const byteCopy = new Uint8Array(item.bytes.byteLength);
+        byteCopy.set(item.bytes);
+        formData.append(
+          item.fieldName,
+          new Blob([byteCopy], { type: item.mimeType }),
+          item.fileName,
+        );
+      }
 
       if (req.fields) {
         for (const [key, value] of Object.entries(req.fields)) {
@@ -1344,11 +1463,18 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
           }
         }
       }
+      if (Array.isArray(req.fieldEntries)) {
+        for (const pair of req.fieldEntries) {
+          if (!Array.isArray(pair) || pair.length !== 2) continue;
+          formData.append(String(pair[0]), String(pair[1]));
+        }
+      }
       return formData;
     };
 
     let response: Response | null = null;
     let parsedOutcome: JsonParseOutcome = { kind: "empty" };
+    let lastRawText = "";
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const headers = new Headers({ Accept: "application/json" });
@@ -1363,6 +1489,10 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
           body: buildFormData(),
           credentials: "omit",
           redirect: "manual",
+          signal:
+            typeof req.timeoutMs === "number" && req.timeoutMs > 0
+              ? AbortSignal.timeout(req.timeoutMs)
+              : undefined,
         });
       } catch (error) {
         return { ok: false, status: null, message: formatFetchError(error) };
@@ -1377,6 +1507,7 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
       }
 
       const rawText = await response.text().catch(() => "");
+      lastRawText = rawText;
       parsedOutcome = tryParseJsonText(rawText);
       const parsedJson = parsedOutcome.kind === "json" ? parsedOutcome.value : null;
       const errorCode = extractErrorCode(parsedJson);
@@ -1479,6 +1610,7 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
 
     const parsedJson = parsedOutcome.kind === "json" ? parsedOutcome.value : null;
     const errorCode = extractErrorCode(parsedJson);
+    const responseContentType = response.headers.get("content-type") ?? undefined;
 
     if (!response.ok) {
       if (
@@ -1496,6 +1628,28 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
         status: response.status,
         message,
         ...(errorCode ? { code: errorCode } : {}),
+        ...(wantsRawEnvelope
+          ? {
+              rawBody:
+                parsedOutcome.kind === "json" ? parsedOutcome.value : lastRawText || undefined,
+              ...(responseContentType ? { contentType: responseContentType } : {}),
+            }
+          : {}),
+      };
+    }
+
+    if (wantsRawEnvelope) {
+      const rawData =
+        parsedOutcome.kind === "json"
+          ? parsedOutcome.value
+          : parsedOutcome.kind === "empty"
+            ? undefined
+            : lastRawText;
+      return {
+        ok: true,
+        status: response.status,
+        data: rawData as T,
+        ...(responseContentType ? { contentType: responseContentType } : {}),
       };
     }
 

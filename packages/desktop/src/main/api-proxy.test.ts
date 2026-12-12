@@ -1995,4 +1995,211 @@ describe("api-proxy", () => {
       },
     ]);
   });
+
+  it("passes raw JSON envelopes through for Web settings and reports raw error bodies", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setToken("profile-a", "raw-token");
+
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      fetch: async (input, init) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.endsWith("/api/settings/system") && method === "GET") {
+          return Response.json(
+            { success: true, data: { brand_text: "Raw Studio" } },
+            { headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return Response.json(
+          { success: false, error: "字段校验失败" },
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+
+    const success = await proxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/settings/system",
+      authenticated: true,
+      rawEnvelope: true,
+    });
+    expect(success).toEqual({
+      ok: true,
+      status: 200,
+      data: { success: true, data: { brand_text: "Raw Studio" } },
+      contentType: "application/json",
+    });
+
+    const failure = await proxy.request({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/settings/system",
+      method: "PUT",
+      body: { brand_text: "" },
+      authenticated: true,
+      rawEnvelope: true,
+    });
+    expect(failure).toMatchObject({
+      ok: false,
+      status: 400,
+      message: "字段校验失败",
+      rawBody: { success: false, error: "字段校验失败" },
+      contentType: "application/json",
+    });
+  });
+
+  it("refuses raw envelopes on credential routes so plaintext tokens never leave the main process", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    const fetchSpy = vi.fn<typeof fetch>();
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      fetch: fetchSpy,
+    });
+
+    for (const path of ["/api/auth/login", "/api/auth/register", "/api/auth/refresh"]) {
+      const res = await proxy.request({
+        profileId: "profile-a",
+        endpoint: PROFILE_A.endpoint,
+        path,
+        method: "POST",
+        body: { username: "alice", password: "secret" },
+        rawEnvelope: true,
+      });
+      expect(res).toMatchObject({ ok: false, status: 400 });
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("returns binary responses with content type and retries once after a 401 refresh", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setCredentials("profile-a", {
+      accessToken: "expired-token",
+      refreshToken: "valid-refresh-bin",
+    });
+
+    const exportCalls: Array<string | null> = [];
+    let refreshCalls = 0;
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/api/auth/refresh")) {
+          refreshCalls += 1;
+          return Response.json({
+            success: true,
+            data: {
+              user: { id: 1, username: "alice" },
+              token: "fresh-token",
+              refreshToken: "valid-refresh-bin",
+              accessExpiresAt: "2099-01-01T00:00:00.000Z",
+              refreshExpiresAt: "2099-02-01T00:00:00.000Z",
+              sessionId: "sess-bin",
+            },
+          });
+        }
+        const auth = new Headers(init?.headers).get("Authorization");
+        exportCalls.push(auth);
+        if (auth === "Bearer expired-token") {
+          return Response.json({ success: false, error: "Token expired" }, { status: 401 });
+        }
+        return new Response(new Uint8Array([1, 2, 3, 4]), {
+          status: 200,
+          headers: { "Content-Type": "application/pdf" },
+        });
+      },
+    });
+
+    const res = await proxy.request<Uint8Array>({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/exports/report",
+      authenticated: true,
+      responseType: "binary",
+    });
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error("expected binary success");
+    expect(res.contentType).toBe("application/pdf");
+    expect(Array.from(res.data)).toEqual([1, 2, 3, 4]);
+    expect(refreshCalls).toBe(1);
+    expect(exportCalls).toEqual(["Bearer expired-token", "Bearer fresh-token"]);
+  });
+
+  it("uploads multiple files with repeated field entries and raw envelopes", async () => {
+    const dir = await makeTempDir();
+    const tokenStore = createTestTokenStore(join(dir, "tokens.json"));
+    await tokenStore.setToken("profile-a", "multi-token");
+
+    const seenForms: Array<{ files: Array<{ name: string; text: string; field: string }>; tags: string[] }> = [];
+    const proxy = createApiProxy({
+      tokenStore,
+      getProfile: () => PROFILE_A,
+      fetch: async (_input, init) => {
+        const fd = init?.body as FormData;
+        const files: Array<{ name: string; text: string; field: string }> = [];
+        for (const field of ["documents", "attachments"]) {
+          for (const entry of fd.getAll(field)) {
+            const file = entry as File;
+            files.push({ name: file.name, text: await file.text(), field });
+          }
+        }
+        seenForms.push({ files, tags: fd.getAll("tag").map(String) });
+        return Response.json({ success: true, data: { accepted: files.length } });
+      },
+    });
+
+    const res = await proxy.uploadMultipart({
+      profileId: "profile-a",
+      endpoint: PROFILE_A.endpoint,
+      path: "/api/documents/batch",
+      authenticated: true,
+      rawEnvelope: true,
+      files: [
+        {
+          fieldName: "documents",
+          name: "a.txt",
+          mimeType: "text/plain",
+          bytes: new Uint8Array(Buffer.from("alpha", "utf8")),
+        },
+        {
+          fieldName: "documents",
+          name: "b.txt",
+          mimeType: "text/plain",
+          bytes: new Uint8Array(Buffer.from("beta", "utf8")),
+        },
+        {
+          fieldName: "attachments",
+          name: "c.txt",
+          mimeType: "text/plain",
+          base64: Buffer.from("gamma", "utf8").toString("base64"),
+        },
+      ],
+      fieldEntries: [
+        ["tag", "one"],
+        ["tag", "two"],
+      ],
+    });
+
+    expect(res).toEqual({
+      ok: true,
+      status: 200,
+      data: { success: true, data: { accepted: 3 } },
+      contentType: "application/json",
+    });
+    expect(seenForms).toHaveLength(1);
+    expect(seenForms[0].tags).toEqual(["one", "two"]);
+    expect(seenForms[0].files).toEqual([
+      { name: "a.txt", text: "alpha", field: "documents" },
+      { name: "b.txt", text: "beta", field: "documents" },
+      { name: "c.txt", text: "gamma", field: "attachments" },
+    ]);
+  });
 });

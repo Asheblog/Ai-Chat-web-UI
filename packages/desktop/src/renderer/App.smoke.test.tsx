@@ -7,10 +7,35 @@ import type { DesktopUser, ServerProfile } from "../shared/types";
 import { App } from "./App";
 import { DEFAULT_DESKTOP_PREFERENCES } from "./domain/preferences";
 import { applyThemeToDocument, createTheme } from "./domain/theme";
+import { resetDesktopWebSettingsIfLoaded } from "./web-settings/runtime-context";
+
+let originalMatchMedia: typeof window.matchMedia | undefined;
+
+function installMatchMedia() {
+  originalMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes("min-width: 768px"),
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+}
+
+/** 懒加载 Web 设置闭包首次转换较慢，等待类断言需要放宽超时。 */
+const LAZY_TIMEOUT = { timeout: 20_000 };
 
 afterEach(() => {
   cleanup();
+  resetDesktopWebSettingsIfLoaded();
   delete (window as { aichatDesktop?: DesktopBridge }).aichatDesktop;
+  if (originalMatchMedia) {
+    window.matchMedia = originalMatchMedia;
+    originalMatchMedia = undefined;
+  }
 });
 
 function createMockDesktopBridge(overrides: Partial<DesktopBridge> = {}): DesktopBridge {
@@ -433,17 +458,29 @@ describe("desktop renderer smoke", () => {
     expect(screen.queryByText("甲站会话")).not.toBeInTheDocument();
   });
 
-  it("打开设置以紧凑弹窗呈现：对话视图保持挂载、草稿不丢失、且叠加服务器管理弹窗时 Escape 隔离", async () => {
+  it("打开设置以全屏设置页呈现：对话视图保持挂载、草稿不丢失，且叠加服务器管理弹窗时 Escape 隔离", async () => {
+    installMatchMedia();
     const profile = makeProfile("srv-ws", "https://chat.example.com", "Demo Studio");
-    const request = vi.fn(async (req: { path: string }) => {
+    const request = vi.fn(async (req: { path: string; rawEnvelope?: boolean }) => {
+      const reply = (data: unknown) =>
+        ok(req.rawEnvelope ? { success: true, data } : data);
       if (req.path === "/api/auth/me") return ok(alice);
+      if (req.path === "/api/auth/actor") {
+        return reply({
+          actor: { type: "user", ...alice },
+          user: { ...alice, createdAt: "2026-11-30T10:00:00.000Z" },
+          quota: null,
+        });
+      }
       if (req.path === "/api/settings/branding") return ok({ brand_text: "Demo Studio" });
       if (req.path === "/api/settings/personal") {
-        return ok({ personal_prompt: "简洁回答", context_enabled: true });
+        return reply({ personal_prompt: "简洁回答", context_enabled: true });
       }
+      if (req.path === "/api/settings/system") return reply({});
       if (req.path === "/api/settings/app-info") {
-        return ok({ version: "2.4.0" });
+        return reply({ version: "2.4.0" });
       }
+      if (req.path === "/api/shares") return reply({ shares: [] });
       if (req.path.startsWith("/api/sessions?")) {
         return ok({
           sessions: [
@@ -491,7 +528,12 @@ describe("desktop renderer smoke", () => {
     await waitFor(() => {
       expect(screen.getByRole("dialog", { name: "设置与偏好" })).toBeInTheDocument();
     });
-    expect(screen.getByRole("tab", { name: "外观与常规" })).toHaveFocus();
+    // 懒加载的 Web 设置宿主挂载后才有导航树
+    const desktopSection = await screen.findByRole(
+      "button",
+      { name: "桌面客户端" },
+      LAZY_TIMEOUT,
+    );
     expect(opener.closest("[inert]")).not.toBeNull();
     expect(composer.closest("[inert]")).not.toBeNull();
     // 顶部侧栏开关在弹窗打开时保持可见，避免标题栏跳动。
@@ -500,8 +542,13 @@ describe("desktop renderer smoke", () => {
     expect(screen.getByPlaceholderText("给 Demo Studio 发消息…")).toHaveValue("未发送的草稿");
 
     // 从设置弹窗内打开多服务器管理弹窗：按 Escape 仅关闭上层服务器管理弹窗，不连带关闭设置弹窗。
-    fireEvent.click(screen.getByRole("tab", { name: "账号与服务器" }));
-    const openManager = screen.getByRole("button", { name: "管理或切换服务器" });
+    fireEvent.click(desktopSection);
+    fireEvent.click(await screen.findByRole("button", { name: "服务器与账号" }, LAZY_TIMEOUT));
+    const openManager = await screen.findByRole(
+      "button",
+      { name: "管理或切换服务器" },
+      LAZY_TIMEOUT,
+    );
     openManager.focus();
     fireEvent.click(openManager);
     await waitFor(() => {
@@ -647,6 +694,7 @@ describe("desktop renderer smoke", () => {
   });
 
   it("登出与切换/移除服务器时清理会话媒体缓存并隔离 aichat-media authEpoch", async () => {
+    installMatchMedia();
     const first = makeProfile("srv-1", "https://one.example.com", "站点一");
     const second = makeProfile("srv-2", "https://two.example.com", "站点二");
     const clearSessionCache = vi.fn().mockResolvedValue(undefined);
@@ -660,9 +708,17 @@ describe("desktop renderer smoke", () => {
     });
 
     let currentUser: DesktopUser = alice;
-    const request = vi.fn(async (req: { path: string }) => {
+    const request = vi.fn(async (req: { path: string; rawEnvelope?: boolean }) => {
+      const reply = (data: unknown) => ok(req.rawEnvelope ? { success: true, data } : data);
       if (req.path === "/api/settings/branding") return ok({ brand_text: "站点一" });
       if (req.path === "/api/auth/me") return ok(currentUser);
+      if (req.path === "/api/auth/actor") {
+        return reply({
+          actor: { type: "user", ...currentUser },
+          user: { ...currentUser, createdAt: "2026-11-30T10:00:00.000Z" },
+          quota: null,
+        });
+      }
       if (req.path === "/api/auth/login") {
         currentUser = { id: 2, username: "bob", role: "USER", status: "ACTIVE" };
         return ok({ user: currentUser, signedIn: true });
@@ -729,13 +785,14 @@ describe("desktop renderer smoke", () => {
     expect(firstAccountUrls.length).toBeGreaterThan(0);
     expect(firstAccountUrls[0]).toMatch(/authEpoch=u1-e\d+/);
 
-    // 打开设置并退出登录
+    // 打开设置并退出登录（Web 完整设置树里位于「桌面客户端 → 服务器与账号」）
     fireEvent.click(screen.getByTitle("设置与偏好"));
     await waitFor(() => {
       expect(screen.getByRole("dialog", { name: "设置与偏好" })).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole("tab", { name: "账号与服务器" }));
-    fireEvent.click(screen.getByRole("button", { name: "退出当前账号" }));
+    fireEvent.click(await screen.findByRole("button", { name: "桌面客户端" }, LAZY_TIMEOUT));
+    fireEvent.click(await screen.findByRole("button", { name: "服务器与账号" }, LAZY_TIMEOUT));
+    fireEvent.click(await screen.findByRole("button", { name: "退出当前账号" }, LAZY_TIMEOUT));
     fireEvent.click(
       within(screen.getByRole("dialog", { name: "退出当前账号" })).getByRole("button", {
         name: "退出",

@@ -2696,7 +2696,7 @@ button:disabled {
 .settings-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 45;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2705,9 +2705,11 @@ button:disabled {
 }
 
 .settings-modal {
-  width: min(640px, 100%);
-  height: min(460px, calc(100vh - 64px));
+  position: relative;
+  width: min(1320px, calc(100vw - 32px));
+  height: min(calc(100vh - 64px), 92vh);
   display: flex;
+  flex-direction: column;
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-xl);
@@ -2818,6 +2820,24 @@ button:disabled {
   width: 28px;
   height: 28px;
   flex-shrink: 0;
+}
+
+/* 覆盖层里的关闭按钮：贴在弹层右上角，不占 Web 设置导航列宽度。 */
+.settings-close-btn--floating {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  z-index: 20;
+}
+
+.settings-shell-loading {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--muted-fg);
+  font-size: 13px;
 }
 
 .settings-pane-body {
@@ -3319,15 +3339,6 @@ button:disabled {
 }
 
 @media (width < 620px) {
-  .settings-modal-backdrop {
-    padding: 16px 12px;
-  }
-
-  .settings-modal {
-    flex-direction: column;
-    height: min(520px, calc(100vh - 48px));
-  }
-
   .settings-nav-rail {
     width: 100%;
     border-right: none;
@@ -3384,5 +3395,21 @@ button:disabled {
 
   .settings-account-actions {
     grid-template-columns: 1fr;
+  }
+}
+
+/* 窄窗口：设置弹层铺满整屏（与 Web 端移动布局一致）。 */
+@media (max-width: 639px) {
+  .settings-modal-backdrop {
+    padding: 0;
+  }
+
+  .settings-modal {
+    width: 100vw;
+    height: 100vh;
+    max-width: none;
+    max-height: none;
+    border-radius: 0;
+    border: 0;
   }
 }

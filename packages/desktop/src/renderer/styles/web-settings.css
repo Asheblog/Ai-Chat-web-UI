@@ -1,0 +1,338 @@
+/*
+ * 复用 Web 完整设置界面（`packages/frontend/src/components/settings/**`）所需的样式层。
+ *
+ * 三条原则（ADR 0056）：
+ * 1. Tailwind 只产出 components/utilities，**不产出 preflight**，桌面端聊天界面完全不受影响；
+ * 2. preflight 的关键重置只在 `.web-settings-root` 与 Radix 浮层根节点内生效；
+ * 3. 与桌面 `tokens.css` 重名的变量在作用域内映射到 `--ws-*`，保证 Web 里
+ *    `hsl(var(--border))` / `hsl(var(--surface))` 这类直接引用也能拿到正确颜色。
+ */
+
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Web 设置界面的 HSL 变量兜底值（随后由 applyThemeToDocument 用实际主题覆盖）。 */
+  --background: 60 16% 96%;
+  --background-alt: 60 13% 94%;
+  --foreground: 220 13% 9%;
+  --card: 0 0% 100%;
+  --card-foreground: 220 13% 9%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 220 13% 9%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 60 13% 94%;
+  --secondary-foreground: 220 13% 9%;
+  --muted: 60 13% 94%;
+  --muted-foreground: 212 9% 28%;
+  --accent: 169 20% 95%;
+  --accent-foreground: 220 13% 9%;
+  --destructive: 6 63% 46%;
+  --destructive-foreground: 0 0% 100%;
+  --input: 60 11% 89%;
+  --ring: 175 77% 26%;
+  --signal-soft: 169 30% 93%;
+  --ink-tertiary: 210 3% 43%;
+  --radius: 0.75rem;
+
+  --ws-surface: 0 0% 100%;
+  --ws-surface-subtle: 60 13% 94%;
+  --ws-surface-hover: 60 12% 92%;
+  --ws-border: 60 11% 89%;
+  --ws-border-strong: 60 8% 84%;
+  --ws-primary: 175 77% 26%;
+  --ws-signal-text: 176 79% 20%;
+  --ws-user-bubble: 60 15% 94%;
+  --ws-code-bg: 60 17% 95%;
+  --ws-code-header: 60 13% 94%;
+  --ws-success: 142 72% 29%;
+  --ws-warning: 35 92% 33%;
+
+  /* Structural spacing tokens */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+}
+
+:root.dark {
+  --background: 90 15% 5%;
+  --background-alt: 86 13% 8%;
+  --foreground: 72 13% 92%;
+  --card: 84 14% 7%;
+  --card-foreground: 72 13% 92%;
+  --popover: 84 14% 7%;
+  --popover-foreground: 72 13% 92%;
+  --primary-foreground: 90 15% 5%;
+  --secondary: 86 13% 10%;
+  --secondary-foreground: 72 13% 92%;
+  --muted: 86 13% 10%;
+  --muted-foreground: 88 9% 70%;
+  --accent: 174 22% 13%;
+  --accent-foreground: 72 13% 92%;
+  --destructive: 6 65% 65%;
+  --destructive-foreground: 90 15% 5%;
+  --input: 90 10% 16%;
+  --ring: 174 64% 52%;
+  --signal-soft: 171 37% 14%;
+  --ink-tertiary: 93 5% 56%;
+
+  --ws-surface: 84 14% 7%;
+  --ws-surface-subtle: 86 13% 10%;
+  --ws-surface-hover: 82 12% 13%;
+  --ws-border: 90 10% 16%;
+  --ws-border-strong: 90 9% 22%;
+  --ws-primary: 174 64% 52%;
+  --ws-signal-text: 173 70% 63%;
+  --ws-user-bubble: 86 12% 11%;
+  --ws-code-bg: 86 14% 10%;
+  --ws-code-header: 86 13% 13%;
+  --ws-success: 145 50% 62%;
+  --ws-warning: 40 65% 57%;
+}
+
+/* 设置界面根节点与所有 Radix 浮层：把重名变量映射回 Web 语义。 */
+.web-settings-root,
+.web-settings-root [data-radix-popper-content-wrapper],
+.web-settings-root [data-radix-portal],
+.web-settings-root [data-radix-toast-viewport],
+[data-radix-popper-content-wrapper],
+[role="dialog"][data-state],
+[role="alertdialog"][data-state] {
+  --border: var(--ws-border);
+  --border-strong: var(--ws-border-strong);
+  --surface: var(--ws-surface);
+  --surface-subtle: var(--ws-surface-subtle);
+  --surface-hover: var(--ws-surface-hover);
+  --primary: var(--ws-primary);
+  --signal: var(--ws-primary);
+  --signal-text: var(--ws-signal-text);
+  --user-bubble: var(--ws-user-bubble);
+  --code-bg: var(--ws-code-bg);
+  --code-header: var(--ws-code-header);
+  --success: var(--ws-success);
+  --warning: var(--ws-warning);
+}
+
+/* 作用域内的 Tailwind preflight 关键重建：只影响设置界面与浮层内部节点。 */
+.web-settings-root,
+.web-settings-root *,
+.web-settings-root *::before,
+.web-settings-root *::after,
+[data-radix-popper-content-wrapper],
+[data-radix-popper-content-wrapper] *,
+[data-radix-popper-content-wrapper] *::before,
+[data-radix-popper-content-wrapper] *::after,
+[role="dialog"][data-state],
+[role="dialog"][data-state] *,
+[role="alertdialog"][data-state],
+[role="alertdialog"][data-state] * {
+  box-sizing: border-box;
+  border-width: 0;
+  border-style: solid;
+  border-color: hsl(var(--ws-border));
+}
+
+.web-settings-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.6;
+  accent-color: hsl(var(--ws-primary));
+}
+
+.web-settings-root h1,
+.web-settings-root h2,
+.web-settings-root h3,
+.web-settings-root h4,
+.web-settings-root h5,
+.web-settings-root h6,
+[role="dialog"][data-state] h1,
+[role="dialog"][data-state] h2,
+[role="dialog"][data-state] h3 {
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+}
+
+.web-settings-root p,
+.web-settings-root ul,
+.web-settings-root ol,
+[role="dialog"][data-state] p {
+  margin: 0;
+  padding: 0;
+}
+
+.web-settings-root ul,
+.web-settings-root ol {
+  list-style: none;
+}
+
+.web-settings-root button,
+.web-settings-root input,
+.web-settings-root textarea,
+.web-settings-root select,
+[role="dialog"][data-state] button,
+[role="dialog"][data-state] input {
+  font: inherit;
+  color: inherit;
+  margin: 0;
+}
+
+.web-settings-root button {
+  background: transparent;
+  cursor: pointer;
+}
+
+.web-settings-root button:disabled {
+  cursor: not-allowed;
+}
+
+.web-settings-root a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.web-settings-root img,
+.web-settings-root svg,
+.web-settings-root video,
+.web-settings-root canvas {
+  display: block;
+  vertical-align: middle;
+}
+
+.web-settings-root table {
+  border-collapse: collapse;
+  border-color: inherit;
+  text-indent: 0;
+}
+
+.web-settings-root::selection,
+.web-settings-root ::selection {
+  background: hsl(var(--ws-primary) / 0.25);
+  color: hsl(var(--foreground));
+}
+
+/* Web 设置界面里使用的自定义表面类。 */
+.web-settings-root .v2-app-surface {
+  position: relative;
+  background: hsl(var(--background));
+}
+
+.web-settings-root .v2-panel,
+[role="dialog"][data-state] .v2-panel {
+  border: 1px solid hsl(var(--ws-border));
+  border-radius: 12px;
+  background: hsl(var(--card));
+}
+
+.web-settings-root .v2-panel-soft {
+  border: 1px solid hsl(var(--ws-border));
+  border-radius: 12px;
+  background: hsl(var(--ws-surface-subtle));
+}
+
+.web-settings-root .v2-slide-over {
+  border-left: 1px solid hsl(var(--ws-border));
+  background: hsl(var(--card));
+}
+
+.web-settings-root .v2-table-wrap {
+  overflow-y: hidden;
+  overflow-x: auto;
+  border: 1px solid hsl(var(--ws-border));
+  border-radius: 12px;
+  background: hsl(var(--card));
+}
+
+.web-settings-root .v2-section-title,
+[role="dialog"][data-state] .v2-section-title {
+  font-size: 1.125rem;
+  line-height: 1.4;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: hsl(var(--foreground));
+}
+
+.web-settings-root .v2-muted-line {
+  color: hsl(var(--muted-foreground));
+  font-size: 0.75rem;
+  line-height: 1.55;
+}
+
+.web-settings-root .v2-status,
+[role="dialog"][data-state] .v2-status {
+  display: inline-flex;
+  min-height: 1.375rem;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: 999px;
+  border: 1px solid hsl(var(--ws-border));
+  background: hsl(var(--ws-surface-subtle));
+  padding: 0.125rem 0.5rem;
+  font-size: 0.6875rem;
+  line-height: 1;
+  font-weight: 500;
+  color: hsl(var(--muted-foreground));
+}
+
+.web-settings-root .v2-status-success {
+  border-color: hsl(var(--ws-success) / 0.3);
+  background: hsl(var(--ws-success) / 0.1);
+  color: hsl(var(--ws-success));
+}
+
+.web-settings-root .v2-status-warning {
+  border-color: hsl(var(--ws-warning) / 0.3);
+  background: hsl(var(--ws-warning) / 0.1);
+  color: hsl(var(--ws-warning));
+}
+
+.web-settings-root .v2-status-danger {
+  border-color: hsl(var(--destructive) / 0.3);
+  background: hsl(var(--destructive) / 0.1);
+  color: hsl(var(--destructive));
+}
+
+/* 设置搜索跳转后的位置提醒：一次性信号色脉冲。 */
+@keyframes settings-flash-pulse {
+  0%,
+  100% {
+    outline: 0 solid hsl(var(--ws-primary) / 0.55);
+    outline-offset: 2px;
+  }
+  50% {
+    outline: 3px solid hsl(var(--ws-primary) / 0.55);
+    outline-offset: 2px;
+  }
+}
+
+.web-settings-root .settings-flash {
+  animation: settings-flash-pulse 0.5s ease-in-out 3;
+}
+
+.web-settings-root .num-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.web-settings-root .num-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .web-settings-root .settings-flash {
+    animation: none !important;
+  }
+}

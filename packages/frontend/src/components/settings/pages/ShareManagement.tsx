@@ -25,10 +25,19 @@ const EXPIRATION_SHORTCUTS: Array<{ label: string; value: number | null }> = [
 ]
 
 const buildShareUrl = (token: string) => {
-  if (typeof window !== "undefined" && window.location?.origin) {
-    return `${window.location.origin.replace(/\/$/, "")}/share/${token}`
-  }
-  return `/share/${token}`
+  // 桌面端以 `file://` 运行，`window.location.origin` 是 "null"；
+  // 宿主会在挂载期间注入站点地址，优先使用它。
+  const injectedOrigin =
+    typeof window !== "undefined"
+      ? (window as { __AICHAT_PUBLIC_ORIGIN__?: string }).__AICHAT_PUBLIC_ORIGIN__
+      : undefined
+  const origin =
+    typeof injectedOrigin === "string" && injectedOrigin.trim()
+      ? injectedOrigin.trim().replace(/\/$/, "")
+      : typeof window !== "undefined" && window.location?.origin && window.location.origin !== "null"
+        ? window.location.origin.replace(/\/$/, "")
+        : ""
+  return origin ? `${origin}/share/${token}` : `/share/${token}`
 }
 
 const toShareSummary = (share: ChatShareSummary): ChatShareSummary => ({

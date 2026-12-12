@@ -32,6 +32,8 @@ export function WorkspaceView({
   onUpdatePreferences,
   onOpenServers,
   onLogout,
+  onUserUpdated,
+  onBrandingChanged,
 }: {
   apiClient: DesktopApiClient;
   user: DesktopUser;
@@ -47,6 +49,8 @@ export function WorkspaceView({
   onUpdatePreferences: (patch: Partial<DesktopPreferences>) => void;
   onOpenServers: () => void;
   onLogout: () => void;
+  onUserUpdated?: (user: DesktopUser) => void;
+  onBrandingChanged?: () => void;
 }) {
   const brandName = resolveBrandName(activeServer?.brandText);
   const [windowWidth, setWindowWidth] = useState(
@@ -73,6 +77,16 @@ export function WorkspaceView({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const sidebarShellRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const activeClientRef = useRef(apiClient);
+  activeClientRef.current = apiClient;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -482,9 +496,24 @@ export function WorkspaceView({
     />
   );
 
+  // 关闭设置后刷新模型与系统设置：设置页可能改过模型连接 / 工具开关，
+  // 聊天区必须拿到新值；同时清掉只读缓存，避免沿用旧数据。
   const handleCloseSettings = useCallback(() => {
     onSetSettingsOpen(false);
-  }, [onSetSettingsOpen]);
+    const client = apiClient;
+    client.clearCache();
+    void Promise.allSettled([client.getModels(), client.getSystemSettings()]).then(
+      ([modelRes, settingsRes]) => {
+        if (!mountedRef.current || activeClientRef.current !== client) return;
+        if (modelRes.status === "fulfilled") {
+          setModels(modelRes.value ?? []);
+        }
+        if (settingsRes.status === "fulfilled") {
+          setSystemSettings(settingsRes.value);
+        }
+      },
+    );
+  }, [apiClient, onSetSettingsOpen]);
 
   return (
     <div className="workspace-root">
@@ -596,9 +625,11 @@ export function WorkspaceView({
           desktopVersion={desktopVersion}
           isLoggingOut={isLoggingOut}
           onBack={handleCloseSettings}
+          onBrandingChanged={onBrandingChanged}
           onLogout={onLogout}
           onOpenServers={onOpenServers}
           onUpdatePreferences={onUpdatePreferences}
+          onUserUpdated={onUserUpdated}
           preferences={preferences}
           suspended={serverManagerOpen}
           user={user}

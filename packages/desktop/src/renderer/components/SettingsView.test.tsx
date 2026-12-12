@@ -4,7 +4,9 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DesktopBridge, ProxyRequest, ProxyResponse } from "../../shared/ipc-contract";
+import type { DesktopUser, ServerProfile } from "../../shared/types";
 import type { DesktopApiClient } from "../api/desktop-api-client";
 import { DEFAULT_DESKTOP_PREFERENCES } from "../domain/preferences";
 import {
@@ -13,47 +15,158 @@ import {
   personalSettingsReducer,
   SettingsView,
 } from "./SettingsView";
+import { resetDesktopWebSettingsIfLoaded } from "../web-settings/runtime-context";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
 
-afterEach(() => {
-  cleanup();
+const SERVER: ServerProfile = {
+  id: "srv-1",
+  name: "Studio",
+  endpoint: "https://chat.example.com",
+  lastConnectedAt: "2026-11-30T10:00:00.000Z",
+};
+
+const ADMIN: DesktopUser = { id: 1, username: "alice", role: "ADMIN", status: "ACTIVE" };
+const MEMBER: DesktopUser = { id: 2, username: "bob", role: "USER", status: "ACTIVE" };
+
+type Reply = { status?: number; data: unknown; contentType?: string };
+
+type Router = (req: ProxyRequest) => Reply | null;
+
+let originalMatchMedia: typeof window.matchMedia | undefined;
+
+beforeEach(() => {
+  originalMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes("min-width: 768px"),
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
 });
 
-function createMockApiClient(overrides?: Partial<DesktopApiClient>) {
-  const getPersonalSettings = vi.fn().mockResolvedValue({
-    personal_prompt: "用大白话精简回答",
-    context_enabled: true,
-  });
-  const updatePersonalSettings = vi.fn().mockResolvedValue({
-    personal_prompt: "用大白话精简回答",
-    context_enabled: true,
-  });
-  const getAppInfo = vi.fn().mockResolvedValue({ version: "2.1.0" });
+afterEach(() => {
+  cleanup();
+  resetDesktopWebSettingsIfLoaded();
+  delete (window as { aichatDesktop?: DesktopBridge }).aichatDesktop;
+  if (originalMatchMedia) window.matchMedia = originalMatchMedia;
+});
 
-  return {
-    getPersonalSettings,
-    updatePersonalSettings,
-    getAppInfo,
-    apiClient: {
-      getPersonalSettings,
-      updatePersonalSettings,
-      getAppInfo,
-      ...overrides,
-    } as unknown as DesktopApiClient,
+/** 安装桌面桥：Web 设置走 rawEnvelope，desktop 原生客户端走解包数据。 */
+function installBridge(router: Router, options?: { role?: DesktopUser }) {
+  const user = options?.role ?? ADMIN;
+  const openExternal = vi.fn().mockResolvedValue(true);
+  const request = vi.fn(async (req: ProxyRequest): Promise<ProxyResponse> => {
+    const reply = router(req) ?? { status: 404, data: { success: false, error: "not found" } };
+    const status = reply.status ?? 200;
+    if (status >= 400) {
+      return {
+        ok: false,
+        status,
+        message: "request failed",
+        rawBody: reply.data,
+        contentType: reply.contentType ?? "application/json",
+      };
+    }
+    return {
+      ok: true,
+      status,
+      data: req.rawEnvelope ? { success: true, data: reply.data } : reply.data,
+      contentType: reply.contentType ?? "application/json",
+    };
+  });
+
+  (window as unknown as { aichatDesktop: DesktopBridge }).aichatDesktop = {
+    api: {
+      request,
+      uploadMultipart: vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        data: { success: true, data: {} },
+        contentType: "application/json",
+      }),
+      streamStart: vi.fn().mockResolvedValue({ ok: true }),
+      streamAbort: vi.fn().mockResolvedValue(undefined),
+      onStreamEvent: vi.fn(() => () => {}),
+      resolveMediaUrl: (_profileId: string, rawUrl: string, endpoint: string) =>
+        rawUrl.startsWith("/") ? `${endpoint}${rawUrl}` : rawUrl,
+    },
+    native: { openExternal },
+  } as unknown as DesktopBridge;
+
+  return { request, openExternal, user };
+}
+
+/** 默认路由：账号、个人设置、系统设置、app-info、分享列表。 */
+function defaultRouter(user: DesktopUser): Router {
+  return (req) => {
+    const path = req.path.split("?")[0];
+    if (path === "/api/auth/actor") {
+      return {
+        data: {
+          actor: { type: "user", id: user.id, username: user.username, role: user.role, status: user.status },
+          user: { ...user, createdAt: "2026-11-30T10:00:00.000Z" },
+          quota: null,
+        },
+      };
+    }
+    if (path === "/api/settings/personal") {
+      return { data: { personal_prompt: "简洁回答", context_enabled: true } };
+    }
+    if (path === "/api/settings/system") {
+      return { data: { brand_text: "Studio", brand_primary: "#0F766E" } };
+    }
+    if (path === "/api/settings/app-info") {
+      return { data: { version: "2.3.0", limits: { system_prompt_max_length: 12000 } } };
+    }
+    if (path === "/api/shares") {
+      return {
+        data: {
+          shares: [
+            {
+              id: 7,
+              token: "share-token-7",
+              title: "被分享的对话",
+              sessionId: 10,
+              sessionTitle: "会话",
+              createdAt: "2026-11-30T10:00:00.000Z",
+              expiresAt: null,
+              revokedAt: null,
+            },
+          ],
+        },
+      };
+    }
+    return null;
   };
 }
 
+function createMockApiClient(): DesktopApiClient {
+  return {
+    getAppInfo: vi.fn().mockResolvedValue({ version: "2.3.0" }),
+    getPersonalSettings: vi.fn().mockResolvedValue({ personal_prompt: "", context_enabled: true }),
+    updatePersonalSettings: vi.fn().mockResolvedValue({ personal_prompt: "", context_enabled: true }),
+  } as unknown as DesktopApiClient;
+}
+
 function renderSettings(options?: {
-  apiClient?: DesktopApiClient;
+  user?: DesktopUser;
+  suspended?: boolean;
+  initialLeaf?: string;
   onBack?: () => void;
   onLogout?: () => void;
   onOpenServers?: () => void;
   onUpdatePreferences?: (patch: Partial<typeof DEFAULT_DESKTOP_PREFERENCES>) => void;
-  preferences?: typeof DEFAULT_DESKTOP_PREFERENCES;
-  suspended?: boolean;
+  onUserUpdated?: (user: DesktopUser) => void;
+  onBrandingChanged?: () => void;
+  router?: Router;
 }) {
-  const mocks = createMockApiClient();
+  const user = options?.user ?? ADMIN;
+  const bridge = installBridge(options?.router ?? defaultRouter(user), { role: user });
   const onBack = options?.onBack ?? vi.fn();
   const onLogout = options?.onLogout ?? vi.fn();
   const onOpenServers = options?.onOpenServers ?? vi.fn();
@@ -61,41 +174,40 @@ function renderSettings(options?: {
 
   const view = render(
     <SettingsView
-      activeServer={{
-        id: "srv-1",
-        name: "Studio",
-        endpoint: "https://chat.example.com",
-        lastConnectedAt: "2026-11-30T10:00:00.000Z",
-      }}
-      apiClient={options?.apiClient ?? mocks.apiClient}
+      activeServer={SERVER}
+      apiClient={createMockApiClient()}
       desktopVersion="1.0.0"
+      initialLeaf={options?.initialLeaf}
       isLoggingOut={false}
       onBack={onBack}
+      onBrandingChanged={options?.onBrandingChanged}
       onLogout={onLogout}
       onOpenServers={onOpenServers}
       onUpdatePreferences={onUpdatePreferences}
-      preferences={options?.preferences ?? DEFAULT_DESKTOP_PREFERENCES}
+      onUserUpdated={options?.onUserUpdated}
+      preferences={DEFAULT_DESKTOP_PREFERENCES}
       suspended={options?.suspended}
-      user={{ id: 1, username: "alice", role: "ADMIN", status: "ACTIVE" }}
+      user={user}
     />,
   );
 
-  return {
-    ...view,
-    ...mocks,
-    onBack,
-    onLogout,
-    onOpenServers,
-    onUpdatePreferences,
-  };
+  return { ...view, ...bridge, onBack, onLogout, onOpenServers, onUpdatePreferences };
 }
 
-describe("SettingsView", () => {
+const LAZY_TIMEOUT = { timeout: 20_000 };
+
+/** 展开一级分区（sections 布局默认只展开当前 activeMain）。 */
+async function expandSection(name: string) {
+  const section = await screen.findByRole("button", { name: new RegExp(`^${name}$`) }, LAZY_TIMEOUT);
+  if (section.getAttribute("aria-expanded") !== "true") {
+    fireEvent.click(section);
+  }
+  return section;
+}
+
+describe("SettingsView (桌面端复用 Web 完整设置)", () => {
   it("guards personal settings reducer against stale scopes and failed loads", () => {
-    const loading = personalSettingsReducer(initialPersonalSettingsState, {
-      type: "reload",
-      scope: 2,
-    });
+    const loading = personalSettingsReducer(initialPersonalSettingsState, { type: "reload", scope: 2 });
     expect(canSubmitPersonalSettings(loading)).toBe(false);
 
     const ignoredStale = personalSettingsReducer(loading, {
@@ -106,11 +218,7 @@ describe("SettingsView", () => {
     });
     expect(ignoredStale.status).toBe("loading");
 
-    const failed = personalSettingsReducer(loading, {
-      type: "failed",
-      scope: 2,
-      message: "network error",
-    });
+    const failed = personalSettingsReducer(loading, { type: "failed", scope: 2, message: "network error" });
     expect(canSubmitPersonalSettings(failed)).toBe(false);
 
     const ready = personalSettingsReducer(loading, {
@@ -122,19 +230,75 @@ describe("SettingsView", () => {
     expect(canSubmitPersonalSettings(ready)).toBe(true);
   });
 
-  it("renders as an accessible 4-tab modal and switches cleanly across all tabs", async () => {
-    const { onUpdatePreferences, onOpenServers } = renderSettings();
+  it("keeps full-width chat layout and the new full-size settings modal CSS contract", () => {
+    const tokensCss = readFileSync(resolve(currentDir, "../styles/tokens.css"), "utf8");
+    const appCss = readFileSync(resolve(currentDir, "../styles/app.css"), "utf8");
+
+    // 对话区：全宽布局保持不变
+    expect(tokensCss).not.toContain("--chat-max-width");
+    expect(appCss).not.toContain("--chat-max-width");
+    expect(appCss).toMatch(/\.chat-column\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*none;/s);
+    expect(appCss).toMatch(/\.composer-inner\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*none;/s);
+    expect(appCss).toMatch(/\.msg-user-bubble\s*\{[^}]*max-width:\s*min\(72%,\s*720px\);/s);
+    expect(appCss).toContain("@media (max-width: 767px)");
+    expect(appCss).toContain("--chat-edge-padding: 16px");
+    expect(appCss).toContain("padding: 20px var(--chat-edge-padding) 24px");
+    expect(appCss).toContain("padding: 10px var(--chat-edge-padding) 16px");
+    expect(appCss).toContain("@media (width < 620px)");
+
+    // 设置弹层：改为与 Web 一致的宽屏尺寸，层级降到 Radix 浮层之下
+    expect(appCss).toMatch(/\.settings-modal-backdrop\s*\{[^}]*z-index:\s*45;/s);
+    expect(appCss).toMatch(
+      /\.settings-modal\s*\{[^}]*width:\s*min\(1320px,\s*calc\(100vw - 32px\)\);[^}]*height:\s*min\(calc\(100vh - 64px\),\s*92vh\);/s,
+    );
+    expect(appCss).toContain(".settings-close-btn--floating");
+    expect(appCss).toContain("@media (max-width: 639px)");
+  });
+
+  it("renders the complete Web settings tree for admins (personal + system + desktop)", async () => {
+    renderSettings();
 
     const dialog = screen.getByRole("dialog", { name: "设置与偏好" });
     expect(dialog).toHaveAttribute("aria-modal", "true");
-    expect(screen.getByText("v1.0.0")).toBeInTheDocument();
 
-    // Tab 1: 外观与常规 (default active)
-    const generalTab = screen.getByRole("tab", { name: "外观与常规" });
-    expect(generalTab).toHaveAttribute("aria-selected", "true");
+    // 懒加载宿主就绪（首次转换整个 Web 设置闭包，需放宽超时）
+    expect(await screen.findByRole("button", { name: "个人设置" }, LAZY_TIMEOUT)).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "系统设置" }, LAZY_TIMEOUT)).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "桌面客户端" }, LAZY_TIMEOUT)).toBeInTheDocument();
+    // 管理员可见设置搜索
+    expect(screen.getByLabelText("搜索设置")).toBeInTheDocument();
+    // 默认落在个人偏好
+    expect(await screen.findByRole("button", { name: "偏好设置" }, LAZY_TIMEOUT)).toBeInTheDocument();
+  }, 30_000);
 
-    fireEvent.click(screen.getByRole("button", { name: "深色" }));
+  it("hides system settings and search for regular members", async () => {
+    renderSettings({ user: MEMBER });
+
+    expect(await screen.findByRole("button", { name: "个人设置" }, LAZY_TIMEOUT)).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "桌面客户端" }, LAZY_TIMEOUT)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "系统设置" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("搜索设置")).not.toBeInTheDocument();
+  });
+
+  it("bridges the Web theme control to desktop preferences", async () => {
+    const onUpdatePreferences = vi.fn();
+    renderSettings({ onUpdatePreferences });
+
+    // 界面主题三元组由 next-themes 适配层驱动，回写桌面 preferences.themeMode
+    fireEvent.click(await screen.findByRole("button", { name: "深色" }, LAZY_TIMEOUT));
     expect(onUpdatePreferences).toHaveBeenCalledWith({ themeMode: "dark" });
+    fireEvent.click(screen.getByRole("button", { name: "跟随系统" }));
+    expect(onUpdatePreferences).toHaveBeenCalledWith({ themeMode: "system" });
+  });
+
+  it("exposes every desktop-only preference and writes them back", async () => {
+    const onUpdatePreferences = vi.fn();
+    renderSettings({ onUpdatePreferences });
+
+    await expandSection("桌面客户端");
+    fireEvent.click(await screen.findByRole("button", { name: "桌面与对话偏好" }, LAZY_TIMEOUT));
+
+    expect(await screen.findByRole("heading", { name: "桌面与对话偏好" }, LAZY_TIMEOUT)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("switch", { name: "同步服务端品牌色" }));
     expect(onUpdatePreferences).toHaveBeenCalledWith({ syncServerBrand: false });
@@ -145,241 +309,126 @@ describe("SettingsView", () => {
     fireEvent.click(screen.getByRole("switch", { name: "桌面完成通知" }));
     expect(onUpdatePreferences).toHaveBeenCalledWith({ desktopNotifications: false });
 
-    const closeToTraySwitch = screen.getByRole("switch", { name: "关闭窗口时最小化到托盘" });
-    expect(closeToTraySwitch).toHaveAttribute("aria-checked", "true");
-    fireEvent.click(closeToTraySwitch);
+    fireEvent.click(screen.getByRole("switch", { name: "关闭窗口时最小化到托盘" }));
     expect(onUpdatePreferences).toHaveBeenCalledWith({ closeToTray: false });
-
-    // Tab 3: 对话默认
-    fireEvent.click(screen.getByRole("tab", { name: "对话默认" }));
-    expect(screen.getByRole("tab", { name: "对话默认" })).toHaveAttribute("aria-selected", "true");
 
     fireEvent.click(screen.getByRole("switch", { name: "新对话默认深度思考" }));
     expect(onUpdatePreferences).toHaveBeenCalledWith({ defaultReasoningEnabled: false });
 
     fireEvent.click(screen.getByRole("switch", { name: "默认展开思维链" }));
+    // 默认 false，点击后变 true
     expect(onUpdatePreferences).toHaveBeenCalledWith({ defaultCotExpanded: true });
 
     fireEvent.click(screen.getByRole("switch", { name: "新对话默认联网搜索" }));
+    // 默认 false，点击后变 true
     expect(onUpdatePreferences).toHaveBeenCalledWith({ defaultWebSearchEnabled: true });
+  });
 
-    // Tab 4: 账号与服务器
-    fireEvent.click(screen.getByRole("tab", { name: "账号与服务器" }));
+  it("shows server and account details and routes server manager / logout", async () => {
+    const onOpenServers = vi.fn();
+    const onLogout = vi.fn();
+    renderSettings({ onOpenServers, onLogout });
+
+    await expandSection("桌面客户端");
+    fireEvent.click(await screen.findByRole("button", { name: "服务器与账号" }, LAZY_TIMEOUT));
+
+    expect(await screen.findByRole("heading", { name: "服务器与账号" }, LAZY_TIMEOUT)).toBeInTheDocument();
     expect(screen.getByText("alice")).toBeInTheDocument();
     expect(screen.getByText("管理员")).toBeInTheDocument();
-    expect(screen.getByText("Studio")).toBeInTheDocument();
-    expect(screen.getByText("https://chat.example.com")).toBeInTheDocument();
-    await waitFor(() => {
-      expect(screen.getByText("2.1.0")).toBeInTheDocument();
-    });
+    expect(screen.getAllByText("https://chat.example.com").length).toBeGreaterThan(0);
+    // 服务端版本来自 desktop apiClient 的 app-info
+    await waitFor(() => expect(screen.getByText("2.3.0")).toBeInTheDocument());
+    expect(screen.getByText("1.0.0")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "管理或切换服务器" }));
     expect(onOpenServers).toHaveBeenCalledTimes(1);
 
-    // Keyboard arrow navigation cycles tabs
-    const accountTab = screen.getByRole("tab", { name: "账号与服务器" });
-    fireEvent.keyDown(accountTab, { key: "ArrowDown" });
-    expect(screen.getByRole("tab", { name: "外观与常规" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-  });
-
-  it("toggles 关闭窗口时最小化到托盘 switch and reflects disabled preference", async () => {
-    const first = renderSettings();
-    const enabled = screen.getByRole("switch", { name: "关闭窗口时最小化到托盘" });
-    expect(enabled).toHaveAttribute("aria-checked", "true");
-    expect(
-      screen.getByText(
-        "点击关闭按钮时隐藏到系统托盘（macOS 为菜单栏），右键托盘图标可彻底退出",
-      ),
-    ).toBeInTheDocument();
-    fireEvent.click(enabled);
-    expect(first.onUpdatePreferences).toHaveBeenCalledWith({ closeToTray: false });
-
-    // Flush the pending mount-time async loads before unmounting.
-    await waitFor(() => {
-      expect(first.getPersonalSettings).toHaveBeenCalledTimes(1);
-      expect(first.getAppInfo).toHaveBeenCalledTimes(1);
-    });
-    cleanup();
-
-    const second = renderSettings({
-      preferences: { ...DEFAULT_DESKTOP_PREFERENCES, closeToTray: false },
-    });
-    const disabled = screen.getByRole("switch", { name: "关闭窗口时最小化到托盘" });
-    expect(disabled).toHaveAttribute("aria-checked", "false");
-    fireEvent.click(disabled);
-    expect(second.onUpdatePreferences).toHaveBeenCalledWith({ closeToTray: true });
-    await waitFor(() => {
-      expect(second.getAppInfo).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  it("blocks personal settings save on initial failure, enables after retry, and preserves drafts across tab switches", async () => {
-    const getPersonalSettings = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("临时网络错误"))
-      .mockResolvedValueOnce({
-        personal_prompt: "用中文回答",
-        context_enabled: false,
-      });
-    const updatePersonalSettings = vi.fn().mockResolvedValue({
-      personal_prompt: "用中文回答（更新）",
-      context_enabled: true,
-    });
-    const getAppInfo = vi.fn().mockResolvedValue({ version: "2.1.0" });
-
-    const apiClient = {
-      getPersonalSettings,
-      updatePersonalSettings,
-      getAppInfo,
-    } as unknown as DesktopApiClient;
-
-    renderSettings({ apiClient });
-
-    // Personal settings fetch starts on mount; switching to 个人偏好 shows failure guard
-    fireEvent.click(screen.getByRole("tab", { name: "个人偏好" }));
-
-    await waitFor(() => {
-      expect(screen.getByText("读取服务端个人设置失败")).toBeInTheDocument();
-    });
-    expect(screen.queryByRole("button", { name: "保存并同步到服务端" })).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
-
-    await waitFor(() => {
-      expect(screen.getByLabelText("个人默认提示词 (Personal Prompt)")).toHaveValue("用中文回答");
-    });
-
-    fireEvent.change(screen.getByLabelText("个人默认提示词 (Personal Prompt)"), {
-      target: { value: "用中文回答（更新）" },
-    });
-    fireEvent.click(screen.getByRole("switch", { name: "会话上下文" }));
-
-    // Switch away to 对话默认 and back to 个人偏好: unsaved draft and switch state must persist
-    fireEvent.click(screen.getByRole("tab", { name: "对话默认" }));
-    expect(screen.getByRole("switch", { name: "新对话默认深度思考" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "个人偏好" }));
-
-    expect(screen.getByLabelText("个人默认提示词 (Personal Prompt)")).toHaveValue(
-      "用中文回答（更新）",
-    );
-    expect(screen.getByRole("switch", { name: "会话上下文" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-    expect(getPersonalSettings).toHaveBeenCalledTimes(2);
-
-    fireEvent.click(screen.getByRole("button", { name: "保存并同步到服务端" }));
-
-    await waitFor(() => {
-      expect(updatePersonalSettings).toHaveBeenCalledWith({
-        personal_prompt: "用中文回答（更新）",
-        context_enabled: true,
-      });
-      expect(screen.getByRole("status")).toHaveTextContent("个人设置已同步到服务端。");
-    });
-  });
-
-  it("closes on close button, backdrop click, and Escape, while isolating ConfirmModal Escape", async () => {
-    const { container, onBack, onLogout } = renderSettings();
-
-    // Clicking inside modal panel does not dismiss
-    fireEvent.mouseDown(screen.getByRole("dialog", { name: "设置与偏好" }));
-    expect(onBack).not.toHaveBeenCalled();
-
-    // Clicking backdrop dismisses modal
-    const backdrop = container.querySelector(".settings-modal-backdrop");
-    expect(backdrop).not.toBeNull();
-    fireEvent.mouseDown(backdrop!);
-    expect(onBack).toHaveBeenCalledTimes(1);
-
-    // Close button dismisses modal
-    fireEvent.click(screen.getByRole("button", { name: "关闭设置" }));
-    expect(onBack).toHaveBeenCalledTimes(2);
-
-    // Escape closes modal when ConfirmModal is closed
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(onBack).toHaveBeenCalledTimes(3);
-
-    // Open logout ConfirmModal: Escape must close ONLY ConfirmModal, NOT SettingsView
-    fireEvent.click(screen.getByRole("tab", { name: "账号与服务器" }));
     fireEvent.click(screen.getByRole("button", { name: "退出当前账号" }));
-
-    const confirmDialog = screen.getByRole("dialog", { name: "退出当前账号" });
-    expect(confirmDialog).toBeInTheDocument();
-
-    fireEvent.mouseDown(backdrop!);
-    expect(onBack).toHaveBeenCalledTimes(3);
-
-    fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "退出当前账号" })).not.toBeInTheDocument();
-    });
-    expect(onBack).toHaveBeenCalledTimes(3);
-    expect(screen.getByRole("dialog", { name: "设置与偏好" })).toBeInTheDocument();
-
-    // Confirming logout invokes onLogout
-    fireEvent.click(screen.getByRole("button", { name: "退出当前账号" }));
-    const confirmModal = screen.getByRole("dialog", { name: "退出当前账号" });
-    fireEvent.click(within(confirmModal).getByRole("button", { name: "退出" }));
+    const confirm = await screen.findByRole("dialog", { name: "退出当前账号" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "退出" }));
     expect(onLogout).toHaveBeenCalledTimes(1);
   });
 
-  it("ignores Escape and backdrop clicks while suspended by a stacked modal", async () => {
-    const { container, onBack, getPersonalSettings, getAppInfo } = renderSettings({
-      suspended: true,
-    });
-    await waitFor(() => {
-      expect(getPersonalSettings).toHaveBeenCalledTimes(1);
-      expect(getAppInfo).toHaveBeenCalledTimes(1);
-    });
-    const backdrop = container.querySelector(".settings-modal-backdrop");
-    expect(backdrop).not.toBeNull();
+  it("builds share links from the desktop server endpoint instead of file:// null", async () => {
+    const { openExternal } = renderSettings();
 
-    fireEvent.mouseDown(backdrop!);
+    await expandSection("个人设置");
+    fireEvent.click(await screen.findByRole("button", { name: "分享管理" }, LAZY_TIMEOUT));
+
+    const openShare = await screen.findByRole("link", { name: /share-token-7|被分享的对话|打开分享/ }, LAZY_TIMEOUT);
+    expect(openShare.getAttribute("href")).toBe("https://chat.example.com/share/share-token-7");
+    expect(openShare.getAttribute("href")).not.toContain("null");
+
+    fireEvent.click(openShare);
+    expect(openExternal).toHaveBeenCalledWith("https://chat.example.com/share/share-token-7");
+  });
+
+  it("opens the logs leaf when the initial leaf is a system page", async () => {
+    renderSettings({ initialLeaf: "logs-audit" });
+
+    // 系统叶子：初始分区应落到 system，导航项可展开并指向 logs-audit
+    expect(await screen.findByRole("button", { name: "系统设置" }, LAZY_TIMEOUT)).toBeInTheDocument();
+    const leaf = await screen.findByRole("button", { name: "日志与审计" }, LAZY_TIMEOUT);
+    expect(leaf).toHaveAttribute("aria-current", "page");
+  });
+
+  it("closes on backdrop, close button and Escape, but never from inside clicks", async () => {
+    const { container, onBack } = renderSettings();
+    await screen.findByRole("button", { name: "个人设置" });
+
+    fireEvent.mouseDown(screen.getByRole("dialog", { name: "设置与偏好" }));
+    expect(onBack).not.toHaveBeenCalled();
+
+    fireEvent.mouseDown(container.querySelector(".settings-modal-backdrop")!);
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭设置" }));
+    expect(onBack).toHaveBeenCalledTimes(2);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onBack).toHaveBeenCalledTimes(3);
+  });
+
+  it("blocks Escape and backdrop while suspended or while a child overlay is open", async () => {
+    const { container, onBack } = renderSettings({ suspended: true });
+    await screen.findByRole("button", { name: "个人设置" });
+
+    fireEvent.mouseDown(container.querySelector(".settings-modal-backdrop")!);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onBack).not.toHaveBeenCalled();
   });
 
-  it("enforces full-width chat layout and compact 640x460 settings modal CSS contract", () => {
-    const tokensCss = readFileSync(resolve(currentDir, "../styles/tokens.css"), "utf8");
-    const appCss = readFileSync(resolve(currentDir, "../styles/app.css"), "utf8");
+  it("lets the logout confirmation consume Escape without closing settings", async () => {
+    const onBack = vi.fn();
+    renderSettings({ onBack });
 
-    expect(tokensCss).not.toContain("--chat-max-width");
-    expect(appCss).not.toContain("--chat-max-width");
-    expect(appCss).toMatch(/\.chat-column\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*none;/s);
-    expect(appCss).toMatch(/\.composer-inner\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*none;/s);
-    expect(appCss).toMatch(/\.msg-user-bubble\s*\{[^}]*max-width:\s*min\(72%,\s*720px\);/s);
-    expect(appCss).toMatch(
-      /\.settings-modal\s*\{[^}]*width:\s*min\(640px,\s*100%\);[^}]*height:\s*min\(460px,\s*calc\(100vh - 64px\)\);/s,
+    await expandSection("桌面客户端");
+    fireEvent.click(await screen.findByRole("button", { name: "服务器与账号" }));
+    fireEvent.click(await screen.findByRole("button", { name: "退出当前账号" }));
+
+    expect(await screen.findByRole("dialog", { name: "退出当前账号" })).toBeInTheDocument();
+    const onBackCallsBefore = onBack.mock.calls.length;
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "退出当前账号" })).not.toBeInTheDocument(),
     );
-    expect(appCss).toContain("@media (max-width: 767px)");
-    expect(appCss).toContain("--chat-edge-padding: 16px");
-    expect(appCss).toContain("padding: 20px var(--chat-edge-padding) 24px");
-    expect(appCss).toContain("padding: 10px var(--chat-edge-padding) 16px");
-    expect(appCss).toContain("@media (width < 620px)");
+    expect(onBack.mock.calls.length).toBe(onBackCallsBefore);
+    expect(screen.getByRole("dialog", { name: "设置与偏好" })).toBeInTheDocument();
   });
 
-  it("lets Escape cancel the discard confirmation without losing unsaved personal preferences", async () => {
+  it("treats an open Radix overlay as a reason not to close settings", async () => {
     const { container, onBack } = renderSettings();
-    fireEvent.click(screen.getByRole("tab", { name: "个人偏好" }));
-    const prompt = await screen.findByLabelText("个人默认提示词 (Personal Prompt)");
-    prompt.focus();
-    fireEvent.change(prompt, { target: { value: "暂未保存的新提示词" } });
+    await screen.findByRole("button", { name: "个人设置" });
 
-    fireEvent.keyDown(prompt, { key: "Escape" });
-    const confirm = screen.getByRole("dialog", { name: "放弃未保存的个人偏好？" });
-    expect(within(confirm).getByRole("button", { name: "取消" })).toHaveFocus();
-    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    await waitFor(() => expect(prompt).toHaveFocus());
-    expect(prompt).toHaveValue("暂未保存的新提示词");
-    expect(onBack).not.toHaveBeenCalled();
-
-    fireEvent.mouseDown(container.querySelector(".settings-modal-backdrop")!);
-    fireEvent.click(within(screen.getByRole("dialog", { name: "放弃未保存的个人偏好？" }))
-      .getByRole("button", { name: "放弃更改" }));
-    expect(onBack).toHaveBeenCalledTimes(1);
+    const popper = document.createElement("div");
+    popper.setAttribute("data-radix-popper-content-wrapper", "");
+    document.body.appendChild(popper);
+    try {
+      fireEvent.keyDown(window, { key: "Escape" });
+      fireEvent.mouseDown(container.querySelector(".settings-modal-backdrop")!);
+      expect(onBack).not.toHaveBeenCalled();
+    } finally {
+      popper.remove();
+    }
   });
 });

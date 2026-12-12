@@ -6,7 +6,7 @@ import {
 } from "@aichat/shared/cache-utils";
 import { parseSystemSettingsPayload } from "@aichat/shared/settings-codec";
 import { isWebSearchScope } from "@aichat/shared/web-search-contract";
-import type { DesktopBridge, ProxyStreamEvent, ProxyUploadRequest } from "../../shared/ipc-contract";
+import type { DesktopBridge, ProxyStreamEvent, ProxyUploadFile, ProxyUploadRequest } from "../../shared/ipc-contract";
 import type {
   AppInfo,
   AuthSession,
@@ -80,7 +80,7 @@ type StreamRequestOptions = {
   signal?: AbortSignal;
 };
 
-export type UploadFileInput = ProxyUploadRequest["file"];
+export type UploadFileInput = ProxyUploadFile;
 
 function normalizeReasoningEffort(value: unknown): ReasoningEffort {
   if (

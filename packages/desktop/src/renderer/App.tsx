@@ -7,6 +7,7 @@ import type {
 import type {
   AuthSession,
   DesktopPreferences,
+  DesktopUser,
   ResolvedColorScheme,
   ServerProfile,
 } from "../shared/types";
@@ -45,6 +46,7 @@ import {
   upsertServerProfile,
 } from "./domain/server-profiles";
 import { applyThemeToDocument, createTheme, resolveColorScheme } from "./domain/theme";
+import { resetDesktopWebSettingsIfLoaded } from "./web-settings/runtime-context";
 
 type ProfileSelection = Awaited<ReturnType<typeof loadServerProfilesState>>;
 
@@ -195,6 +197,7 @@ export function App() {
     const unsubscribe = window.aichatDesktop?.auth?.onUnauthorized?.((event) => {
       if (event.cleared === false) return;
       if (shouldClearLiveSession(activeProfileIdRef.current, event.profileId)) {
+        resetDesktopWebSettingsIfLoaded();
         applySession(null);
         setAuthNotice({
           profileId: event.profileId,
@@ -236,6 +239,7 @@ export function App() {
         profilesRef.current = next.profiles;
         setProfiles(next.profiles);
         if (next.activeProfileId !== activeProfileIdRef.current) {
+          resetDesktopWebSettingsIfLoaded();
           applySession(null);
           setRestoreError(null);
           setAuthNotice(null);
@@ -475,6 +479,24 @@ export function App() {
     void saveDesktopPreferences(next).catch(() => undefined);
   }, []);
 
+  // 设置页里的改名 / 头像 / 个人提示词保存后回写当前会话，标题栏与气泡立刻一致。
+  const handleUserUpdated = useCallback((updatedUser: DesktopUser) => {
+    const current = sessionRef.current;
+    if (!current || current.user.id !== updatedUser.id) return;
+    const next: AuthedSession = { ...current, user: updatedUser };
+    sessionRef.current = next;
+    setSession(next);
+  }, []);
+
+  // 品牌名 / 品牌色保存后失效缓存并重新拉取，侧栏与标题栏同步新品牌。
+  const handleBrandingChanged = useCallback(() => {
+    const client = apiClientRef.current;
+    const profileId = activeProfileIdRef.current;
+    if (!client || !profileId) return;
+    client.invalidateBrandingCache();
+    void refreshProfileBranding(client, profileId, () => activeProfileIdRef.current !== profileId);
+  }, [refreshProfileBranding]);
+
   const normalizedPreview = useMemo(
     () => resolveEndpointDraft(endpointProtocol, endpointInput),
     [endpointInput, endpointProtocol],
@@ -565,6 +587,7 @@ export function App() {
       setErrorMessage(null);
       setSuccessMessage(null);
       apiClientRef.current?.clearCache();
+      resetDesktopWebSettingsIfLoaded();
       void window.aichatDesktop?.auth?.clearSessionCache?.()?.catch?.(() => undefined);
     },
     [applyEndpointDraft, replaceEndpointDraft, saveProfiles],
@@ -586,6 +609,7 @@ export function App() {
         setErrorMessage(null);
         setSuccessMessage(null);
         apiClientRef.current?.clearCache();
+        resetDesktopWebSettingsIfLoaded();
         await window.aichatDesktop?.auth?.clearToken?.(profileId).catch(() => undefined);
         await window.aichatDesktop?.auth?.clearSessionCache?.()?.catch?.(() => undefined);
       } catch {
@@ -625,6 +649,7 @@ export function App() {
       // clear local token first
     } finally {
       apiClient?.clearCache();
+      resetDesktopWebSettingsIfLoaded();
       if (profileId) {
         await window.aichatDesktop?.auth?.clearToken?.(profileId).catch(() => undefined);
       }
@@ -673,11 +698,13 @@ export function App() {
           apiClient={apiClient}
           desktopVersion={desktopVersion}
           isLoggingOut={isLoggingOut}
+          onBrandingChanged={handleBrandingChanged}
           onLogout={() => void handleLogout()}
           onOpenServers={() => setServerManagerOpen(true)}
           onSetSettingsOpen={setSettingsOpen}
           onSetSidebarOpen={setSidebarOpen}
           onUpdatePreferences={handleUpdatePreferences}
+          onUserUpdated={handleUserUpdated}
           preferences={preferences}
           serverManagerOpen={serverManagerOpen}
           settingsOpen={settingsOpen}
@@ -703,6 +730,7 @@ export function App() {
                 void window.aichatDesktop?.auth?.clearToken?.(profileId).catch(() => undefined);
               }
               void window.aichatDesktop?.auth?.clearSessionCache?.()?.catch?.(() => undefined);
+              resetDesktopWebSettingsIfLoaded();
               applySession(null);
               setRestoreError(null);
               setAuthNotice(null);
