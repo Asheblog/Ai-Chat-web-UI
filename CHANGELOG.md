@@ -2,6 +2,16 @@
 
 ## 未发布
 
+## v2.3.0 · 2026-12-12
+
+### 客户端体验
+
+- **feat(desktop): 桌面端直接复用 Web 完整设置界面**（[ADR-0056](docs/adr/0056-desktop-reuses-web-full-settings.md)）：桌面端设置弹层改为在渲染进程内打包并复用 `packages/frontend/src/components/settings/**`，个人设置（偏好、Skills、分享管理、账号安全、关于）与管理员系统设置（概览、模型连接、模型管理、知识库、MCP / Skill 扩展、用户审批、品牌配色、日志与审计等）全部可达，并支持设置搜索与跳转后的卡片定位提醒；请求经主进程 `apiProxy` 转发（新增 `rawEnvelope` 原样信封、`responseType: binary` 二进制导出、多文件 `uploadMultipart`），渲染进程继续零明文令牌；`next/dynamic`、`next/link`、`next/navigation`、`next-themes` 由桌面 shim 提供，Tailwind 关闭 preflight 并把 12 个重名 CSS 变量在作用域内映射到 `--ws-*`，聊天界面配色与布局零改动。新增「桌面客户端」分区保留关闭到托盘、发送快捷键、完成通知、品牌色同步、新对话默认能力与多服务器管理、退出登录；移动端设置保持精简不变。
+
+### 后端修复
+
+- **fix(backend): 历史图片多轮回放兼容**：补齐历史用户图片在多轮对话中的重放（`edf1642`），并加固跨模型供应商的历史图片回放处理（`c5a406f`），避免切换供应商后图片上下文丢失或请求被拒。
+
 ## v2.2.1 · 2026-12-10
 
 ### 客户端体验增强

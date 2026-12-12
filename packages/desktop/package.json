@@ -1,6 +1,6 @@
 {
   "name": "@aichat/desktop",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "private": true,
   "description": "AI Chat desktop client for self-hosted sites",
   "author": "AI Chat Team",
