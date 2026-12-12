@@ -22,7 +22,7 @@
 1. **组件复用而非 iframe / 远程页 / 分叉复制**：桌面端 bundle 中直接引用 Web 的设置组件（`SettingsShell`、`PersonalPreferencesPage`、`renderSystemLeaf`、`SettingsSearch` 等），行为、文案与视觉与 Web 端天然一致，不存在两套实现长期漂移的问题。
 2. **请求走主进程 IPC，而非渲染进程直连**：Web 的 `@/lib/api` 被别名到 `desktop-http-client.ts`，用自定义 axios adapter 把每个请求转成 `apiProxy` 调用（`rawEnvelope`、`responseType: "binary"`、多文件 `uploadMultipart`）。令牌始终只在主进程 `safeStorage` 内，渲染进程零明文令牌，延续 ADR-0053 的安全边界；桌面端 `package.json` 保持**零 runtime `dependencies`**（新依赖全部进入 `devDependencies`，由 Vite 打包进 `dist-renderer`）。
 3. **Next.js 依赖用 shim 替换**：`next/dynamic`、`next/link`、`next/navigation`、`next-themes` 由 `packages/desktop/src/renderer/web-settings/shims/**` 提供桌面语义（`Link` 跳转改为设置内切页、外链交系统浏览器；`useTheme` 绑定桌面 `preferences.themeMode`）。
-4. **样式隔离**：Tailwind 只产出 `components` / `utilities`（`corePlugins.preflight = false`），preflight 的关键重置只在 `.web-settings-root` 与 Radix 浮层根节点内重建，桌面聊天界面完全不受影响。
+4. **样式隔离**：Tailwind 的 `base` 初始化实用类需要的内部变量，但禁用全局 preflight（`corePlugins.preflight = false`）。关键重置只在 `.web-settings-root` 和 Radix 浮层内生效，并让其优先级低于实用类，避免影响桌面聊天样式或覆盖 Web 组件的视觉样式。
 5. **CSS 变量冲突解决**：桌面 `tokens.css` 在 `:root` 用 hex 定义 `--border` / `--surface` / `--primary` 等变量，而 Web 期望 HSL 三元组。做法是把 Web 需要的同名变量在作用域内映射到 `--ws-*` 前缀（`--ws-border` / `--ws-surface` / `--ws-primary` …），**绝不覆盖 `:root` 既有 hex 变量**；非冲突变量由 `applyThemeToDocument` 写入 HSL 三元组，并同时跟随浅色 / 深色 / 自定义品牌色。
 6. **懒加载守住凭据边界断言**：`SettingsView` 用 `React.lazy` 加载 `DesktopWebSettingsHost`，`App.tsx` 只 import 零前端依赖的 `runtime-context.ts`。这样登录前渲染进程不会引入前端 zustand store，`App.smoke.test.tsx` 的 `window.localStorage.length === 0` 断言继续成立。
 7. **状态回写**：设置页内的改名 / 头像 / 品牌色保存后，宿主通过 `onUserUpdated` / `onBrandingChanged` 回写桌面端会话与品牌缓存；账号切换、登出、切站时调用 `resetDesktopWebSettingsIfLoaded()` 彻底清理 Web 设置域状态（含 Web 端 localStorage 残留键）。

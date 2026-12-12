@@ -74,7 +74,14 @@ export function SettingsSearch() {
     setHighlightIndex(0)
   }
 
+  const showResults = open && query.trim() !== ""
+
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Escape" && showResults) {
+      event.preventDefault()
+      setOpen(false)
+      return
+    }
     if (results.length === 0) return
     if (event.key === "ArrowDown") {
       event.preventDefault()
@@ -88,12 +95,8 @@ export function SettingsSearch() {
       // 仅在下拉打开时接受 Enter：Escape 关闭或 blur 之后，Enter 不应触发过期的选中项
       const target = results[highlightIndex]
       if (target) selectResult(target)
-    } else if (event.key === "Escape") {
-      setOpen(false)
     }
   }
-
-  const showResults = open && query.trim() !== ""
 
   return (
     <div className="relative w-full">

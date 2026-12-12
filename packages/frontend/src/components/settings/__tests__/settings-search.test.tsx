@@ -115,6 +115,20 @@ describe("SettingsSearch", () => {
     expect(input).toHaveValue("模型")
   })
 
+  test.each(["模型", "不存在的设置项xyz"])("搜索 %s 时第一次 Escape 只收起下拉", (query) => {
+    render(<SettingsSearch />)
+    const input = screen.getByRole("textbox", { name: "搜索设置" })
+    fireEvent.change(input, { target: { value: query } })
+
+    expect(fireEvent.keyDown(input, { key: "Escape" })).toBe(false)
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
+    expect(screen.queryByText("无匹配设置")).not.toBeInTheDocument()
+    expect(input).toHaveValue(query)
+
+    // 下拉已关闭，第二次 Escape 交给外层弹窗。
+    expect(fireEvent.keyDown(input, { key: "Escape" })).toBe(true)
+  })
+
   test("空输入不显示结果下拉", () => {
     render(<SettingsSearch />)
     expect(screen.getByRole("textbox", { name: "搜索设置" })).toBeInTheDocument()

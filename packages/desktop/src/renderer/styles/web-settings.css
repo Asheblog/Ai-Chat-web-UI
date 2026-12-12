@@ -2,14 +2,13 @@
  * 复用 Web 完整设置界面（`packages/frontend/src/components/settings/**`）所需的样式层。
  *
  * 三条原则（ADR 0056）：
- * 1. Tailwind 只产出 components/utilities，**不产出 preflight**，桌面端聊天界面完全不受影响；
+ * 1. Tailwind base 初始化实用类所需的变量，**不启用 preflight**；
  * 2. preflight 的关键重置只在 `.web-settings-root` 与 Radix 浮层根节点内生效；
  * 3. 与桌面 `tokens.css` 重名的变量在作用域内映射到 `--ws-*`，保证 Web 里
  *    `hsl(var(--border))` / `hsl(var(--surface))` 这类直接引用也能拿到正确颜色。
  */
 
-@tailwind components;
-@tailwind utilities;
+@tailwind base;
 
 :root {
   /* Web 设置界面的 HSL 变量兜底值（随后由 applyThemeToDocument 用实际主题覆盖）。 */
@@ -116,19 +115,11 @@
   --warning: var(--ws-warning);
 }
 
-/* 作用域内的 Tailwind preflight 关键重建：只影响设置界面与浮层内部节点。 */
-.web-settings-root,
-.web-settings-root *,
-.web-settings-root *::before,
-.web-settings-root *::after,
-[data-radix-popper-content-wrapper],
-[data-radix-popper-content-wrapper] *,
-[data-radix-popper-content-wrapper] *::before,
-[data-radix-popper-content-wrapper] *::after,
-[role="dialog"][data-state],
-[role="dialog"][data-state] *,
-[role="alertdialog"][data-state],
-[role="alertdialog"][data-state] * {
+/* 低优先级的局部 preflight：实用类必须能覆盖这些默认样式。 */
+:where(.web-settings-root, [data-radix-popper-content-wrapper], [role="dialog"][data-state], [role="alertdialog"][data-state]),
+:where(.web-settings-root, [data-radix-popper-content-wrapper], [role="dialog"][data-state], [role="alertdialog"][data-state]) *,
+:where(.web-settings-root, [data-radix-popper-content-wrapper], [role="dialog"][data-state], [role="alertdialog"][data-state]) *::before,
+:where(.web-settings-root, [data-radix-popper-content-wrapper], [role="dialog"][data-state], [role="alertdialog"][data-state]) *::after {
   box-sizing: border-box;
   border-width: 0;
   border-style: solid;
@@ -151,68 +142,49 @@
   accent-color: hsl(var(--ws-primary));
 }
 
-.web-settings-root h1,
-.web-settings-root h2,
-.web-settings-root h3,
-.web-settings-root h4,
-.web-settings-root h5,
-.web-settings-root h6,
-[role="dialog"][data-state] h1,
-[role="dialog"][data-state] h2,
-[role="dialog"][data-state] h3 {
+:where(.web-settings-root, [role="dialog"][data-state], [role="alertdialog"][data-state]) :where(h1, h2, h3, h4, h5, h6) {
   margin: 0;
   font-size: inherit;
   font-weight: inherit;
   line-height: inherit;
 }
 
-.web-settings-root p,
-.web-settings-root ul,
-.web-settings-root ol,
-[role="dialog"][data-state] p {
+:where(.web-settings-root, [role="dialog"][data-state], [role="alertdialog"][data-state]) :where(p, ul, ol) {
   margin: 0;
   padding: 0;
 }
 
-.web-settings-root ul,
-.web-settings-root ol {
+:where(.web-settings-root) :where(ul, ol) {
   list-style: none;
 }
 
-.web-settings-root button,
-.web-settings-root input,
-.web-settings-root textarea,
-.web-settings-root select,
-[role="dialog"][data-state] button,
-[role="dialog"][data-state] input {
+:where(.web-settings-root, [role="dialog"][data-state], [role="alertdialog"][data-state]) :where(button, input, textarea, select) {
   font: inherit;
   color: inherit;
   margin: 0;
+  padding: 0;
 }
 
-.web-settings-root button {
+:where(.web-settings-root) :where(button) {
   background: transparent;
   cursor: pointer;
 }
 
-.web-settings-root button:disabled {
+:where(.web-settings-root) :where(button:disabled) {
   cursor: not-allowed;
 }
 
-.web-settings-root a {
+:where(.web-settings-root) :where(a) {
   color: inherit;
   text-decoration: none;
 }
 
-.web-settings-root img,
-.web-settings-root svg,
-.web-settings-root video,
-.web-settings-root canvas {
+:where(.web-settings-root) :where(img, svg, video, canvas) {
   display: block;
   vertical-align: middle;
 }
 
-.web-settings-root table {
+:where(.web-settings-root) :where(table) {
   border-collapse: collapse;
   border-color: inherit;
   text-indent: 0;
@@ -223,6 +195,9 @@
   background: hsl(var(--ws-primary) / 0.25);
   color: hsl(var(--foreground));
 }
+
+@tailwind components;
+@tailwind utilities;
 
 /* Web 设置界面里使用的自定义表面类。 */
 .web-settings-root .v2-app-surface {
