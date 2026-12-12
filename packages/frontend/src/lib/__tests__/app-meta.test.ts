@@ -41,9 +41,9 @@ describe('app-meta & health version resolution', () => {
     const meta = await import('@/lib/app-meta')
 
     expect(meta.APP_RELEASE_VERSION).toBe('2.3.0')
-    expect(meta.APP_HEAD_COMMIT).toBe('d6bb676')
-    expect(meta.APP_HEAD_COMMIT_AT).toBe('2026-12-12 11:04')
-    expect(meta.APP_VERSION).toBe('v2.3.0 · 2026-12-12 11:04 · d6bb676')
+    expect(meta.APP_HEAD_COMMIT).toBe('66bd3f6')
+    expect(meta.APP_HEAD_COMMIT_AT).toBe('2026-12-12 11:08')
+    expect(meta.APP_VERSION).toBe('v2.3.0 · 2026-12-12 11:08 · 66bd3f6')
     expect(meta.APP_UPDATE_DATE).toBe('2026-12-12')
     expect(meta.APP_UPDATE_NOTES).toHaveLength(8)
     for (const item of meta.APP_UPDATE_NOTES) {
@@ -78,15 +78,15 @@ describe('app-meta & health version resolution', () => {
 
     const meta = await import('@/lib/app-meta')
 
-    expect(meta.APP_HEAD_COMMIT).toBe('d6bb676')
-    expect(meta.APP_HEAD_COMMIT_AT).toBe('2026-12-12 11:04')
-    expect(meta.APP_VERSION).toBe('v2.3.0 · 2026-12-12 11:04 · d6bb676')
+    expect(meta.APP_HEAD_COMMIT).toBe('66bd3f6')
+    expect(meta.APP_HEAD_COMMIT_AT).toBe('2026-12-12 11:08')
+    expect(meta.APP_VERSION).toBe('v2.3.0 · 2026-12-12 11:08 · 66bd3f6')
   })
 
   it('prefers runtime process.env.APP_VERSION in /api/health and falls back to APP_VERSION', async () => {
     const { GET } = await import('@/app/api/health/route')
     const defaultBody = await (await GET()).json()
-    expect(defaultBody.version).toBe('v2.3.0 · 2026-12-12 11:04 · d6bb676')
+    expect(defaultBody.version).toBe('v2.3.0 · 2026-12-12 11:08 · 66bd3f6')
 
     process.env.APP_VERSION = '  v2.3.0 · 2026-12-03 11:11 · feed123  '
     const envBody = await (await GET()).json()
@@ -94,6 +94,6 @@ describe('app-meta & health version resolution', () => {
 
     process.env.APP_VERSION = '   '
     const fallbackBody = await (await GET()).json()
-    expect(fallbackBody.version).toBe('v2.3.0 · 2026-12-12 11:04 · d6bb676')
+    expect(fallbackBody.version).toBe('v2.3.0 · 2026-12-12 11:08 · 66bd3f6')
   })
 })
