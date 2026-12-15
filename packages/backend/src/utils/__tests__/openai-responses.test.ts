@@ -104,4 +104,69 @@ describe('convertChatCompletionsRequestToResponses', () => {
     expect('prompt_cache_retention' in withoutCache).toBe(false)
     expect('previous_response_id' in withoutCache).toBe(false)
   })
+
+  it('回放自包含 reasoning item 到 function_call 之前，且不输出孤儿 reasoning item', () => {
+    const result = convertChatCompletionsRequestToResponses({
+      model: 'deepseek-v4.1-flash',
+      messages: [
+        { role: 'user', content: '查一下' },
+        {
+          role: 'assistant',
+          content: '',
+          reasoning_content: 'internal thought',
+          responses_reasoning_items: [
+            {
+              type: 'reasoning',
+              id: 'rs_1',
+              status: 'completed',
+              content: [{ type: 'reasoning_text', text: 'thought content' }],
+            },
+            {
+              type: 'reasoning',
+              id: 'rs_2',
+              encrypted_content: 'enc_payload',
+            },
+            {
+              type: 'reasoning',
+              id: 'rs_empty',
+              summary: [{ type: 'summary_text', text: 'summary only' }],
+            },
+          ],
+          tool_calls: [
+            {
+              id: 'call_1',
+              type: 'function',
+              function: { name: 'web_search', arguments: '{"query":"q"}' },
+            },
+          ],
+        },
+        { role: 'tool', tool_call_id: 'call_1', content: 'ok' },
+        {
+          role: 'assistant',
+          content: '',
+          tool_calls: [],
+          responses_reasoning_items: [
+            { type: 'reasoning', id: 'rs_orphan', encrypted_content: 'orphan' },
+          ],
+        },
+      ],
+    })
+
+    expect(result.input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: '查一下' }] },
+      {
+        type: 'reasoning',
+        id: 'rs_1',
+        content: [{ type: 'reasoning_text', text: 'thought content' }],
+      },
+      { type: 'reasoning', id: 'rs_2', encrypted_content: 'enc_payload' },
+      {
+        type: 'function_call',
+        call_id: 'call_1',
+        name: 'web_search',
+        arguments: '{"query":"q"}',
+      },
+      { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
+    ])
+  })
 })

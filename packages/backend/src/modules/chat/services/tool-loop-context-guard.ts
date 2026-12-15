@@ -77,6 +77,67 @@ const buildToolSummary = (raw: string, maxChars: number): string => {
 const isToolCallAssistantMessage = (msg: any): boolean =>
   msg?.role === 'assistant' && (Boolean(msg?.tool_calls) || Boolean(msg?.function_call))
 
+const getToolCallIds = (msg: any): string[] => {
+  if (!Array.isArray(msg?.tool_calls)) return []
+  const ids: string[] = []
+  for (const call of msg.tool_calls) {
+    const id = typeof call?.id === 'string' ? call.id.trim() : ''
+    if (id) ids.push(id)
+  }
+  return ids
+}
+
+const isToolResultMessage = (msg: any): boolean =>
+  msg?.role === 'tool' || (msg?.role === 'function' && typeof msg?.name === 'string')
+
+const expandPreservedToolGroups = (messages: any[], preserved: Set<any>): void => {
+  // 找出每个 assistant tool_calls 消息及其对应的 tool 结果在数组中的索引集合
+  const groups: Array<{ assistantIndices: number[]; resultIndices: number[]; messages: any[] }> = []
+  let i = 0
+  while (i < messages.length) {
+    const msg = messages[i]
+    if (isToolCallAssistantMessage(msg) && Array.isArray(msg?.tool_calls)) {
+      const ids = new Set(getToolCallIds(msg))
+      const assistantIndices = [i]
+      const resultIndices: number[] = []
+      const groupMessages = [msg]
+      let j = i + 1
+      while (j < messages.length && isToolResultMessage(messages[j])) {
+        const toolId = typeof messages[j]?.tool_call_id === 'string' ? messages[j].tool_call_id.trim() : ''
+        if (ids.size === 0 || !toolId || ids.has(toolId)) {
+          resultIndices.push(j)
+          groupMessages.push(messages[j])
+        }
+        j += 1
+      }
+      groups.push({ assistantIndices, resultIndices, messages: groupMessages })
+      i = j
+      continue
+    }
+    if (isToolCallAssistantMessage(msg) && msg?.function_call) {
+      // 旧版 functions 协议：连续 assistant(function_call) + function 成组
+      const groupIndices = [i]
+      const groupMessages = [msg]
+      let j = i + 1
+      while (j < messages.length && (isToolCallAssistantMessage(messages[j]) || messages[j]?.role === 'function')) {
+        groupIndices.push(j)
+        groupMessages.push(messages[j])
+        j += 1
+      }
+      groups.push({ assistantIndices: groupIndices, resultIndices: [], messages: groupMessages })
+      i = j
+      continue
+    }
+    i += 1
+  }
+
+  for (const group of groups) {
+    const hasPreserved = group.messages.some((item) => preserved.has(item))
+    if (!hasPreserved) continue
+    for (const item of group.messages) preserved.add(item)
+  }
+}
+
 export async function guardToolLoopMessages(
   params: ToolLoopContextGuardParams,
 ): Promise<ToolLoopContextGuardResult> {
@@ -114,10 +175,13 @@ export async function guardToolLoopMessages(
   }
   for (let i = mutable.length - 1; i >= 0; i -= 1) {
     if (mutable[i]?.role === 'user') {
-      preserved.add(mutable[i])
+      // 保护当前用户轮次后的全部工具调用链：并行工具调用与思考模式需要完整回放
+      for (let j = i; j < mutable.length; j += 1) preserved.add(mutable[j])
       break
     }
   }
+  // 原子扩展 tool_calls / tool 组：避免拆散并行工具调用或留下孤立 tool 消息
+  expandPreservedToolGroups(mutable, preserved)
 
   let changed = false
 
@@ -148,10 +212,14 @@ export async function guardToolLoopMessages(
     const raw = flattenForBudget(msg.content)
     const next = raw ? truncateText(raw, Math.max(80, Math.floor(genericContentChars / 2))) : '[工具调用记录已折叠]'
     const hadReasoning = Object.prototype.hasOwnProperty.call(msg, 'reasoning_content')
-    if (next !== msg.content || hadReasoning) {
+    const hadResponsesReasoning = Object.prototype.hasOwnProperty.call(msg, 'responses_reasoning_items')
+    if (next !== msg.content || hadReasoning || hadResponsesReasoning) {
       msg.content = next
       if (hadReasoning) {
         delete msg.reasoning_content
+      }
+      if (hadResponsesReasoning) {
+        delete msg.responses_reasoning_items
       }
       changed = true
     }
@@ -181,10 +249,45 @@ export async function guardToolLoopMessages(
   }
 
   // Step 4: 仍超限时删除最早的可移除非受保护消息（保留系统前缀 + 末尾关键轮次）
+  // 按原子工具组删除：整组 assistant(tool_calls) + 对应 tool 结果一起移除，避免协议不配对
   while (afterTokens > targetTokens) {
     const removableIndex = mutable.findIndex((msg) => !preserved.has(msg))
     if (removableIndex < 0) break
-    mutable.splice(removableIndex, 1)
+    const target = mutable[removableIndex]
+    if (isToolCallAssistantMessage(target) && Array.isArray(target?.tool_calls)) {
+      const ids = new Set(getToolCallIds(target))
+      let end = removableIndex + 1
+      while (end < mutable.length && isToolResultMessage(mutable[end])) {
+        const toolId = typeof mutable[end]?.tool_call_id === 'string' ? mutable[end].tool_call_id.trim() : ''
+        if (ids.size > 0 && toolId && !ids.has(toolId)) break
+        if (preserved.has(mutable[end])) break
+        end += 1
+      }
+      mutable.splice(removableIndex, end - removableIndex)
+    } else if (isToolResultMessage(target)) {
+      // 若前面紧跟同组 assistant，则整组（assistant + 全部对应 tool 结果）一起删除；否则只删孤立的 tool 消息
+      let groupStart = removableIndex
+      while (groupStart > 0 && isToolResultMessage(mutable[groupStart - 1]) && !preserved.has(mutable[groupStart - 1])) {
+        groupStart -= 1
+      }
+      let groupEnd = removableIndex + 1
+      const ownerIndex = groupStart > 0 && isToolCallAssistantMessage(mutable[groupStart - 1]) && !preserved.has(mutable[groupStart - 1])
+        ? groupStart - 1
+        : -1
+      if (ownerIndex >= 0) {
+        groupStart = ownerIndex
+        const ids = new Set(getToolCallIds(mutable[ownerIndex]))
+        while (groupEnd < mutable.length && isToolResultMessage(mutable[groupEnd])) {
+          if (preserved.has(mutable[groupEnd])) break
+          const toolId = typeof mutable[groupEnd]?.tool_call_id === 'string' ? mutable[groupEnd].tool_call_id.trim() : ''
+          if (ids.size > 0 && toolId && !ids.has(toolId)) break
+          groupEnd += 1
+        }
+      }
+      mutable.splice(groupStart, groupEnd - groupStart)
+    } else {
+      mutable.splice(removableIndex, 1)
+    }
     changed = true
     afterTokens = await countTokens(mutable)
   }

@@ -4,8 +4,13 @@ type PruneResult = {
   removedToolMessages: number
 }
 
-const MISSING_TOOL_CALL_OUTPUT_REGEX =
-  /No tool call found for function call output with call_id\s+([A-Za-z0-9_-]+)/i
+const MISSING_TOOL_CALL_OUTPUT_PATTERNS: RegExp[] = [
+  /No tool call found for function call output with call_id\s+([A-Za-z0-9_-]+)/i,
+  /tool_call_ids did not have response messages:\s*([A-Za-z0-9_-]+)/i,
+  /An assistant message with ['"]?tool_calls['"]? must be followed by tool messages responding to each ['"]?tool_call_id['"]?\.\s*The following tool_call_ids did not have response messages:\s*([A-Za-z0-9_-]+)/i,
+  /tool_call_id\s+([A-Za-z0-9_-]+)\s+(?:not found|has no response)/i,
+  /call_id\s+([A-Za-z0-9_-]+)\s+not found/i,
+]
 
 const extractStringPayload = (value: unknown): string => {
   if (typeof value === 'string') return value
@@ -27,9 +32,11 @@ export function extractMissingFunctionCallOutputId(error: unknown): string | nul
 
   for (const text of candidateTexts) {
     if (!text) continue
-    const match = text.match(MISSING_TOOL_CALL_OUTPUT_REGEX)
-    if (match && typeof match[1] === 'string' && match[1].trim()) {
-      return match[1].trim()
+    for (const regex of MISSING_TOOL_CALL_OUTPUT_PATTERNS) {
+      const match = text.match(regex)
+      if (match && typeof match[1] === 'string' && match[1].trim()) {
+        return match[1].trim()
+      }
     }
   }
 

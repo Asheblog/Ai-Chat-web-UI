@@ -1,5 +1,6 @@
 import {
   extractReasoningFromResponsesResponse,
+  extractReplayableReasoningItemsFromResponsesOutput,
   extractTextFromResponsesResponse,
 } from '../utils/openai-responses'
 import { supportsToolImages } from '../utils/tool-image-evidence'
@@ -60,6 +61,7 @@ type ParsedToolTurn = {
   toolCalls: ToolCall[]
   usage: Record<string, any> | null
   thinkingBlocks?: Array<Record<string, any>>
+  responsesReasoningItems?: Array<Record<string, unknown>>
   /** provider 在本轮给出的结构化结束信号：用于区分「答复已交付」与「只有一句非空提示」 */
   providerSignal: ProviderAnswerSignal
 }
@@ -332,6 +334,7 @@ export async function runToolOrchestration(
     toolCalls: ToolCall[],
     reasoningPayload: string,
     thinkingBlocks?: Array<Record<string, any>>,
+    responsesReasoningItems?: Array<Record<string, unknown>>,
   ) => {
     if (toolSchema === 'functions') {
       // 每个 function_call 单独成条（顺序敏感），只有首条携带正文
@@ -369,6 +372,9 @@ export async function runToolOrchestration(
         ? { reasoning_content: reasoningPayload }
         : {}),
       ...(thinkingBlocks && thinkingBlocks.length > 0 ? { thinking_blocks: thinkingBlocks } : {}),
+      ...(responsesReasoningItems && responsesReasoningItems.length > 0
+        ? { responses_reasoning_items: responsesReasoningItems }
+        : {}),
       tool_calls: toolCalls,
     })
   }
@@ -390,6 +396,7 @@ export async function runToolOrchestration(
       }),
     )
 
+    const pendingFollowupMessages: any[] = []
     for (let i = 0; i < settled.length; i++) {
       const result = settled[i]
       const toolName = toolCalls[i]?.function?.name || 'unknown'
@@ -414,11 +421,8 @@ export async function runToolOrchestration(
           }
           workingMessages.push(message)
         }
-        const { followupMessages } = result.value
-        if (toolSchema === 'text') {
-          appendTextSchemaFollowupMessages(workingMessages, followupMessages)
-        } else {
-          appendFollowupMessages(workingMessages, followupMessages)
+        if (Array.isArray(result.value.followupMessages) && result.value.followupMessages.length > 0) {
+          pendingFollowupMessages.push(...result.value.followupMessages)
         }
         continue
       }
@@ -436,6 +440,14 @@ export async function runToolOrchestration(
           tool_call_id: toolCalls[i]?.id || `call_${i}`,
           content: errorContent,
         })
+      }
+    }
+
+    if (pendingFollowupMessages.length > 0) {
+      if (toolSchema === 'text') {
+        appendTextSchemaFollowupMessages(workingMessages, pendingFollowupMessages)
+      } else {
+        appendFollowupMessages(workingMessages, pendingFollowupMessages)
       }
     }
 
@@ -486,6 +498,7 @@ export async function runToolOrchestration(
         turn.parsed.toolCalls,
         turn.parsed.reasoning.trim(),
         turn.parsed.thinkingBlocks,
+        turn.parsed.responsesReasoningItems,
       )
       await skipToolCalls(turn.parsed.toolCalls, reason)
     }
@@ -546,6 +559,7 @@ export async function runToolOrchestration(
         parsed.toolCalls,
         parsed.reasoning.trim(),
         parsed.thinkingBlocks,
+        parsed.responsesReasoningItems,
       )
       await skipToolCalls(parsed.toolCalls, 'stop_tools')
       return await finishWithClosingTurn('stop_tools', iteration)
@@ -559,6 +573,7 @@ export async function runToolOrchestration(
           parsed.toolCalls,
           parsed.reasoning.trim(),
           parsed.thinkingBlocks,
+          parsed.responsesReasoningItems,
         )
         await skipToolCalls(parsed.toolCalls, 'budget_exhausted')
         // 没有留存证据时，收尾轮只会重新编一遍：直接按预算收尾，最多一轮留给有证据的情况
@@ -577,6 +592,7 @@ export async function runToolOrchestration(
       parsed.toolCalls,
       parsed.reasoning.trim(),
       parsed.thinkingBlocks,
+      parsed.responsesReasoningItems,
     )
 
     const { termination } = await runToolRound(parsed.toolCalls, iteration)
@@ -879,6 +895,7 @@ async function parseStreamingTurn(params: {
   let firstResponseEventSeen = false
   let messageToolCalls: ToolCall[] = []
   let thinkingBlocks: Array<Record<string, any>> = []
+  let responsesReasoningItems: Array<Record<string, unknown>> = []
   let legacyFunctionCall: LegacyFunctionCall | null = null
   let finishReason: string | null = null
   let responseStatus: string | null = null
@@ -931,6 +948,7 @@ async function parseStreamingTurn(params: {
       if (outputToolCalls.length > 0) {
         messageToolCalls = outputToolCalls
       }
+      responsesReasoningItems = extractReplayableReasoningItemsFromResponsesOutput(parsed.output)
       const responsesSignal = readResponsesStatusSignal(parsed)
       responseStatus = responsesSignal.responseStatus
       incompleteReason = responsesSignal.incompleteReason
@@ -1043,7 +1061,41 @@ async function parseStreamingTurn(params: {
               if (completionRefusal) {
                 refusalText = completionRefusal
               }
+              if (Array.isArray(parsed.response?.output)) {
+                responsesReasoningItems = extractReplayableReasoningItemsFromResponsesOutput(
+                  parsed.response.output,
+                )
+                const completedToolCalls = extractToolCallsFromResponsesOutput(parsed.response.output)
+                if (completedToolCalls.length > 0) {
+                  if (messageToolCalls.length === 0) {
+                    messageToolCalls = completedToolCalls
+                  }
+                  parsed.response.output.forEach((item: any, outputIndex: number) => {
+                    if (!item || typeof item !== 'object' || item.type !== 'function_call') return
+                    appendResponsesToolCallEvent(toolCallBuffers.responses, {
+                      type: 'response.output_item.done',
+                      output_index: outputIndex,
+                      item,
+                    })
+                  })
+                }
+              }
               await emitUsage(parsed.response?.usage)
+            } else if (parsed.type === 'response.output_item.done' && parsed?.item?.type === 'reasoning') {
+              const itemReasoning = extractReplayableReasoningItemsFromResponsesOutput([parsed.item])
+              if (itemReasoning.length > 0) {
+                const existingIds = new Set(
+                  responsesReasoningItems
+                    .map((item) => (typeof item.id === 'string' ? item.id : ''))
+                    .filter(Boolean),
+                )
+                for (const item of itemReasoning) {
+                  const id = typeof item.id === 'string' ? item.id : ''
+                  if (id && existingIds.has(id)) continue
+                  responsesReasoningItems.push(item)
+                  if (id) existingIds.add(id)
+                }
+              }
             }
             appendResponsesToolCallEvent(toolCallBuffers.responses, parsed)
             continue
@@ -1133,6 +1185,7 @@ async function parseStreamingTurn(params: {
     toolCalls,
     usage: usageSnapshot,
     ...(thinkingBlocks.length > 0 ? { thinkingBlocks } : {}),
+    ...(responsesReasoningItems.length > 0 ? { responsesReasoningItems } : {}),
     providerSignal: {
       finishReason,
       responseStatus,
@@ -1160,10 +1213,12 @@ async function parseNonStreamingTurn(params: {
   let rawReasoning = ''
   let messageToolCalls: ToolCall[] = []
   let thinkingBlocks: Array<Record<string, any>> = []
+  let responsesReasoningItems: Array<Record<string, unknown>> = []
   if (Array.isArray(parsed?.output)) {
     rawContent = extractTextFromResponsesResponse(parsed) || ''
     rawReasoning = extractReasoningFromResponsesResponse(parsed) || ''
     messageToolCalls = extractToolCallsFromResponsesOutput(parsed.output)
+    responsesReasoningItems = extractReplayableReasoningItemsFromResponsesOutput(parsed.output)
   } else {
     const message = parsed?.choices?.[0]?.message || {}
     rawContent = typeof message.content === 'string' ? message.content : ''
@@ -1204,6 +1259,7 @@ async function parseNonStreamingTurn(params: {
     toolCalls,
     usage: parsed?.usage ?? null,
     ...(thinkingBlocks.length > 0 ? { thinkingBlocks } : {}),
+    ...(responsesReasoningItems.length > 0 ? { responsesReasoningItems } : {}),
     providerSignal,
   }
 }

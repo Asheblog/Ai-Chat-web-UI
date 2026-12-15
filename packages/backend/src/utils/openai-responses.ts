@@ -89,6 +89,37 @@ function toInputParts(
   return parts
 }
 
+const isSelfContainedReasoningItem = (item: any): boolean => {
+  if (!item || typeof item !== 'object' || item.type !== 'reasoning') return false
+  const hasContent = Array.isArray(item.content) && item.content.length > 0
+  const hasEncrypted =
+    typeof item.encrypted_content === 'string' && item.encrypted_content.trim().length > 0
+  return hasContent || hasEncrypted
+}
+
+const cloneReplayableReasoningItem = (item: any): Record<string, unknown> => {
+  const cloned: Record<string, unknown> = { type: 'reasoning' }
+  if (typeof item.id === 'string' && item.id) cloned.id = item.id
+  if (Array.isArray(item.summary) && item.summary.length > 0) cloned.summary = item.summary
+  if (Array.isArray(item.content) && item.content.length > 0) cloned.content = item.content
+  if (typeof item.encrypted_content === 'string' && item.encrypted_content.trim().length > 0) {
+    cloned.encrypted_content = item.encrypted_content
+  }
+  return cloned
+}
+
+export function extractReplayableReasoningItemsFromResponsesOutput(
+  output: unknown,
+): Array<Record<string, unknown>> {
+  if (!Array.isArray(output)) return []
+  const items: Array<Record<string, unknown>> = []
+  for (const item of output) {
+    if (!isSelfContainedReasoningItem(item)) continue
+    items.push(cloneReplayableReasoningItem(item))
+  }
+  return items
+}
+
 export function convertChatCompletionsMessagesToResponsesInput(messages: any[]): any[] {
   const input: any[] = []
   const list = Array.isArray(messages) ? messages : []
@@ -113,6 +144,27 @@ export function convertChatCompletionsMessagesToResponsesInput(messages: any[]):
     }
 
     const parts = toInputParts(msg.content)
+    const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : []
+    const validToolCalls: Array<{ callId: string; name: string; args: string }> = []
+    for (const call of toolCalls) {
+      const callId = typeof call?.id === 'string' ? call.id : null
+      const name = typeof call?.function?.name === 'string' ? call.function.name : null
+      const args = typeof call?.function?.arguments === 'string' ? call.function.arguments : ''
+      if (!callId || !name) continue
+      validToolCalls.push({ callId, name, args: args || '' })
+    }
+
+    if (
+      role === 'assistant' &&
+      (parts.length > 0 || validToolCalls.length > 0) &&
+      Array.isArray(msg.responses_reasoning_items)
+    ) {
+      for (const item of msg.responses_reasoning_items) {
+        if (!isSelfContainedReasoningItem(item)) continue
+        input.push(cloneReplayableReasoningItem(item))
+      }
+    }
+
     if (parts.length > 0) {
       input.push({
         type: 'message',
@@ -125,17 +177,12 @@ export function convertChatCompletionsMessagesToResponsesInput(messages: any[]):
       })
     }
 
-    const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : []
-    for (const call of toolCalls) {
-      const callId = typeof call?.id === 'string' ? call.id : null
-      const name = typeof call?.function?.name === 'string' ? call.function.name : null
-      const args = typeof call?.function?.arguments === 'string' ? call.function.arguments : ''
-      if (!callId || !name) continue
+    for (const call of validToolCalls) {
       input.push({
         type: 'function_call',
-        call_id: callId,
-        name,
-        arguments: args || '',
+        call_id: call.callId,
+        name: call.name,
+        arguments: call.args,
       })
     }
   }

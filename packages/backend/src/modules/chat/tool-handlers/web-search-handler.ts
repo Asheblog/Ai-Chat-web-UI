@@ -286,14 +286,7 @@ const pickActiveEngines = (config: WebSearchHandlerConfig, scope?: string): stri
         .filter((engine) => !webOnly || engine !== 'deepseek'),
     ),
   )
-  const withKeys = order.filter((engine) => Boolean(config.apiKeys?.[engine]))
-  const maxEngines = clampPositiveInt(
-    config.parallelMaxEngines,
-    DEFAULT_PARALLEL_MAX_ENGINES,
-    1,
-    DEFAULT_PARALLEL_MAX_ENGINES,
-  )
-  return withKeys.slice(0, maxEngines)
+  return order.filter((engine) => Boolean(config.apiKeys?.[engine]))
 }
 
 const HIGH_RISK_QUERY_RE = new RegExp(
@@ -411,11 +404,16 @@ const pickRequiredSourceCount = (
   activeEngineCount: number,
   highRisk: boolean,
   minSourcesOverride?: number,
+  maxParallelEngines?: number,
 ): number => {
+  const cappedEngineCount =
+    typeof maxParallelEngines === 'number' && Number.isFinite(maxParallelEngines)
+      ? Math.min(activeEngineCount, Math.max(1, Math.floor(maxParallelEngines)))
+      : activeEngineCount
   if (typeof minSourcesOverride === 'number' && Number.isFinite(minSourcesOverride)) {
-    return Math.max(1, Math.min(activeEngineCount, Math.floor(minSourcesOverride)))
+    return Math.max(1, Math.min(cappedEngineCount, Math.floor(minSourcesOverride)))
   }
-  return Math.max(1, Math.min(activeEngineCount, highRisk ? 3 : 2))
+  return Math.max(1, Math.min(cappedEngineCount, highRisk ? 3 : 2))
 }
 
 const pickPerQuerySourceCount = (
@@ -423,10 +421,15 @@ const pickPerQuerySourceCount = (
   rankedEngines: string[],
   requiredSources: number,
   highRisk: boolean,
+  maxParallelEngines?: number,
 ): number => {
-  if (queryIndex === 0) return Math.max(1, Math.min(requiredSources, rankedEngines.length))
+  const cap =
+    typeof maxParallelEngines === 'number' && Number.isFinite(maxParallelEngines)
+      ? Math.max(1, Math.floor(maxParallelEngines))
+      : rankedEngines.length
+  if (queryIndex === 0) return Math.max(1, Math.min(requiredSources, rankedEngines.length, cap))
   const fallbackTarget = highRisk ? 2 : 1
-  return Math.max(1, Math.min(fallbackTarget, rankedEngines.length))
+  return Math.max(1, Math.min(fallbackTarget, rankedEngines.length, cap))
 }
 
 export const buildLanguageAwareSearchPlan = ({
@@ -437,6 +440,7 @@ export const buildLanguageAwareSearchPlan = ({
   minSources,
   conflictEscalation,
   localeRouting,
+  maxParallelEngines,
 }: {
   originalQuery: string
   expandedQueries: WebSearchParallelQuery[]
@@ -449,6 +453,7 @@ export const buildLanguageAwareSearchPlan = ({
     en?: string[]
     unknown?: string[]
   }
+  maxParallelEngines?: number
 }): SearchRoutingPlan => {
   const orderedEngines = normalizeEngineOrderForRouting(activeEngines, engineOrder)
   const queryList: WebSearchParallelQuery[] =
@@ -457,13 +462,24 @@ export const buildLanguageAwareSearchPlan = ({
       : [{ query: originalQuery, queryLanguage: 'unknown' }]
   const primaryLanguage = normalizeQueryLanguage(queryList[0]?.queryLanguage, originalQuery)
   const highRisk = isHighRiskQuery(originalQuery)
-  const requiredSources = pickRequiredSourceCount(activeEngines.length, highRisk, minSources)
+  const requiredSources = pickRequiredSourceCount(
+    activeEngines.length,
+    highRisk,
+    minSources,
+    maxParallelEngines,
+  )
   const escalationPolicy = conflictEscalation === 'off' ? 'off' : 'auto'
 
   const queryPlans: WebSearchParallelQueryPlan[] = queryList.map((queryItem, queryIndex) => {
     const language = normalizeQueryLanguage(queryItem.queryLanguage, queryItem.query)
     const rankedEngines = rankEnginesByLanguage(activeEngines, orderedEngines, language, localeRouting)
-    const perQuerySources = pickPerQuerySourceCount(queryIndex, rankedEngines, requiredSources, highRisk)
+    const perQuerySources = pickPerQuerySourceCount(
+      queryIndex,
+      rankedEngines,
+      requiredSources,
+      highRisk,
+      maxParallelEngines,
+    )
     return {
       query: queryItem.query,
       queryLanguage: language,
@@ -804,6 +820,12 @@ export class WebSearchToolHandler implements IToolHandler {
     // 取消优先于一切：不再探测退避、不再升级、不再读取网页
     if (requestAborted()) return publishCancelledResult()
 
+    const maxParallelEngines = clampPositiveInt(
+      this.config.parallelMaxEngines,
+      DEFAULT_PARALLEL_MAX_ENGINES,
+      1,
+      DEFAULT_PARALLEL_MAX_ENGINES,
+    )
     const activeEngines = pickActiveEngines(this.config, effectiveScope)
     const backoff = getEngineBackoff()
     const backoffKeyOf = (engine: string) =>
@@ -836,21 +858,38 @@ export class WebSearchToolHandler implements IToolHandler {
     const skippedEngines: SkippedEngineReport[] = []
     const probesHeld = new Set<string>()
     const availableEngines: string[] = []
-    for (const engine of activeEngines) {
-      const key = backoffKeyOf(engine)
-      const inspection = backoff.inspect(key)
-      if (inspection.blocked) {
-        skippedEngines.push({ engine, retryAfterMs: inspection.retryAfterMs })
-        continue
-      }
-      if (inspection.probe) {
-        if (!backoff.acquireProbe(key)) {
+    const inFlightProbeKeys = new Set<string>()
+    const inspectActiveEngines = () => {
+      skippedEngines.length = 0
+      availableEngines.length = 0
+      inFlightProbeKeys.clear()
+      for (const engine of activeEngines) {
+        const key = backoffKeyOf(engine)
+        const inspection = backoff.inspect(key)
+        if (inspection.blocked) {
+          if (backoff.isProbeInFlight(key)) inFlightProbeKeys.add(key)
           skippedEngines.push({ engine, retryAfterMs: inspection.retryAfterMs })
           continue
         }
-        probesHeld.add(key)
+        if (inspection.probe) {
+          if (!backoff.acquireProbe(key)) {
+            if (backoff.isProbeInFlight(key)) inFlightProbeKeys.add(key)
+            skippedEngines.push({ engine, retryAfterMs: inspection.retryAfterMs })
+            continue
+          }
+          probesHeld.add(key)
+        }
+        availableEngines.push(engine)
       }
-      availableEngines.push(engine)
+    }
+    inspectActiveEngines()
+    // 并行工具调用遇到半开探测在途：等待同键探测完成后再结算，避免把 sibling 误判为全部冷却
+    if (availableEngines.length === 0 && inFlightProbeKeys.size > 0 && !requestAborted()) {
+      await Promise.all(
+        Array.from(inFlightProbeKeys).map((key) => backoff.waitForProbe(key, context.requestSignal)),
+      )
+      if (requestAborted()) return publishCancelledResult(skippedEngines)
+      inspectActiveEngines()
     }
     // 全部冷却时允许一次探测（单飞）：不整轮硬失败，也不允许并发绕过退避
     let exhaustionState: 'all_cooling_down' | null = null
@@ -907,6 +946,7 @@ export class WebSearchToolHandler implements IToolHandler {
       minSources: this.config.minSources,
       conflictEscalation: this.config.conflictEscalation,
       localeRouting: this.config.localeRouting,
+      maxParallelEngines,
     })
 
     context.sendToolEvent({

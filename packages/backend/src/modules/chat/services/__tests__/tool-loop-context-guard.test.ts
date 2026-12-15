@@ -185,4 +185,105 @@ describe('tool-loop-context-guard', () => {
     expect(tailAssistant?.content).toBe('尾部思考前输出')
     expect(tailAssistant?.reasoning_content).toBe('tail reasoning intact')
   })
+
+  it('protects entire current user turn with many parallel tool calls and preserves reasoning_content', async () => {
+    const hugeOldTool = Array.from({ length: 2000 }, (_, idx) => `old_${idx}`).join(' ')
+    const toolCalls = Array.from({ length: 8 }, (_, idx) => ({
+      id: `call_par_${idx}`,
+      type: 'function',
+      function: { name: 'web_search', arguments: '{}' },
+    }))
+    const toolResults = toolCalls.map((call, idx) => ({
+      role: 'tool',
+      tool_call_id: call.id,
+      name: 'web_search',
+      content: `result_${idx} ` + 'x'.repeat(120),
+    }))
+    const messages = [
+      { role: 'system', content: '你是助手' },
+      { role: 'user', content: '首轮' },
+      {
+        role: 'assistant',
+        content: 'old',
+        reasoning_content: 'old reasoning',
+        tool_calls: [{ id: 'call_old', type: 'function', function: { name: 'web_search', arguments: '{}' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_old', name: 'web_search', content: hugeOldTool },
+      { role: 'user', content: '当前轮问题' },
+      {
+        role: 'assistant',
+        content: '正在并行检索',
+        reasoning_content: 'current turn parallel reasoning',
+        responses_reasoning_items: [{ type: 'reasoning', id: 'rs_cur', encrypted_content: 'enc_cur' }],
+        tool_calls: toolCalls,
+      },
+      ...toolResults,
+    ]
+
+    const result = await guardToolLoopMessages({
+      messages,
+      contextLimit: 900,
+      mode: 'normal',
+    })
+
+    expect(result.changed).toBe(true)
+    const currentAssistant = result.messages.find((m) => m.role === 'assistant' && m.tool_calls?.length === 8)
+    expect(currentAssistant).toBeDefined()
+    expect(currentAssistant?.reasoning_content).toBe('current turn parallel reasoning')
+    expect(currentAssistant?.responses_reasoning_items).toEqual([
+      { type: 'reasoning', id: 'rs_cur', encrypted_content: 'enc_cur' },
+    ])
+    for (const call of toolCalls) {
+      expect(result.messages.some((m) => m.tool_call_id === call.id)).toBe(true)
+    }
+    // 旧轮次的超长 tool 结果可被压缩或整组移除，但不得留半截
+    const hasOldAssistant = result.messages.some((m) => m.tool_calls?.some((c: any) => c.id === 'call_old'))
+    const hasOldTool = result.messages.some((m) => m.tool_call_id === 'call_old')
+    expect(hasOldAssistant).toBe(hasOldTool)
+  })
+
+  it('drops older parallel tool-call groups atomically in Step 4', async () => {
+    const toolCalls = Array.from({ length: 4 }, (_, idx) => ({
+      id: `call_old_par_${idx}`,
+      type: 'function',
+      function: { name: 'web_search', arguments: '{}' },
+    }))
+    const messages = [
+      { role: 'system', content: '你是助手' },
+      { role: 'user', content: '第一轮' },
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: toolCalls,
+      },
+      ...toolCalls.map((call, idx) => ({
+        role: 'tool',
+        tool_call_id: call.id,
+        name: 'web_search',
+        content: `r_${idx} ` + 'big '.repeat(200),
+      })),
+      { role: 'assistant', content: '旧回答' },
+      { role: 'user', content: '第二轮' },
+      { role: 'assistant', content: '当前轮回答' },
+    ]
+
+    const result = await guardToolLoopMessages({
+      messages,
+      contextLimit: 300,
+      mode: 'aggressive',
+    })
+
+    expect(result.changed).toBe(true)
+    // 任何 tool 结果不能在没有对应 assistant tool_calls 的情况下残留
+    for (const msg of result.messages) {
+      if (msg.role === 'tool') {
+        throw new Error(`unexpected orphan tool message: ${JSON.stringify(msg)}`)
+      }
+      if (msg.role === 'assistant' && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+        for (const call of msg.tool_calls) {
+          expect(result.messages.some((m) => m.tool_call_id === call.id)).toBe(true)
+        }
+      }
+    }
+  })
 })

@@ -47,8 +47,27 @@ interface BackoffEntry {
   failures: number
   retryAt: number
   probeInFlight: boolean
+  probePromise?: Promise<void>
+  resolveProbe?: () => void
   lastProbeAt: number | null
   lastUsedAt: number
+}
+
+const startProbe = (entry: BackoffEntry): void => {
+  entry.probeInFlight = true
+  if (!entry.probePromise) {
+    entry.probePromise = new Promise<void>((resolve) => {
+      entry.resolveProbe = resolve
+    })
+  }
+}
+
+const finishProbe = (entry: BackoffEntry): void => {
+  entry.probeInFlight = false
+  const resolve = entry.resolveProbe
+  entry.probePromise = undefined
+  entry.resolveProbe = undefined
+  resolve?.()
 }
 
 export class EngineBackoffRegistry {
@@ -82,23 +101,47 @@ export class EngineBackoffRegistry {
     if (entry.probeInFlight) return false
     const now = this.options.now()
     if (now >= entry.retryAt) {
-      entry.probeInFlight = true
+      startProbe(entry)
       entry.lastProbeAt = now
       return true
     }
     if (!options.allowCooling) return false
     if (entry.lastProbeAt !== null && now - entry.lastProbeAt < this.options.minProbeIntervalMs) return false
-    entry.probeInFlight = true
+    startProbe(entry)
     entry.lastProbeAt = now
     return true
   }
 
+  isProbeInFlight(key: string): boolean {
+    return Boolean(this.entries.get(key)?.probeInFlight)
+  }
+
+  async waitForProbe(key: string, signal?: AbortSignal): Promise<void> {
+    const entry = this.entries.get(key)
+    const promise = entry?.probePromise
+    if (!entry?.probeInFlight || !promise || signal?.aborted) return
+    await new Promise<void>((resolve) => {
+      let settled = false
+      const finish = () => {
+        if (settled) return
+        settled = true
+        if (signal) signal.removeEventListener('abort', onAbort)
+        resolve()
+      }
+      const onAbort = () => finish()
+      if (signal) signal.addEventListener('abort', onAbort, { once: true })
+      promise.then(finish, finish)
+    })
+  }
+
   releaseProbe(key: string): void {
     const entry = this.entries.get(key)
-    if (entry) entry.probeInFlight = false
+    if (entry) finishProbe(entry)
   }
 
   recordSuccess(key: string): void {
+    const entry = this.entries.get(key)
+    if (entry) finishProbe(entry)
     this.entries.delete(key)
   }
 
@@ -111,7 +154,7 @@ export class EngineBackoffRegistry {
       // 不可重试失败不推进冷却，但必须释放已占用的半开探测锁：
       // 调用方会同步清空自己持有的探测键，锁留在这里就再也没人释放，引擎会永久锁死。
       const existing = this.entries.get(key)
-      if (existing) existing.probeInFlight = false
+      if (existing) finishProbe(existing)
       return
     }
     const now = this.options.now()
@@ -124,7 +167,6 @@ export class EngineBackoffRegistry {
     }
     entry.failures += 1
     entry.lastUsedAt = now
-    entry.probeInFlight = false
     // 上游显式给出 Retry-After 时直接进入冷却，不额外累计到阈值
     if (typeof options.retryAfterMs === 'number' && Number.isFinite(options.retryAfterMs)) {
       entry.failures = Math.max(entry.failures, this.options.threshold)
@@ -135,6 +177,7 @@ export class EngineBackoffRegistry {
     const delay = Math.min(this.options.maxMs, Math.max(exponential, hinted))
     entry.retryAt = now + delay
     this.entries.set(key, entry)
+    finishProbe(entry)
     this.evictOverflow()
   }
 
@@ -143,6 +186,9 @@ export class EngineBackoffRegistry {
   }
 
   reset(): void {
+    for (const entry of this.entries.values()) {
+      finishProbe(entry)
+    }
     this.entries.clear()
   }
 

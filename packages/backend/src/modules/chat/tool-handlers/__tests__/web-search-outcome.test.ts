@@ -419,6 +419,127 @@ describe('web_search retrievalOutcome', () => {
     expect(payload.retrievalOutcome.status).toBe('partial')
     expect(payload.retrievalOutcome.reason).toBe('partial_results')
   })
+
+  test('并行 web_search 在半开探测在途时等待同键探测完成，避免 sibling 误判全部冷却', async () => {
+    let now = 1_000_000
+    jest.spyOn(Date, 'now').mockImplementation(() => now)
+
+    // 先触发两次失败，使 tavily 进入退避冷却（baseMs=5000）
+    global.fetch = jest.fn(async () => new Response('boom', { status: 500 })) as any
+    const config = createConfig({ engines: ['tavily'], apiKeys: { tavily: 'tv-key' } })
+    for (const callId of ['call_seed_1', 'call_seed_2']) {
+      await runSearch(new WebSearchToolHandler(config as any), { query: 'q' }, createContext(), callId)
+    }
+
+    // 推进时间使其进入半开可探测窗口
+    now += 6_000
+
+    // 第一个请求慢速成功，第二个请求 10ms 后并发进入
+    let resolveFirst!: (res: Response) => void
+    let fetchCalls = 0
+    global.fetch = jest.fn(async () => {
+      fetchCalls += 1
+      if (fetchCalls === 1) {
+        return await new Promise<Response>((resolve) => {
+          resolveFirst = resolve
+        })
+      }
+      return tavilyBody([{ title: 'Second hit', url: 'https://example.com/second', content: 'ok' }])
+    }) as any
+
+    const firstPromise = runSearch(new WebSearchToolHandler(config as any), { query: 'first' }, createContext(), 'call_par_1')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const secondPromise = runSearch(new WebSearchToolHandler(config as any), { query: 'second' }, createContext(), 'call_par_2')
+
+    // 在第一个探测返回前，第二个请求应等待而不是直接失败
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    resolveFirst(tavilyBody([{ title: 'First hit', url: 'https://example.com/first', content: 'ok' }]))
+
+    const [first, second] = await Promise.all([firstPromise, secondPromise])
+    expect(first.payload.retrievalOutcome.status).toBe('success')
+    expect(second.payload.retrievalOutcome.status).toBe('success')
+    expect(first.payload.hits).toHaveLength(1)
+    expect(second.payload.hits).toHaveLength(1)
+    // 第一个探测成功后，第二个请求作为正常调用再次发起
+    expect(fetchCalls).toBe(2)
+  })
+
+  test('并行 web_search 等待在途探测失败后报告真实冷却时间且不重复探测上游', async () => {
+    let now = 2_000_000
+    jest.spyOn(Date, 'now').mockImplementation(() => now)
+
+    global.fetch = jest.fn(async () => new Response('boom', { status: 500 })) as any
+    const config = createConfig({ engines: ['tavily'], apiKeys: { tavily: 'tv-key' } })
+    for (const callId of ['call_fail_1', 'call_fail_2']) {
+      await runSearch(new WebSearchToolHandler(config as any), { query: 'q' }, createContext(), callId)
+    }
+    now += 6_000
+
+    let resolveProbe!: (res: Response) => void
+    let probeFetchCalls = 0
+    global.fetch = jest.fn(async () => {
+      probeFetchCalls += 1
+      return await new Promise<Response>((resolve) => {
+        resolveProbe = resolve
+      })
+    }) as any
+
+    const firstPromise = runSearch(new WebSearchToolHandler(config as any), { query: 'first' }, createContext(), 'call_fail_par_1')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const secondPromise = runSearch(new WebSearchToolHandler(config as any), { query: 'second' }, createContext(), 'call_fail_par_2')
+
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    resolveProbe(new Response('boom', { status: 500 }))
+
+    const [first, second] = await Promise.all([firstPromise, secondPromise])
+    expect(first.payload.retrievalOutcome.status).toBe('failed')
+    expect(second.payload.retrievalOutcome.status).toBe('failed')
+    expect(probeFetchCalls).toBe(1)
+    // 第二个请求在探测失败后重检应看到真实退避时间，而不是 0
+    expect(second.payload.retrievalOutcome.reason).toBe('all_sources_cooling_down')
+    expect(second.payload.retrievalOutcome.retryAfterMs).toBeGreaterThan(0)
+  })
+
+  test('parallelMaxEngines 小于配置引擎总数时，后续备用引擎（如 deepseek）不被提前截断', async () => {
+    const fetchMock = jest.fn(async (input: any) => {
+      const url = String(input)
+      if (url.includes('deepseek')) {
+        return jsonResponse({
+          results: [
+            {
+              title: 'DeepSeek hit',
+              url: 'https://example.com/deepseek',
+              summary: 'deepseek search result',
+            },
+          ],
+        })
+      }
+      return new Response('boom', { status: url.includes('exa') ? 402 : 432 })
+    })
+    global.fetch = fetchMock as any
+
+    const { payload } = await runSearch(
+      new WebSearchToolHandler(
+        createConfig({
+          engines: ['tavily', 'exa', 'deepseek'],
+          apiKeys: { tavily: 'tv-key', exa: 'ex-key', deepseek: 'ds-key' },
+          parallelMaxEngines: 2,
+        }) as any,
+      ),
+      { query: 'deepseek v4.1 flash 1214' },
+      createContext(),
+    )
+
+    expect(payload.escalation).toMatchObject({ triggered: true, engine: 'deepseek' })
+    expect(payload.retrievalOutcome.status).toBe('partial')
+    expect(payload.hits).toHaveLength(1)
+    expect(payload.hits[0].url).toBe('https://example.com/deepseek')
+    expect(payload.retrievalOutcome.engines).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ engine: 'deepseek', state: 'ok' }),
+      ]),
+    )
+  })
 })
 
 describe('EngineBackoffRegistry', () => {

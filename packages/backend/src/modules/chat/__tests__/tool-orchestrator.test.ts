@@ -819,4 +819,182 @@ describe('tool-orchestrator research plan termination', () => {
     ])
   })
 
+  it('handles parallel openai_responses tool calls via item_id/output_index, completed fallback, and verbatim reasoning pass-back', async () => {
+    const capturedInputs: any[][] = []
+    let calls = 0
+    const result = await runToolOrchestration({
+      provider: 'openai_responses',
+      requestData: {},
+      initialMessages: [{ role: 'user', content: '查两件事' }],
+      toolDefinitions: [buildPythonToolDefinition()],
+      allowedToolNames: new Set<string>(['web_search']),
+      maxIterations: 3,
+      stream: true,
+      requestTurn: async ({ messages }) => {
+        capturedInputs.push(convertChatCompletionsMessagesToResponsesInput(messages))
+        calls += 1
+        if (calls === 1) {
+          return buildSseStreamResponse([
+            {
+              type: 'response.output_item.done',
+              output_index: 0,
+              item: {
+                type: 'reasoning',
+                id: 'rs_1',
+                status: 'completed',
+                content: [{ type: 'reasoning_text', text: '思考片段' }],
+              },
+            },
+            {
+              type: 'response.output_item.added',
+              output_index: 2,
+              item: { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'web_search', arguments: '' },
+            },
+            {
+              type: 'response.output_item.added',
+              output_index: 3,
+              item: { type: 'function_call', id: 'fc_2', call_id: 'call_2', name: 'web_search', arguments: '' },
+            },
+            {
+              type: 'response.function_call_arguments.delta',
+              item_id: 'fc_1',
+              output_index: 2,
+              delta: '{"query":',
+            },
+            {
+              type: 'response.function_call_arguments.done',
+              item_id: 'fc_1',
+              output_index: 2,
+              arguments: '{"query":"a"}',
+            },
+            {
+              type: 'response.function_call_arguments.delta',
+              item_id: 'fc_2',
+              output_index: 3,
+              delta: '{"query":"b"}',
+            },
+            {
+              type: 'response.function_call_arguments.done',
+              item_id: 'fc_2',
+              output_index: 3,
+              arguments: '{"query":"b"}',
+            },
+            {
+              type: 'response.completed',
+              response: {
+                status: 'completed',
+                output: [
+                  {
+                    type: 'reasoning',
+                    id: 'rs_1',
+                    status: 'completed',
+                    content: [{ type: 'reasoning_text', text: '思考片段' }],
+                  },
+                  { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'web_search', arguments: '{"query":"a"}' },
+                  { type: 'function_call', id: 'fc_2', call_id: 'call_2', name: 'web_search', arguments: '{"query":"b"}' },
+                ],
+              },
+            },
+          ])
+        }
+        return buildSseStreamResponse([{ type: 'response.output_text.delta', delta: '最终回答' }])
+      },
+      handleToolCall: async (_toolName, toolCall) => ({
+        toolCallId: toolCall.id,
+        toolName: 'web_search',
+        message: {
+          role: 'tool',
+          tool_call_id: toolCall.id,
+          name: 'web_search',
+          content: JSON.stringify({ ok: toolCall.id }),
+        },
+      }),
+    })
+
+    expect(result.status).toBe('completed')
+    expect(result.content).toBe('最终回答')
+    expect(capturedInputs[0]).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: '查两件事' }] },
+    ])
+    expect(capturedInputs[1]).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: '查两件事' }] },
+      { type: 'reasoning', id: 'rs_1', content: [{ type: 'reasoning_text', text: '思考片段' }] },
+      { type: 'function_call', call_id: 'call_1', name: 'web_search', arguments: '{"query":"a"}' },
+      { type: 'function_call', call_id: 'call_2', name: 'web_search', arguments: '{"query":"b"}' },
+      { type: 'function_call_output', call_id: 'call_1', output: '{"ok":"call_1"}' },
+      { type: 'function_call_output', call_id: 'call_2', output: '{"ok":"call_2"}' },
+    ])
+  })
+
+  it('keeps parallel tool results contiguous before followupMessages', async () => {
+    const capturedMessages: any[][] = []
+    let calls = 0
+    const result = await runToolOrchestration({
+      provider: 'openai',
+      requestData: {},
+      initialMessages: [{ role: 'user', content: 'start' }],
+      toolDefinitions: [buildPythonToolDefinition()],
+      allowedToolNames: new Set<string>(['python_runner']),
+      maxIterations: 3,
+      stream: false,
+      requestTurn: async ({ messages }) => {
+        capturedMessages.push(JSON.parse(JSON.stringify(messages)))
+        calls += 1
+        if (calls === 1) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                choices: [
+                  {
+                    message: {
+                      content: '',
+                      tool_calls: [
+                        {
+                          id: 'call_0',
+                          type: 'function',
+                          function: { name: 'python_runner', arguments: '{"code":"1"}' },
+                        },
+                        {
+                          id: 'call_1',
+                          type: 'function',
+                          function: { name: 'python_runner', arguments: '{"code":"2"}' },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+          } as any
+        }
+        return buildNonStreamResponseLike('done')
+      },
+      handleToolCall: async (_toolName, toolCall) => ({
+        toolCallId: toolCall.id,
+        toolName: 'python_runner',
+        message: {
+          role: 'tool',
+          tool_call_id: toolCall.id,
+          name: 'python_runner',
+          content: JSON.stringify({ ok: toolCall.id }),
+        },
+        ...(toolCall.id === 'call_0'
+          ? {
+              followupMessages: [
+                { role: 'user', content: [{ type: 'text', text: 'followup image' }] },
+              ],
+            }
+          : {}),
+      }),
+    })
+
+    expect(result.status).toBe('completed')
+    const secondIteration = capturedMessages[1]
+    const roles = secondIteration.map((m) => m.role)
+    // assistant, tool(call_0), tool(call_1), user(followup)
+    expect(roles).toEqual(['user', 'assistant', 'tool', 'tool', 'user'])
+    expect(secondIteration[4].content).toEqual([{ type: 'text', text: 'followup image' }])
+  })
+
 })
