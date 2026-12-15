@@ -89,7 +89,7 @@ import {
 } from '../../agent-runtime/retrieval-outcome';
 import { guardToolLoopMessages } from './services/tool-loop-context-guard';
 import {
-  extractMissingFunctionCallOutputId,
+  extractMissingFunctionCallOutputIds,
   pruneMissingToolCallReferences,
 } from './services/tool-call-repair';
 import {
@@ -1241,18 +1241,18 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
             traceRecorder.log('agent:optional_image_retry', details);
           },
           onTurnError: async ({ error, iteration, messages }) => {
-            const missingToolCallId = extractMissingFunctionCallOutputId(error);
-            if (missingToolCallId) {
+            const missingToolCallIds = extractMissingFunctionCallOutputIds(error);
+            if (missingToolCallIds.length > 0) {
               if (missingToolCallRetryCount >= 1) {
                 return false;
               }
-              const repairResult = pruneMissingToolCallReferences(messages, missingToolCallId);
+              const repairResult = pruneMissingToolCallReferences(messages, missingToolCallIds);
               if (repairResult.changed) {
                 missingToolCallRetryCount += 1;
                 traceRecorder.log('agent:tool_call_repair_retry', {
                   iteration,
                   retryCount: missingToolCallRetryCount,
-                  callId: missingToolCallId,
+                  callIds: missingToolCallIds,
                   removedAssistantCalls: repairResult.removedAssistantCalls,
                   removedToolMessages: repairResult.removedToolMessages,
                   messageCount: messages.length,

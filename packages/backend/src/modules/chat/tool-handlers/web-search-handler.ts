@@ -4,6 +4,7 @@
 
 import { randomUUID } from 'node:crypto'
 import {
+  RETRYABLE_WEB_SEARCH_FAILURE_KINDS,
   runWebSearchParallel,
   mergeWebSearchParallelResults,
   normalizeSearchUrl,
@@ -469,6 +470,10 @@ export const buildLanguageAwareSearchPlan = ({
     maxParallelEngines,
   )
   const escalationPolicy = conflictEscalation === 'off' ? 'off' : 'auto'
+  const engineBudget =
+    typeof maxParallelEngines === 'number' && Number.isFinite(maxParallelEngines)
+      ? Math.max(1, Math.floor(maxParallelEngines))
+      : activeEngines.length
 
   const queryPlans: WebSearchParallelQueryPlan[] = queryList.map((queryItem, queryIndex) => {
     const language = normalizeQueryLanguage(queryItem.queryLanguage, queryItem.query)
@@ -486,6 +491,36 @@ export const buildLanguageAwareSearchPlan = ({
       engines: rankedEngines.slice(0, perQuerySources),
     }
   })
+
+  // 并行上限约束一次调用内的不同引擎数，而不是把备用引擎从路由里提前删掉。
+  // 多查询计划先共享首选引擎，再按剩余预算补齐；未进入本轮计划的引擎保留到 fallbackEngines。
+  const selectedEngines = new Set<string>()
+  for (const plan of queryPlans) {
+    const engines: string[] = []
+    for (const engine of plan.engines) {
+      if (selectedEngines.has(engine) || selectedEngines.size < engineBudget) {
+        engines.push(engine)
+        selectedEngines.add(engine)
+      }
+    }
+    plan.engines = engines
+  }
+  for (const plan of queryPlans) {
+    if (plan.engines.length > 0) continue
+    const rankedEngines = rankEnginesByLanguage(
+      activeEngines,
+      orderedEngines,
+      normalizeQueryLanguage(plan.queryLanguage, plan.query),
+      localeRouting,
+    )
+    // 预算已满时优先复用已选引擎，避免多语言查询在初始轮被整条丢弃。
+    const sharedEngine = rankedEngines.find((engine) => selectedEngines.has(engine))
+    const fallbackEngine = sharedEngine ?? rankedEngines[0]
+    if (fallbackEngine) {
+      plan.engines.push(fallbackEngine)
+      selectedEngines.add(fallbackEngine)
+    }
+  }
 
   const usedEngines = new Set(queryPlans.flatMap((item) => item.engines))
   const fallbackEngines = rankEnginesByLanguage(
@@ -828,6 +863,7 @@ export class WebSearchToolHandler implements IToolHandler {
     )
     const activeEngines = pickActiveEngines(this.config, effectiveScope)
     const backoff = getEngineBackoff()
+    const backoffEpoch = backoff.currentEpoch()
     const backoffKeyOf = (engine: string) =>
       buildEngineBackoffKey({
         engine,
@@ -838,25 +874,60 @@ export class WebSearchToolHandler implements IToolHandler {
     const recordEngineOutcomes = (results: WebSearchTaskResult[]) => {
       // 取消是调用方行为：不记账，避免把取消当成上游故障
       if (requestAborted()) return
+      const outcomesByKey = new Map<string, WebSearchTaskResult[]>()
       for (const result of results) {
         const key = backoffKeyOf(result.task.engine)
-        if (result.status === 'success') {
-          backoff.recordSuccess(key)
+        const group = outcomesByKey.get(key) ?? []
+        group.push(result)
+        outcomesByKey.set(key, group)
+      }
+      for (const [key, group] of outcomesByKey) {
+        const lease = probesHeld.get(key)
+        // 半开探测覆盖该引擎在当前轮的全部任务：任一成功即恢复；全失败只记一次探测失败。
+        if (lease) {
+          if (group.some((result) => result.status === 'success')) {
+            backoff.recordSuccess(key, { lease })
+          } else {
+            const failure =
+              group.find(
+                (result) =>
+                  result.failureKind && RETRYABLE_WEB_SEARCH_FAILURE_KINDS.has(result.failureKind),
+              ) ?? group[0]
+            const retryAfterMs = Math.max(
+              ...group.map((result) =>
+                typeof result.retryAfterMs === 'number' && Number.isFinite(result.retryAfterMs)
+                  ? result.retryAfterMs
+                  : 0,
+              ),
+            )
+            backoff.recordFailure(key, failure.failureKind || 'upstream_error', {
+              ...(retryAfterMs > 0 ? { retryAfterMs } : {}),
+              lease,
+            })
+          }
           probesHeld.delete(key)
           continue
         }
-        backoff.recordFailure(key, result.failureKind || 'upstream_error', {
-          retryAfterMs: result.retryAfterMs,
-        })
-        probesHeld.delete(key)
+        for (const result of group) {
+          if (result.status === 'success') {
+            backoff.recordSuccess(key, { epoch: backoffEpoch })
+            continue
+          }
+          backoff.recordFailure(key, result.failureKind || 'upstream_error', {
+            retryAfterMs: result.retryAfterMs,
+            epoch: backoffEpoch,
+          })
+        }
       }
     }
     const releaseRemainingProbes = () => {
-      for (const key of probesHeld) backoff.releaseProbe(key)
+      for (const [key, lease] of probesHeld) {
+        backoff.releaseProbe(key, { lease })
+      }
       probesHeld.clear()
     }
     const skippedEngines: SkippedEngineReport[] = []
-    const probesHeld = new Set<string>()
+    const probesHeld = new Map<string, NonNullable<ReturnType<typeof backoff.acquireProbeLease>>>()
     const availableEngines: string[] = []
     const inFlightProbeKeys = new Set<string>()
     const inspectActiveEngines = () => {
@@ -872,12 +943,13 @@ export class WebSearchToolHandler implements IToolHandler {
           continue
         }
         if (inspection.probe) {
-          if (!backoff.acquireProbe(key)) {
+          const lease = backoff.acquireProbeLease(key)
+          if (!lease) {
             if (backoff.isProbeInFlight(key)) inFlightProbeKeys.add(key)
             skippedEngines.push({ engine, retryAfterMs: inspection.retryAfterMs })
             continue
           }
-          probesHeld.add(key)
+          probesHeld.set(key, lease)
         }
         availableEngines.push(engine)
       }
@@ -897,7 +969,8 @@ export class WebSearchToolHandler implements IToolHandler {
       if (requestAborted()) return publishCancelledResult(skippedEngines)
       const probeCandidate = activeEngines[0]
       const probeKey = backoffKeyOf(probeCandidate)
-      if (!backoff.acquireProbe(probeKey, { allowCooling: true })) {
+      const probeLease = backoff.acquireProbeLease(probeKey, { allowCooling: true })
+      if (!probeLease) {
         const outcome = buildTerminalOutcome({
           status: 'failed',
           reason: 'all_sources_cooling_down',
@@ -931,7 +1004,7 @@ export class WebSearchToolHandler implements IToolHandler {
           },
         }
       }
-      probesHeld.add(probeKey)
+      probesHeld.set(probeKey, probeLease)
       exhaustionState = 'all_cooling_down'
       availableEngines.push(probeCandidate)
       const skippedIndex = skippedEngines.findIndex((item) => item.engine === probeCandidate)
@@ -1158,9 +1231,10 @@ export class WebSearchToolHandler implements IToolHandler {
           const key = backoffKeyOf(engine)
           const inspection = backoff.inspect(key)
           if (inspection.blocked) continue
-          if (inspection.probe) {
-            if (!backoff.acquireProbe(key)) continue
-            probesHeld.add(key)
+          if (inspection.probe && !probesHeld.has(key)) {
+            const lease = backoff.acquireProbeLease(key)
+            if (!lease) continue
+            probesHeld.set(key, lease)
           }
           escalationEngine = engine
           if (preferExa && engine === 'exa') escalationReason = 'exa_fallback'

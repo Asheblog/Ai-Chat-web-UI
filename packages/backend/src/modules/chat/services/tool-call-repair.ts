@@ -4,10 +4,9 @@ type PruneResult = {
   removedToolMessages: number
 }
 
+const MISSING_TOOL_CALL_OUTPUT_LIST = /tool_call_ids did not have response messages:\s*\[?\s*(["']?[A-Za-z0-9_-]+["']?(?:\s*,\s*["']?[A-Za-z0-9_-]+["']?)*)/i
 const MISSING_TOOL_CALL_OUTPUT_PATTERNS: RegExp[] = [
   /No tool call found for function call output with call_id\s+([A-Za-z0-9_-]+)/i,
-  /tool_call_ids did not have response messages:\s*([A-Za-z0-9_-]+)/i,
-  /An assistant message with ['"]?tool_calls['"]? must be followed by tool messages responding to each ['"]?tool_call_id['"]?\.\s*The following tool_call_ids did not have response messages:\s*([A-Za-z0-9_-]+)/i,
   /tool_call_id\s+([A-Za-z0-9_-]+)\s+(?:not found|has no response)/i,
   /call_id\s+([A-Za-z0-9_-]+)\s+not found/i,
 ]
@@ -22,37 +21,29 @@ const extractStringPayload = (value: unknown): string => {
   }
 }
 
-export function extractMissingFunctionCallOutputId(error: unknown): string | null {
+export function extractMissingFunctionCallOutputIds(error: unknown): string[] {
   const candidateTexts = [
-    extractStringPayload((error as any)?.message),
     extractStringPayload((error as any)?.payload?.error?.message),
+    extractStringPayload((error as any)?.message),
     extractStringPayload((error as any)?.payload),
     extractStringPayload(error),
   ]
 
   for (const text of candidateTexts) {
     if (!text) continue
+    const list = text.match(MISSING_TOOL_CALL_OUTPUT_LIST)?.[1]
+    if (list) return list.match(/[A-Za-z0-9_-]+/g)!
     for (const regex of MISSING_TOOL_CALL_OUTPUT_PATTERNS) {
-      const match = text.match(regex)
-      if (match && typeof match[1] === 'string' && match[1].trim()) {
-        return match[1].trim()
-      }
+      const id = text.match(regex)?.[1]
+      if (id) return [id]
     }
   }
 
-  return null
+  return []
 }
 
-export function pruneMissingToolCallReferences(messages: any[], callId: string): PruneResult {
-  if (!Array.isArray(messages) || !callId || !callId.trim()) {
-    return {
-      changed: false,
-      removedAssistantCalls: 0,
-      removedToolMessages: 0,
-    }
-  }
-
-  const targetId = callId.trim()
+export function pruneMissingToolCallReferences(messages: any[], callIds: string[]): PruneResult {
+  const targetIds = new Set(callIds)
   let changed = false
   let removedAssistantCalls = 0
   let removedToolMessages = 0
@@ -64,7 +55,7 @@ export function pruneMissingToolCallReferences(messages: any[], callId: string):
     if (message.role === 'tool') {
       const messageToolCallId =
         typeof message.tool_call_id === 'string' ? message.tool_call_id.trim() : ''
-      if (messageToolCallId === targetId) {
+      if (targetIds.has(messageToolCallId)) {
         messages.splice(i, 1)
         changed = true
         removedToolMessages += 1
@@ -79,7 +70,7 @@ export function pruneMissingToolCallReferences(messages: any[], callId: string):
     const originalToolCalls = message.tool_calls
     const filteredToolCalls = originalToolCalls.filter((toolCall: any) => {
       const toolCallId = typeof toolCall?.id === 'string' ? toolCall.id.trim() : ''
-      return toolCallId !== targetId
+      return !targetIds.has(toolCallId)
     })
 
     const removedCount = originalToolCalls.length - filteredToolCalls.length

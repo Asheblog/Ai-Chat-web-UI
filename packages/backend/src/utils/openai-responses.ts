@@ -89,20 +89,39 @@ function toInputParts(
   return parts
 }
 
-const isSelfContainedReasoningItem = (item: any): boolean => {
+const isNonEmptyString = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim().length > 0
+
+const hasReasoningContent = (item: any): boolean =>
+  (typeof item?.content === 'string' && item.content.length > 0) ||
+  (Array.isArray(item?.content) && item.content.length > 0)
+
+const isReplayableReasoningItem = (item: any): boolean => {
   if (!item || typeof item !== 'object' || item.type !== 'reasoning') return false
-  const hasContent = Array.isArray(item.content) && item.content.length > 0
-  const hasEncrypted =
-    typeof item.encrypted_content === 'string' && item.encrypted_content.trim().length > 0
-  return hasContent || hasEncrypted
+  if (hasReasoningContent(item)) return true
+  if (isNonEmptyString(item.encrypted_content)) return true
+  // OpenAI stored responses return reasoning items referenced by id (+ summary, often empty).
+  // DeepSeek returns plain-text content without id/summary; summary is unsupported there.
+  return isNonEmptyString(item.id)
 }
 
 const cloneReplayableReasoningItem = (item: any): Record<string, unknown> => {
   const cloned: Record<string, unknown> = { type: 'reasoning' }
-  if (typeof item.id === 'string' && item.id) cloned.id = item.id
-  if (Array.isArray(item.summary) && item.summary.length > 0) cloned.summary = item.summary
-  if (Array.isArray(item.content) && item.content.length > 0) cloned.content = item.content
-  if (typeof item.encrypted_content === 'string' && item.encrypted_content.trim().length > 0) {
+  const hasId = isNonEmptyString(item.id)
+  if (hasId) cloned.id = item.id
+  if (Array.isArray(item.summary)) {
+    cloned.summary = item.summary
+  } else if (hasId) {
+    // OpenAI ResponseReasoningItemParam requires summary whenever a stored id is replayed.
+    // DeepSeek plain-text reasoning items carry no id, so they remain summary-free.
+    cloned.summary = []
+  }
+  if (typeof item.content === 'string') {
+    if (item.content.length > 0) cloned.content = item.content
+  } else if (Array.isArray(item.content) && item.content.length > 0) {
+    cloned.content = item.content
+  }
+  if (isNonEmptyString(item.encrypted_content)) {
     cloned.encrypted_content = item.encrypted_content
   }
   return cloned
@@ -114,8 +133,81 @@ export function extractReplayableReasoningItemsFromResponsesOutput(
   if (!Array.isArray(output)) return []
   const items: Array<Record<string, unknown>> = []
   for (const item of output) {
-    if (!isSelfContainedReasoningItem(item)) continue
+    if (!isReplayableReasoningItem(item)) continue
     items.push(cloneReplayableReasoningItem(item))
+  }
+  return items
+}
+
+const cloneReplayableAssistantMessage = (item: any): Record<string, unknown> | null => {
+  if (!item || typeof item !== 'object' || item.type !== 'message' || item.role !== 'assistant') return null
+  const content = Array.isArray(item.content) ? item.content : []
+  const replayableContent = content.filter(
+    (part: any) =>
+      part && typeof part === 'object' &&
+      (part.type === 'output_text' || part.type === 'refusal' || part.type === 'input_text'),
+  )
+  if (replayableContent.length === 0) return null
+  const message: Record<string, unknown> = {
+    type: 'message',
+    role: 'assistant',
+    content: replayableContent.map((part: any) => {
+      if (part.type !== 'output_text' && part.type !== 'refusal') return part
+      if (part.type === 'output_text') {
+        return { type: 'output_text', text: part.text, annotations: Array.isArray(part.annotations) ? part.annotations : [] }
+      }
+      return part
+    }),
+  }
+  if (isNonEmptyString(item.phase)) message.phase = item.phase
+  return message
+}
+
+const cloneReplayableFunctionCall = (item: any): Record<string, unknown> | null => {
+  if (!item || typeof item !== 'object' || item.type !== 'function_call') return null
+  const callId = isNonEmptyString(item.call_id) ? item.call_id : item.id
+  const name = isNonEmptyString(item.name) ? item.name : null
+  if (!isNonEmptyString(callId) || !name) return null
+  const rawArgs = item.arguments
+  const args =
+    typeof rawArgs === 'string'
+      ? rawArgs
+      : rawArgs && typeof rawArgs === 'object'
+        ? JSON.stringify(rawArgs)
+        : ''
+  return {
+    type: 'function_call',
+    call_id: callId,
+    name,
+    arguments: args,
+  }
+}
+
+/**
+ * Preserve the model's response output items in their original order for manual replay
+ * (OpenAI requires reasoning / message / function_call items to stay in output order).
+ * Host messages should persist this array as `responses_replay_items`.
+ */
+export function extractReplayableResponsesItemsFromOutput(
+  output: unknown,
+): Array<Record<string, unknown>> {
+  if (!Array.isArray(output)) return []
+  const items: Array<Record<string, unknown>> = []
+  for (const item of output) {
+    if (!item || typeof item !== 'object') continue
+    if (item.type === 'reasoning') {
+      if (isReplayableReasoningItem(item)) items.push(cloneReplayableReasoningItem(item))
+      continue
+    }
+    if (item.type === 'message') {
+      const message = cloneReplayableAssistantMessage(item)
+      if (message) items.push(message)
+      continue
+    }
+    if (item.type === 'function_call') {
+      const call = cloneReplayableFunctionCall(item)
+      if (call) items.push(call)
+    }
   }
   return items
 }
@@ -145,22 +237,49 @@ export function convertChatCompletionsMessagesToResponsesInput(messages: any[]):
 
     const parts = toInputParts(msg.content)
     const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : []
-    const validToolCalls: Array<{ callId: string; name: string; args: string }> = []
+    const validToolCalls = new Map<string, { type: 'function_call'; call_id: string; name: string; arguments: string }>()
     for (const call of toolCalls) {
       const callId = typeof call?.id === 'string' ? call.id : null
       const name = typeof call?.function?.name === 'string' ? call.function.name : null
       const args = typeof call?.function?.arguments === 'string' ? call.function.arguments : ''
       if (!callId || !name) continue
-      validToolCalls.push({ callId, name, args: args || '' })
+      validToolCalls.set(callId, { type: 'function_call', call_id: callId, name, arguments: args })
+    }
+
+    const replayItems = role === 'assistant' && (parts.length > 0 || validToolCalls.size > 0)
+      ? extractReplayableResponsesItemsFromOutput(msg.responses_replay_items)
+      : []
+    if (replayItems.length > 0) {
+      // 工具链可能已修复或补齐调用；以实际将要配对的 tool_calls 为准。
+      const pendingCalls = new Map(validToolCalls)
+      const ordered = []
+      for (const item of replayItems) {
+        if (item.type !== 'function_call') {
+          ordered.push(item)
+          continue
+        }
+        const id = item.call_id as string
+        const call = pendingCalls.get(id)
+        if (call) {
+          ordered.push(call)
+          pendingCalls.delete(id)
+        }
+      }
+      if (pendingCalls.size === 0 && (parts.length === 0 || ordered.some((item) => item.type === 'message'))) {
+        input.push(...ordered)
+        continue
+      }
+      input.push(...replayItems.filter((item) => item.type === 'reasoning'))
     }
 
     if (
       role === 'assistant' &&
-      (parts.length > 0 || validToolCalls.length > 0) &&
+      replayItems.length === 0 &&
+      (parts.length > 0 || validToolCalls.size > 0) &&
       Array.isArray(msg.responses_reasoning_items)
     ) {
       for (const item of msg.responses_reasoning_items) {
-        if (!isSelfContainedReasoningItem(item)) continue
+        if (!isReplayableReasoningItem(item)) continue
         input.push(cloneReplayableReasoningItem(item))
       }
     }
@@ -177,14 +296,7 @@ export function convertChatCompletionsMessagesToResponsesInput(messages: any[]):
       })
     }
 
-    for (const call of validToolCalls) {
-      input.push({
-        type: 'function_call',
-        call_id: call.callId,
-        name: call.name,
-        arguments: call.args,
-      })
-    }
+    input.push(...validToolCalls.values())
   }
 
   return input

@@ -819,7 +819,7 @@ describe('tool-orchestrator research plan termination', () => {
     ])
   })
 
-  it('handles parallel openai_responses tool calls via item_id/output_index, completed fallback, and verbatim reasoning pass-back', async () => {
+  it.each([false, true])('replays parallel Responses calls and reasoning in output order (missing call_id in snapshot: %s)', async (omitCallId) => {
     const capturedInputs: any[][] = []
     let calls = 0
     const result = await runToolOrchestration({
@@ -847,8 +847,12 @@ describe('tool-orchestrator research plan termination', () => {
             },
             {
               type: 'response.output_item.added',
-              output_index: 2,
+              output_index: 1,
               item: { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'web_search', arguments: '' },
+            },
+            {
+              type: 'response.output_item.done', output_index: 2,
+              item: { type: 'reasoning', content: '继续思考第二个问题' },
             },
             {
               type: 'response.output_item.added',
@@ -858,13 +862,13 @@ describe('tool-orchestrator research plan termination', () => {
             {
               type: 'response.function_call_arguments.delta',
               item_id: 'fc_1',
-              output_index: 2,
+              output_index: 1,
               delta: '{"query":',
             },
             {
               type: 'response.function_call_arguments.done',
               item_id: 'fc_1',
-              output_index: 2,
+              output_index: 1,
               arguments: '{"query":"a"}',
             },
             {
@@ -890,7 +894,8 @@ describe('tool-orchestrator research plan termination', () => {
                     status: 'completed',
                     content: [{ type: 'reasoning_text', text: '思考片段' }],
                   },
-                  { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'web_search', arguments: '{"query":"a"}' },
+                  { type: 'function_call', id: 'fc_1', ...(omitCallId ? {} : { call_id: 'call_1' }), name: 'web_search', arguments: '{"query":"a"}' },
+                  { type: 'reasoning', content: '继续思考第二个问题' },
                   { type: 'function_call', id: 'fc_2', call_id: 'call_2', name: 'web_search', arguments: '{"query":"b"}' },
                 ],
               },
@@ -918,12 +923,106 @@ describe('tool-orchestrator research plan termination', () => {
     ])
     expect(capturedInputs[1]).toEqual([
       { type: 'message', role: 'user', content: [{ type: 'input_text', text: '查两件事' }] },
-      { type: 'reasoning', id: 'rs_1', content: [{ type: 'reasoning_text', text: '思考片段' }] },
+      { type: 'reasoning', id: 'rs_1', summary: [], content: [{ type: 'reasoning_text', text: '思考片段' }] },
       { type: 'function_call', call_id: 'call_1', name: 'web_search', arguments: '{"query":"a"}' },
+      { type: 'reasoning', content: '继续思考第二个问题' },
       { type: 'function_call', call_id: 'call_2', name: 'web_search', arguments: '{"query":"b"}' },
       { type: 'function_call_output', call_id: 'call_1', output: '{"ok":"call_1"}' },
       { type: 'function_call_output', call_id: 'call_2', output: '{"ok":"call_2"}' },
     ])
+  })
+
+  it('does not duplicate a Responses call when the done item omits call_id', async () => {
+    const handled: string[] = []
+    const result = await runToolOrchestration({
+      provider: 'openai_responses',
+      requestData: {},
+      initialMessages: [{ role: 'user', content: '查资料' }],
+      toolDefinitions: [buildPythonToolDefinition()],
+      allowedToolNames: new Set(['python_runner']),
+      maxIterations: 2,
+      stream: true,
+      requestTurn: async ({ iteration }) => buildSseStreamResponse(iteration === 0 ? [
+        {
+          type: 'response.output_item.added', output_index: 0,
+          item: { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'python_runner', arguments: '' },
+        },
+        {
+          type: 'response.output_item.done', output_index: 0,
+          item: { type: 'function_call', id: 'fc_1', name: 'python_runner', arguments: '{"code":"1"}' },
+        },
+      ] : [{ type: 'response.output_text.delta', delta: '完成' }]),
+      handleToolCall: async (name, call) => {
+        handled.push(call.id)
+        return {
+          toolCallId: call.id,
+          toolName: name,
+          message: { role: 'tool', tool_call_id: call.id, content: 'ok' },
+        }
+      },
+    })
+
+    expect(result.status).toBe('completed')
+    expect(handled).toEqual(['call_1'])
+  })
+
+  it('does not execute an incomplete Responses call from a terminal snapshot', async () => {
+    const handleToolCall = jest.fn()
+    const result = await runToolOrchestration({
+      provider: 'openai_responses',
+      requestData: {},
+      initialMessages: [{ role: 'user', content: '运行代码' }],
+      toolDefinitions: [buildPythonToolDefinition()],
+      allowedToolNames: new Set(['python_runner']),
+      maxIterations: 2,
+      stream: true,
+      requestTurn: async ({ iteration }) => buildSseStreamResponse(iteration === 0 ? [
+        {
+          type: 'response.output_item.added', output_index: 0,
+          item: { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'python_runner', arguments: '' },
+        },
+        { type: 'response.output_text.delta', delta: '正在准备' },
+        {
+          type: 'response.incomplete',
+          response: {
+            status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' },
+            output: [
+              { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'python_runner', arguments: '', status: 'incomplete' },
+            ],
+          },
+        },
+      ] : [{ type: 'response.output_text.delta', delta: '完成' }]),
+      handleToolCall,
+    })
+
+    expect(handleToolCall).not.toHaveBeenCalled()
+    expect(result.status).toBe('completed')
+    expect(result.status === 'completed' && result.answerOutcome).toMatchObject({ truncated: true })
+  })
+
+  it('recovers final text when Responses sends it only in the completed snapshot', async () => {
+    const deltas: string[] = []
+    const result = await runToolOrchestration({
+      provider: 'openai_responses',
+      requestData: {},
+      initialMessages: [{ role: 'user', content: '打个招呼' }],
+      toolDefinitions: [],
+      allowedToolNames: new Set(),
+      maxIterations: 1,
+      stream: true,
+      requestTurn: async () => buildSseStreamResponse([{
+        type: 'response.completed',
+        response: {
+          status: 'completed',
+          output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '你好' }] }],
+        },
+      }]),
+      handleToolCall: jest.fn(),
+      onContentDelta: (delta) => { deltas.push(delta) },
+    })
+
+    expect(result.content).toBe('你好')
+    expect(deltas).toEqual(['你好'])
   })
 
   it('keeps parallel tool results contiguous before followupMessages', async () => {

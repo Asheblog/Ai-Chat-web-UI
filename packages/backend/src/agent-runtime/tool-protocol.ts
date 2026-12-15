@@ -177,17 +177,14 @@ export function appendResponsesToolCallEvent(
   if (parsed?.type === 'response.output_item.added' || parsed?.type === 'response.output_item.done') {
     const item = parsed?.item
     if (item?.type === 'function_call') {
-      const callId =
-        typeof item.call_id === 'string' && item.call_id
-          ? item.call_id
-          : typeof item.id === 'string' && item.id
-            ? item.id
-            : null
+      const itemId = typeof item.id === 'string' && item.id ? item.id : undefined
+      const explicitCallId = typeof item.call_id === 'string' && item.call_id ? item.call_id : undefined
+      const matched = findResponsesBuffer(buffers, { ...parsed, call_id: explicitCallId, item_id: itemId })
+      const callId = explicitCallId ?? matched?.[1].callId ?? itemId
       if (!callId) return
-      const matched = findResponsesBuffer(buffers, { ...parsed, call_id: callId, item_id: item.id })
       const existing: ResponsesToolCallBuffer = matched?.[1] || {
         callId,
-        itemId: typeof item.id === 'string' && item.id ? item.id : undefined,
+        itemId,
         name: undefined,
         arguments: '',
         order: typeof parsed.output_index === 'number' ? parsed.output_index : buffers.size,
@@ -196,14 +193,11 @@ export function appendResponsesToolCallEvent(
         buffers.delete(matched[0])
       }
       existing.callId = callId
-      if (typeof item.id === 'string' && item.id) existing.itemId = item.id
+      if (itemId) existing.itemId = itemId
       if (typeof parsed.output_index === 'number') existing.order = parsed.output_index
       if (typeof item.name === 'string' && item.name) existing.name = item.name
-      const shouldOverwriteArgs = parsed.type === 'response.output_item.done'
       if (typeof item.arguments === 'string') {
-        if (shouldOverwriteArgs ? item.arguments.length > 0 : Boolean(item.arguments)) {
-          existing.arguments = item.arguments
-        }
+        if (item.arguments) existing.arguments = item.arguments
       } else if (item.arguments && typeof item.arguments === 'object') {
         existing.arguments = JSON.stringify(item.arguments)
       }
@@ -215,13 +209,18 @@ export function appendResponsesToolCallEvent(
   if (parsed?.type === 'response.function_call_arguments.delta') {
     const delta = typeof parsed.delta === 'string' ? parsed.delta : ''
     if (!delta) return
+    const callId = typeof parsed.call_id === 'string' && parsed.call_id ? parsed.call_id : undefined
     const matched = findResponsesBuffer(buffers, parsed)
     if (matched) {
-      matched[1].arguments = `${matched[1].arguments || ''}${delta}`
-      buffers.set(matched[0], matched[1])
+      const [key, existing] = matched
+      existing.arguments += delta
+      if (callId && callId !== key) {
+        buffers.delete(key)
+        existing.callId = callId
+        buffers.set(callId, existing)
+      }
       return
     }
-    const callId = typeof parsed.call_id === 'string' ? parsed.call_id : null
     if (!callId) return
     const existing: ResponsesToolCallBuffer = buffers.get(callId) || {
       callId,
@@ -306,7 +305,8 @@ export function extractToolCallsFromResponsesOutput(output: any[]): ToolCall[] {
   for (const item of output) {
     if (!item || typeof item !== 'object') continue
     if (item.type !== 'function_call') continue
-    const callId = typeof item.call_id === 'string' ? item.call_id : randomUUID()
+    const callId = (typeof item.call_id === 'string' && item.call_id) ||
+      (typeof item.id === 'string' && item.id) || randomUUID()
     const name = typeof item.name === 'string' ? item.name : undefined
     const args =
       typeof item.arguments === 'string'

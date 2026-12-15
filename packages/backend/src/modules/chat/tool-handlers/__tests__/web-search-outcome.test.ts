@@ -3,7 +3,12 @@ jest.mock('../../../../utils/remote-image-reader', () => ({
 }))
 
 import { WebSearchToolHandler } from '../web-search-handler'
-import { EngineBackoffRegistry, resetWebSearchBackoff } from '../web-search-backoff'
+import {
+  EngineBackoffRegistry,
+  buildEngineBackoffKey,
+  getEngineBackoff,
+  resetWebSearchBackoff,
+} from '../web-search-backoff'
 import { clearSearchEvidenceStore } from '../web-search-evidence-store'
 import { mapReadFailureKind, mapReadFailureProjection } from '../web-search-outcome'
 import { RETRYABLE_WEB_SEARCH_FAILURE_KINDS } from '../../../../utils/web-search'
@@ -540,6 +545,289 @@ describe('web_search retrievalOutcome', () => {
       ]),
     )
   })
+
+  test('双查询初始轮仍遵守 parallelMaxEngines 的不同引擎上限，备用引擎留在回退', async () => {
+    const fetchedEngines = new Set<string>()
+    global.fetch = jest.fn(async (input: any) => {
+      const url = String(input)
+      const engine = url.includes('tavily') ? 'tavily' : url.includes('exa') ? 'exa' : 'deepseek'
+      fetchedEngines.add(engine)
+      if (engine === 'tavily') {
+        return tavilyBody([{ title: 'T', url: 'https://example.com/t', content: 't' }])
+      }
+      if (engine === 'exa') {
+        return jsonResponse({ results: [{ title: 'E', url: 'https://example.com/e', text: 'e' }] })
+      }
+      return jsonResponse({ results: [{ title: 'D', url: 'https://example.com/d', summary: 'd' }] })
+    }) as any
+
+    const { payload } = await runSearch(
+      new WebSearchToolHandler(
+        createConfig({
+          engines: ['tavily', 'exa', 'deepseek'],
+          apiKeys: { tavily: 'tv-key', exa: 'ex-key', deepseek: 'ds-key' },
+          parallelMaxEngines: 2,
+          autoBilingualMode: 'conditional',
+          conflictEscalation: 'off',
+        }) as any,
+      ),
+      { query: 'OpenAI release notes' },
+      createContext(),
+      'call_bilingual_cap',
+    )
+
+    const initialEngines = payload.routing.queryPlans.flatMap((plan: any) => plan.engines)
+    expect(new Set(initialEngines).size).toBeLessThanOrEqual(2)
+    expect(fetchedEngines.has('deepseek')).toBe(false)
+    expect(payload.retrievalOutcome.status).toBe('success')
+  })
+
+  test('fallback 成功仍遵守 resultLimit 截断', async () => {
+    global.fetch = jest.fn(async (input: any) => {
+      const url = String(input)
+      if (url.includes('deepseek')) {
+        return jsonResponse({
+          results: [
+            { title: 'DeepSeek 1', url: 'https://example.com/d1', summary: 'one' },
+            { title: 'DeepSeek 2', url: 'https://example.com/d2', summary: 'two' },
+          ],
+        })
+      }
+      return new Response('boom', { status: 500 })
+    }) as any
+
+    const { payload } = await runSearch(
+      new WebSearchToolHandler(
+        createConfig({
+          engines: ['tavily', 'exa', 'deepseek'],
+          apiKeys: { tavily: 'tv-key', exa: 'ex-key', deepseek: 'ds-key' },
+          parallelMaxEngines: 2,
+          resultLimit: 1,
+        }) as any,
+      ),
+      { query: 'deepseek v4.1 flash 1214' },
+      createContext(),
+      'call_fallback_limit',
+    )
+
+    expect(payload.escalation).toMatchObject({ triggered: true, engine: 'deepseek' })
+    expect(payload.hits).toHaveLength(1)
+    expect(payload.hits[0].url).toBe('https://example.com/d1')
+  })
+
+  test('旧代际探测完成不能清掉新一代半开探测锁和冷却状态', async () => {
+    let now = 3_000_000
+    jest.spyOn(Date, 'now').mockImplementation(() => now)
+    const config = createConfig({ engines: ['tavily'], apiKeys: { tavily: 'tv-key' } })
+
+    global.fetch = jest.fn(async () => new Response('boom', { status: 500 })) as any
+    for (const callId of ['gen_seed_1', 'gen_seed_2']) {
+      await runSearch(new WebSearchToolHandler(config as any), { query: 'q' }, createContext(), callId)
+    }
+    now += 6_000
+
+    let oldProbeStarted!: () => void
+    const oldProbeStartedPromise = new Promise<void>((resolve) => {
+      oldProbeStarted = resolve
+    })
+    let resolveOldProbe!: (response: Response) => void
+    global.fetch = jest.fn(async () => {
+      oldProbeStarted()
+      return await new Promise<Response>((resolve) => {
+        resolveOldProbe = resolve
+      })
+    }) as any
+    const oldProbePromise = runSearch(
+      new WebSearchToolHandler(config as any),
+      { query: 'old' },
+      createContext(),
+      'old_gen_probe',
+    )
+    await oldProbeStartedPromise
+
+    // 进程级重置后旧请求仍在途；随后新一代重新积累冷却并占用半开探测锁
+    getEngineBackoff().reset()
+    global.fetch = jest.fn(async () => new Response('boom', { status: 500 })) as any
+    for (const callId of ['gen2_seed_1', 'gen2_seed_2']) {
+      await runSearch(new WebSearchToolHandler(config as any), { query: 'q' }, createContext(), callId)
+    }
+    now += 6_000
+
+    let newProbeStarted!: () => void
+    const newProbeStartedPromise = new Promise<void>((resolve) => {
+      newProbeStarted = resolve
+    })
+    let resolveNewProbe!: (response: Response) => void
+    global.fetch = jest.fn(async () => {
+      newProbeStarted()
+      return await new Promise<Response>((resolve) => {
+        resolveNewProbe = resolve
+      })
+    }) as any
+    const newProbePromise = runSearch(
+      new WebSearchToolHandler(config as any),
+      { query: 'new' },
+      createContext(),
+      'new_gen_probe',
+    )
+    await newProbeStartedPromise
+
+    resolveOldProbe(tavilyBody([{ title: 'Old hit', url: 'https://example.com/old', content: 'ok' }]))
+    const oldResult = await oldProbePromise
+    expect(oldResult.payload.retrievalOutcome.status).toBe('success')
+
+    const followupFetch = jest.fn(async () =>
+      tavilyBody([{ title: 'Followup hit', url: 'https://example.com/followup', content: 'ok' }]))
+    global.fetch = followupFetch as any
+    const followupPromise = runSearch(
+      new WebSearchToolHandler(config as any),
+      { query: 'followup' },
+      createContext(),
+      'new_gen_followup',
+    )
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(followupFetch).not.toHaveBeenCalled()
+
+    resolveNewProbe(tavilyBody([{ title: 'New hit', url: 'https://example.com/new', content: 'ok' }]))
+    const [newResult, followupResult] = await Promise.all([newProbePromise, followupPromise])
+    expect(newResult.payload.retrievalOutcome.status).toBe('success')
+    expect(followupResult.payload.retrievalOutcome.status).toBe('success')
+    expect(followupFetch).toHaveBeenCalledTimes(1)
+  })
+
+  test('同代际先发出的普通请求成功不能结束在途半开探测或提前唤醒等待者', async () => {
+    let now = 4_000_000
+    jest.spyOn(Date, 'now').mockImplementation(() => now)
+    const config = createConfig({ engines: ['tavily'], apiKeys: { tavily: 'tv-key' } })
+
+    let resolveNormal!: (response: Response) => void
+    let markNormalStarted!: () => void
+    const normalStarted = new Promise<void>((resolve) => {
+      markNormalStarted = resolve
+    })
+    let resolveProbe!: (response: Response) => void
+    let markProbeStarted!: () => void
+    const probeStarted = new Promise<void>((resolve) => {
+      markProbeStarted = resolve
+    })
+    let fetchCalls = 0
+    global.fetch = jest.fn(async () => {
+      fetchCalls += 1
+      if (fetchCalls === 1) {
+        markNormalStarted()
+        return await new Promise<Response>((resolve) => {
+          resolveNormal = resolve
+        })
+      }
+      if (fetchCalls <= 3) return new Response('boom', { status: 500 })
+      if (fetchCalls === 4) {
+        markProbeStarted()
+        return await new Promise<Response>((resolve) => {
+          resolveProbe = resolve
+        })
+      }
+      return tavilyBody([{ title: 'Sibling hit', url: 'https://example.com/sibling', content: 'ok' }])
+    }) as any
+
+    const normalPromise = runSearch(
+      new WebSearchToolHandler(config as any),
+      { query: 'normal' },
+      createContext(),
+      'call_normal_before_probe',
+    )
+    await normalStarted
+
+    for (const callId of ['call_probe_seed_1', 'call_probe_seed_2']) {
+      await runSearch(new WebSearchToolHandler(config as any), { query: 'q' }, createContext(), callId)
+    }
+    now += 6_000
+
+    const probePromise = runSearch(
+      new WebSearchToolHandler(config as any),
+      { query: 'probe' },
+      createContext(),
+      'call_probe_owner',
+    )
+    await probeStarted
+
+    let siblingSettled = false
+    const siblingPromise = runSearch(
+      new WebSearchToolHandler(config as any),
+      { query: 'sibling' },
+      createContext(),
+      'call_sibling_waiter',
+    ).then((result) => {
+      siblingSettled = true
+      return result
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(siblingSettled).toBe(false)
+
+    resolveNormal(tavilyBody([{ title: 'Old normal hit', url: 'https://example.com/normal', content: 'ok' }]))
+    const normalResult = await normalPromise
+    expect(normalResult.payload.retrievalOutcome.status).toBe('success')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(siblingSettled).toBe(false)
+    expect(fetchCalls).toBe(4)
+
+    const key = buildEngineBackoffKey({ engine: 'tavily', apiKey: 'tv-key', connectionId: 100 })
+    expect(getEngineBackoff().isProbeInFlight(key)).toBe(true)
+
+    resolveProbe(new Response('boom', { status: 500 }))
+    const [probeResult, siblingResult] = await Promise.all([probePromise, siblingPromise])
+    expect(probeResult.payload.retrievalOutcome.status).toBe('failed')
+    expect(siblingResult.payload.retrievalOutcome.reason).toBe('all_sources_cooling_down')
+    expect(siblingResult.payload.retrievalOutcome.retryAfterMs).toBeGreaterThan(0)
+    expect(fetchCalls).toBe(4)
+  })
+
+  test('同一引擎多任务在探针中混合成败时按整组结算，不留下顺序相关的失败计数', async () => {
+    let now = 5_000_000
+    jest.spyOn(Date, 'now').mockImplementation(() => now)
+    const seedConfig = createConfig({ engines: ['tavily'], apiKeys: { tavily: 'tv-key' } })
+    global.fetch = jest.fn(async () => new Response('boom', { status: 500 })) as any
+    for (const callId of ['multi_seed_1', 'multi_seed_2']) {
+      await runSearch(new WebSearchToolHandler(seedConfig as any), { query: 'q' }, createContext(), callId)
+    }
+    now += 6_000
+
+    const probeConfig = createConfig({
+      engines: ['tavily'],
+      apiKeys: { tavily: 'tv-key' },
+      autoBilingualMode: 'conditional',
+      parallelMaxQueriesPerCall: 2,
+      parallelMaxEngines: 1,
+    })
+    let probeFetchCalls = 0
+    global.fetch = jest.fn(async () => {
+      probeFetchCalls += 1
+      if (probeFetchCalls === 1) {
+        return tavilyBody([{ title: 'First', url: 'https://example.com/first', content: 'ok' }])
+      }
+      return new Response('boom', { status: 500 })
+    }) as any
+
+    const probeResult = await runSearch(
+      new WebSearchToolHandler(probeConfig as any),
+      { query: 'OpenAI release notes' },
+      createContext(),
+      'call_probe_mixed',
+    )
+    expect(probeResult.payload.expandedQueries).toHaveLength(2)
+    expect(probeFetchCalls).toBe(2)
+    expect(probeResult.payload.retrievalOutcome.status).toBe('partial')
+
+    global.fetch = jest.fn(async () => new Response('boom', { status: 500 })) as any
+    await runSearch(
+      new WebSearchToolHandler(seedConfig as any),
+      { query: 'after mixed probe' },
+      createContext(),
+      'call_after_mixed_probe',
+    )
+    const key = buildEngineBackoffKey({ engine: 'tavily', apiKey: 'tv-key', connectionId: 100 })
+    expect(getEngineBackoff().inspect(key).blocked).toBe(false)
+    expect(getEngineBackoff().size()).toBe(1)
+  })
 })
 
 describe('EngineBackoffRegistry', () => {
@@ -597,6 +885,69 @@ describe('EngineBackoffRegistry', () => {
     expect(registry.inspect('b').blocked).toBe(true)
     expect(registry.inspect('c').blocked).toBe(true)
     expect(registry.size()).toBe(2)
+  })
+
+  test('淘汰不会丢弃在途探测，等待者会收到探测结束', async () => {
+    let now = 0
+    const registry = new EngineBackoffRegistry({
+      now: () => now,
+      threshold: 1,
+      baseMs: 1000,
+      maxMs: 8000,
+      maxEntries: 2,
+      minProbeIntervalMs: 0,
+    })
+    registry.recordFailure('probe-key', 'upstream_error')
+    now = 1000
+    expect(registry.inspect('probe-key')).toMatchObject({ blocked: false, probe: true })
+    expect(registry.acquireProbe('probe-key')).toBe(true)
+
+    let resolved = false
+    const waiting = registry.waitForProbe('probe-key').then(() => {
+      resolved = true
+    })
+    registry.recordFailure('b', 'upstream_error')
+    registry.recordFailure('c', 'upstream_error')
+
+    expect(registry.isProbeInFlight('probe-key')).toBe(true)
+    registry.recordFailure('probe-key', 'upstream_error')
+    await waiting
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(resolved).toBe(true)
+    expect(registry.inspect('probe-key').blocked).toBe(true)
+    expect(registry.acquireProbe('probe-key')).toBe(false)
+  })
+
+  test('带代际的普通成功（无 lease）不能替他人的半开探测收尾', async () => {
+    let now = 0
+    const registry = new EngineBackoffRegistry({
+      now: () => now,
+      threshold: 1,
+      baseMs: 1000,
+      maxMs: 8000,
+      minProbeIntervalMs: 0,
+    })
+    registry.recordFailure('k', 'upstream_error')
+    now = 1000
+    const epoch = registry.currentEpoch()
+    const lease = registry.acquireProbeLease('k')
+    expect(lease).not.toBeNull()
+
+    let woke = false
+    const waiting = registry.waitForProbe('k').then(() => {
+      woke = true
+    })
+    registry.recordSuccess('k', { epoch })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(woke).toBe(false)
+    expect(registry.isProbeInFlight('k')).toBe(true)
+    expect(registry.acquireProbe('k')).toBe(false)
+
+    registry.recordSuccess('k', { epoch, lease: lease! })
+    await waiting
+    expect(woke).toBe(true)
+    expect(registry.isProbeInFlight('k')).toBe(false)
+    expect(registry.inspect('k')).toMatchObject({ blocked: false, probe: false })
   })
 })
 

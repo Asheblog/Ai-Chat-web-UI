@@ -214,7 +214,7 @@ describe('tool-loop-context-guard', () => {
         role: 'assistant',
         content: '正在并行检索',
         reasoning_content: 'current turn parallel reasoning',
-        responses_reasoning_items: [{ type: 'reasoning', id: 'rs_cur', encrypted_content: 'enc_cur' }],
+        responses_replay_items: [{ type: 'reasoning', id: 'rs_cur', encrypted_content: 'enc_cur' }],
         tool_calls: toolCalls,
       },
       ...toolResults,
@@ -230,7 +230,7 @@ describe('tool-loop-context-guard', () => {
     const currentAssistant = result.messages.find((m) => m.role === 'assistant' && m.tool_calls?.length === 8)
     expect(currentAssistant).toBeDefined()
     expect(currentAssistant?.reasoning_content).toBe('current turn parallel reasoning')
-    expect(currentAssistant?.responses_reasoning_items).toEqual([
+    expect(currentAssistant?.responses_replay_items).toEqual([
       { type: 'reasoning', id: 'rs_cur', encrypted_content: 'enc_cur' },
     ])
     for (const call of toolCalls) {
@@ -240,6 +240,46 @@ describe('tool-loop-context-guard', () => {
     const hasOldAssistant = result.messages.some((m) => m.tool_calls?.some((c: any) => c.id === 'call_old'))
     const hasOldTool = result.messages.some((m) => m.tool_call_id === 'call_old')
     expect(hasOldAssistant).toBe(hasOldTool)
+  })
+
+  it('drops a legacy parallel functions group as a unit', async () => {
+    const messages = [
+      { role: 'assistant', content: 'word '.repeat(200), function_call: { name: 'first', arguments: '{}' } },
+      { role: 'assistant', content: '', function_call: { name: 'second', arguments: '{}' } },
+      { role: 'function', name: 'first', content: 'first result' },
+      { role: 'function', name: 'second', content: 'second result' },
+      { role: 'user', content: 'word '.repeat(217) },
+      { role: 'assistant', content: 'ok' },
+      { role: 'user', content: 'continue' },
+    ]
+
+    const result = await guardToolLoopMessages({ messages, contextLimit: 256, mode: 'aggressive' })
+
+    expect(result.messages).toEqual(messages.slice(4))
+  })
+
+  it('can fit successive active tool rounds by dropping the oldest complete groups', async () => {
+    const currentUser = { role: 'user', content: '比较搜索结果' }
+    const rounds = Array.from({ length: 10 }, (_, i) => [
+      {
+        role: 'assistant',
+        content: '',
+        reasoning_content: 'round ' + i,
+        tool_calls: [{ id: 'call_' + i, type: 'function', function: { name: 'web_search', arguments: '{}' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_' + i, content: 'word '.repeat(45) },
+    ])
+
+    const result = await guardToolLoopMessages({
+      messages: [currentUser, ...rounds.flat()], contextLimit: 256, mode: 'aggressive',
+    })
+
+    expect(result.afterTokens).toBeLessThanOrEqual(result.targetTokens)
+    expect(result.messages[0]).toEqual(currentUser)
+    expect(result.messages.slice(-4)).toEqual(rounds.slice(-2).flat())
+    const retainedCalls = result.messages.flatMap((msg) => msg.tool_calls?.map((call: { id: string }) => call.id) ?? [])
+    const retainedOutputs = result.messages.filter((msg) => msg.role === 'tool').map((msg) => msg.tool_call_id)
+    expect(retainedOutputs).toEqual(retainedCalls)
   })
 
   it('drops older parallel tool-call groups atomically in Step 4', async () => {

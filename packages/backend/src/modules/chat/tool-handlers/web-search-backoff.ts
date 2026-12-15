@@ -43,36 +43,39 @@ const DEFAULT_OPTIONS: Required<EngineBackoffOptions> = {
   minProbeIntervalMs: 2_000,
 }
 
+export interface ProbeLease {
+  readonly key: string
+  readonly epoch: number
+  readonly probeId: number
+}
+
+interface ActiveProbe {
+  id: number
+  promise: Promise<void>
+  resolve: () => void
+}
+
 interface BackoffEntry {
   failures: number
   retryAt: number
-  probeInFlight: boolean
-  probePromise?: Promise<void>
-  resolveProbe?: () => void
+  activeProbe: ActiveProbe | null
   lastProbeAt: number | null
   lastUsedAt: number
 }
 
-const startProbe = (entry: BackoffEntry): void => {
-  entry.probeInFlight = true
-  if (!entry.probePromise) {
-    entry.probePromise = new Promise<void>((resolve) => {
-      entry.resolveProbe = resolve
-    })
-  }
-}
-
-const finishProbe = (entry: BackoffEntry): void => {
-  entry.probeInFlight = false
-  const resolve = entry.resolveProbe
-  entry.probePromise = undefined
-  entry.resolveProbe = undefined
-  resolve?.()
+const finishProbe = (entry: BackoffEntry, probeId?: number): void => {
+  const active = entry.activeProbe
+  if (!active) return
+  if (probeId !== undefined && active.id !== probeId) return
+  entry.activeProbe = null
+  active.resolve()
 }
 
 export class EngineBackoffRegistry {
   private readonly options: Required<EngineBackoffOptions>
   private readonly entries = new Map<string, BackoffEntry>()
+  private epoch = 0
+  private nextProbeId = 0
 
   constructor(options: EngineBackoffOptions = {}) {
     this.options = { ...DEFAULT_OPTIONS, ...options }
@@ -94,32 +97,38 @@ export class EngineBackoffRegistry {
    * allowCooling 用于「所有引擎都在冷却」时的一次受控提前探测，
    * 它同样受单飞与最小间隔约束，不会让每次请求都绕过退避。
    */
+  currentEpoch(): number {
+    return this.epoch
+  }
+
+  acquireProbeLease(key: string, options: { allowCooling?: boolean } = {}): ProbeLease | null {
+    const entry = this.entries.get(key)
+    if (!entry || entry.failures < this.options.threshold) return null
+    if (entry.activeProbe) return null
+    const now = this.options.now()
+    if (now < entry.retryAt) {
+      if (!options.allowCooling) return null
+      if (entry.lastProbeAt !== null && now - entry.lastProbeAt < this.options.minProbeIntervalMs) return null
+    }
+    const probe = this.startProbe(entry)
+    entry.lastProbeAt = now
+    return { key, epoch: this.epoch, probeId: probe.id }
+  }
+
   acquireProbe(key: string, options: { allowCooling?: boolean } = {}): boolean {
     const entry = this.entries.get(key)
-    if (!entry) return true
-    if (entry.failures < this.options.threshold) return true
-    if (entry.probeInFlight) return false
-    const now = this.options.now()
-    if (now >= entry.retryAt) {
-      startProbe(entry)
-      entry.lastProbeAt = now
-      return true
-    }
-    if (!options.allowCooling) return false
-    if (entry.lastProbeAt !== null && now - entry.lastProbeAt < this.options.minProbeIntervalMs) return false
-    startProbe(entry)
-    entry.lastProbeAt = now
-    return true
+    if (!entry || entry.failures < this.options.threshold) return true
+    return this.acquireProbeLease(key, options) !== null
   }
 
   isProbeInFlight(key: string): boolean {
-    return Boolean(this.entries.get(key)?.probeInFlight)
+    return Boolean(this.entries.get(key)?.activeProbe)
   }
 
   async waitForProbe(key: string, signal?: AbortSignal): Promise<void> {
     const entry = this.entries.get(key)
-    const promise = entry?.probePromise
-    if (!entry?.probeInFlight || !promise || signal?.aborted) return
+    const promise = entry?.activeProbe?.promise
+    if (!promise || signal?.aborted) return
     await new Promise<void>((resolve) => {
       let settled = false
       const finish = () => {
@@ -134,34 +143,52 @@ export class EngineBackoffRegistry {
     })
   }
 
-  releaseProbe(key: string): void {
+  releaseProbe(key: string, options: { lease?: ProbeLease; epoch?: number } = {}): void {
+    if (options.epoch !== undefined && options.epoch !== this.epoch) return
+    if (options.lease && options.lease.epoch !== this.epoch) return
     const entry = this.entries.get(key)
-    if (entry) finishProbe(entry)
+    if (!entry) return
+    finishProbe(entry, options.lease?.probeId)
   }
 
-  recordSuccess(key: string): void {
+  recordSuccess(key: string, options: { lease?: ProbeLease; epoch?: number } = {}): void {
+    if (options.epoch !== undefined && options.epoch !== this.epoch) return
+    if (options.lease && options.lease.epoch !== this.epoch) return
     const entry = this.entries.get(key)
-    if (entry) finishProbe(entry)
+    // 同代际的普通请求（无 lease）可能早于当前半开探测发出；它的结果不能替探测解锁或清空冷却。
+    if (entry?.activeProbe && !options.lease && options.epoch !== undefined) return
+    if (options.lease && entry?.activeProbe?.id !== options.lease.probeId) return
+    if (entry) finishProbe(entry, options.lease?.probeId)
     this.entries.delete(key)
   }
 
   recordFailure(
     key: string,
     kind: WebSearchTaskFailureKind,
-    options: { retryAfterMs?: number } = {},
+    options: { retryAfterMs?: number; lease?: ProbeLease; epoch?: number } = {},
   ): void {
+    const { lease, epoch } = options
+    if (epoch !== undefined && epoch !== this.epoch) return
+    if (lease && lease.epoch !== this.epoch) return
+    const existing = this.entries.get(key)
+    if (existing?.activeProbe && !lease && epoch !== undefined) return
     if (!RETRYABLE_WEB_SEARCH_FAILURE_KINDS.has(kind)) {
       // 不可重试失败不推进冷却，但必须释放已占用的半开探测锁：
       // 调用方会同步清空自己持有的探测键，锁留在这里就再也没人释放，引擎会永久锁死。
-      const existing = this.entries.get(key)
-      if (existing) finishProbe(existing)
+      if (!existing) return
+      if (lease) {
+        finishProbe(existing, lease.probeId)
+        return
+      }
+      if (epoch === undefined) finishProbe(existing)
       return
     }
     const now = this.options.now()
-    const entry = this.entries.get(key) ?? {
+    if (lease && existing?.activeProbe?.id !== lease.probeId) return
+    const entry = existing ?? {
       failures: 0,
       retryAt: 0,
-      probeInFlight: false,
+      activeProbe: null,
       lastProbeAt: null,
       lastUsedAt: now,
     }
@@ -177,7 +204,8 @@ export class EngineBackoffRegistry {
     const delay = Math.min(this.options.maxMs, Math.max(exponential, hinted))
     entry.retryAt = now + delay
     this.entries.set(key, entry)
-    finishProbe(entry)
+    if (lease) finishProbe(entry, lease.probeId)
+    else if (epoch === undefined) finishProbe(entry)
     this.evictOverflow()
   }
 
@@ -186,10 +214,21 @@ export class EngineBackoffRegistry {
   }
 
   reset(): void {
+    this.epoch += 1
     for (const entry of this.entries.values()) {
       finishProbe(entry)
     }
     this.entries.clear()
+  }
+
+  private startProbe(entry: BackoffEntry): ActiveProbe {
+    let resolve!: () => void
+    const promise = new Promise<void>((done) => {
+      resolve = done
+    })
+    const probe: ActiveProbe = { id: ++this.nextProbeId, promise, resolve }
+    entry.activeProbe = probe
+    return probe
   }
 
   private evictOverflow(): void {
@@ -197,6 +236,8 @@ export class EngineBackoffRegistry {
     let oldestKey: string | null = null
     let oldestAt = Number.POSITIVE_INFINITY
     for (const [key, entry] of this.entries) {
+      // 在途探测有等待者持有 promise；淘汰它会让等待者失去唤醒源且破坏单飞
+      if (entry.activeProbe) continue
       if (entry.lastUsedAt < oldestAt) {
         oldestAt = entry.lastUsedAt
         oldestKey = key
@@ -244,5 +285,5 @@ export const getEngineBackoff = (): EngineBackoffRegistry => registry
 
 /** 测试与进程级重置：清空所有引擎的退避状态。 */
 export const resetWebSearchBackoff = (): void => {
-  registry = new EngineBackoffRegistry()
+  registry.reset()
 }
