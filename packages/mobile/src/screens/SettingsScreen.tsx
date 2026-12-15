@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   Keyboard,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -419,13 +420,15 @@ export function SettingsScreen({
             title="新对话默认联网搜索"
             value={preferences.defaultWebSearchEnabled}
           />
-          <SwitchRow
-            onValueChange={(next) => onUpdatePreferences({ autoCheckUpdates: next })}
-            subtitle="启动时向 GitHub Releases 检查新版本，发现更新时自动提示升级"
-            theme={theme}
-            title="启动时自动检查更新"
-            value={preferences.autoCheckUpdates}
-          />
+          {Platform.OS === "android" ? (
+            <SwitchRow
+              onValueChange={(next) => onUpdatePreferences({ autoCheckUpdates: next })}
+              subtitle="启动时向 GitHub Releases 检查新版本，发现更新时自动提示升级"
+              theme={theme}
+              title="启动时自动检查更新"
+              value={preferences.autoCheckUpdates}
+            />
+          ) : null}
         </View>
 
         <View style={styles.section}>

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
 
+let mockPlatformOS = "android";
+
 vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react")>();
   return {
@@ -25,7 +27,11 @@ vi.mock("react-native", () => ({
   Keyboard: { dismiss: vi.fn() },
   KeyboardAvoidingView: () => null,
   Modal: () => null,
-  Platform: { OS: "android" },
+  Platform: {
+    get OS() {
+      return mockPlatformOS;
+    },
+  },
   Pressable: () => null,
   ScrollView: () => null,
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
@@ -290,5 +296,34 @@ describe("SettingsScreen 默认展开思维链开关", () => {
     expect(checkButton).toBeDefined();
     checkButton?.props.onPress();
     expect(onCheckForUpdates).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("SettingsScreen 非 Android 的在线更新入口", () => {
+  it("iOS 不显示无效果的自动检查开关，但保留手动检查入口", () => {
+    mockPlatformOS = "ios";
+    const tree = SettingsScreen({
+      apiClient: {} as MobileApiClient,
+      user: { id: 1, username: "alice", role: "USER", status: "ACTIVE" },
+      activeServer: null,
+      preferences: makePreferences({ autoCheckUpdates: true }),
+      onUpdatePreferences: vi.fn(),
+      onOpenServers: vi.fn(),
+      onLogout: vi.fn(),
+      onBack: vi.fn(),
+      isLoggingOut: false,
+      onCheckForUpdates: vi.fn(),
+    });
+    const switchRows: Array<ReactElement<any>> = [];
+    const buttons: Array<ReactElement<any>> = [];
+    walkElements(tree, (el) => {
+      if (el.type === SwitchRow) switchRows.push(el);
+      if (el.type === Button) buttons.push(el);
+    });
+    expect(
+      switchRows.some((el) => el.props.title === "启动时自动检查更新"),
+    ).toBe(false);
+    expect(buttons.some((el) => el.props.label === "检查更新")).toBe(true);
+    mockPlatformOS = "android";
   });
 });

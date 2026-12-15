@@ -11,7 +11,7 @@ import {
 
 import {
   loadMobileUpdateState,
-  saveMobileUpdateState,
+  mutateMobileUpdateState,
 } from "../storage/update-state-storage";
 
 export type MobileUpdateCheckResponse =
@@ -52,7 +52,7 @@ export function mapMobilePlatform(os: string): ClientUpdatePlatform | null {
   return null;
 }
 
-let inFlightNetworkCheck: Promise<ClientUpdateCheckResult> | null = null;
+const inFlightNetworkChecks = new Map<string, Promise<ClientUpdateCheckResult>>();
 let lastResult: ClientUpdateCheckResult | null = null;
 
 function runNetworkCheck(
@@ -61,7 +61,9 @@ function runNetworkCheck(
   now: () => Date,
   currentVersion: string,
 ): Promise<ClientUpdateCheckResult> {
-  if (inFlightNetworkCheck) return inFlightNetworkCheck;
+  const checkKey = `${mappedPlatform}\u0000${currentVersion}\u0000${options.apiUrl ?? ""}\u0000${options.timeoutMs ?? ""}`;
+  const existing = inFlightNetworkChecks.get(checkKey);
+  if (existing) return existing;
   const task = checkLatestClientUpdate({
     currentVersion,
     platform: mappedPlatform,
@@ -70,11 +72,11 @@ function runNetworkCheck(
     timeoutMs: options.timeoutMs,
     now,
   }).finally(() => {
-    if (inFlightNetworkCheck === task) {
-      inFlightNetworkCheck = null;
+    if (inFlightNetworkChecks.get(checkKey) === task) {
+      inFlightNetworkChecks.delete(checkKey);
     }
   });
-  inFlightNetworkCheck = task;
+  inFlightNetworkChecks.set(checkKey, task);
   return task;
 }
 
@@ -142,10 +144,10 @@ export async function checkMobileClientUpdate(
 
   let skippedVersion = state.skippedVersion;
   if (result.status !== "error") {
-    const saved = await saveMobileUpdateState({
+    const saved = await mutateMobileUpdateState((current) => ({
       lastCheckedAt: result.checkedAt,
-      skippedVersion,
-    }).catch(() => null);
+      skippedVersion: current.skippedVersion,
+    })).catch(() => null);
     if (saved) {
       skippedVersion = saved.skippedVersion;
     }
@@ -162,15 +164,14 @@ export async function checkMobileClientUpdate(
 export async function skipMobileUpdateVersion(
   version: string | null,
 ): Promise<{ lastCheckedAt: string | null; skippedVersion: string | null }> {
-  const current = await loadMobileUpdateState();
   const normalized =
     typeof version === "string" && version.trim()
       ? version.trim().replace(/^v/i, "")
       : null;
-  return saveMobileUpdateState({
+  return mutateMobileUpdateState((current) => ({
     lastCheckedAt: current.lastCheckedAt,
     skippedVersion: normalized,
-  });
+  }));
 }
 
 export async function openMobileUpdateUrl(url: string | null | undefined): Promise<boolean> {
@@ -185,6 +186,6 @@ export async function openMobileUpdateUrl(url: string | null | undefined): Promi
 
 /** 仅测试使用：重置单飞缓存。 */
 export function resetMobileUpdateCacheForTest(): void {
-  inFlightNetworkCheck = null;
+  inFlightNetworkChecks.clear();
   lastResult = null;
 }

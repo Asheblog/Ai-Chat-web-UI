@@ -173,6 +173,115 @@ describe("mobile client-update", () => {
     expect(await openMobileUpdateUrl("javascript:alert(1)")).toBe(false);
     expect(openMock).toHaveBeenCalledTimes(1);
   });
+
+  it("manual check still runs when automatic checks are disabled", async () => {
+    const fetchFn = vi.fn(async () =>
+      new Response(JSON.stringify(makeAndroidRelease("2.4.0")), { status: 200 }),
+    ) as unknown as typeof fetch;
+
+    const result = await checkMobileClientUpdate({
+      manual: true,
+      autoCheckEnabled: false,
+      platform: "android",
+      currentVersion: "2.3.0",
+      fetchFn,
+      now: () => new Date("2026-12-15T10:00:00.000Z"),
+    });
+
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(result.checked).toBe(true);
+  });
+
+  it("preserves a concurrent skipped version when an in-flight check finishes", async () => {
+    const pendingResponse = Promise.withResolvers<Response>();
+    const fetchFn = vi.fn(() => pendingResponse.promise) as unknown as typeof fetch;
+
+    const checkPromise = checkMobileClientUpdate({
+      manual: false,
+      autoCheckEnabled: true,
+      platform: "android",
+      currentVersion: "2.3.0",
+      fetchFn,
+      now: () => new Date("2026-12-15T10:00:00.000Z"),
+    });
+    await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
+
+    expect((await skipMobileUpdateVersion("v2.4.0")).skippedVersion).toBe("2.4.0");
+    pendingResponse.resolve(
+      new Response(JSON.stringify(makeAndroidRelease("2.4.0")), { status: 200 }),
+    );
+
+    const result = await checkPromise;
+    expect(result.checked).toBe(true);
+    if (result.checked) {
+      expect(result.shouldPrompt).toBe(false);
+      expect(result.skippedVersion).toBe("2.4.0");
+    }
+    expect(await loadMobileUpdateState()).toEqual({
+      lastCheckedAt: "2026-12-15T10:00:00.000Z",
+      skippedVersion: "2.4.0",
+    });
+  });
+
+  it("does not share an in-flight Android result with an iOS manual check", async () => {
+    const release = makeAndroidRelease("2.4.0");
+    release.assets.push({
+      name: "aichat-mobile-2.4.0-ios-unsigned.ipa",
+      browser_download_url:
+        "https://github.com/Asheblog/Ai-Chat-web-UI/releases/download/v2.4.0/aichat-mobile-2.4.0-ios-unsigned.ipa",
+      size: 70_000_000,
+    });
+    const pendingAndroid = Promise.withResolvers<Response>();
+    const fetchAndroid = vi.fn(() => pendingAndroid.promise) as unknown as typeof fetch;
+    const fetchIos = vi.fn(async () =>
+      new Response(JSON.stringify(release), { status: 200 }),
+    ) as unknown as typeof fetch;
+
+    const androidPromise = checkMobileClientUpdate({
+      manual: false,
+      autoCheckEnabled: true,
+      platform: "android",
+      currentVersion: "2.3.0",
+      fetchFn: fetchAndroid,
+      now: () => new Date("2026-12-15T10:00:00.000Z"),
+    });
+    await vi.waitFor(() => expect(fetchAndroid).toHaveBeenCalledTimes(1));
+
+    let iosResult: Awaited<ReturnType<typeof checkMobileClientUpdate>> | undefined;
+    const iosPromise = checkMobileClientUpdate({
+      manual: true,
+      platform: "ios",
+      currentVersion: "2.3.0",
+      fetchFn: fetchIos,
+      now: () => new Date("2026-12-15T10:00:00.000Z"),
+    });
+    void iosPromise.then((value) => {
+      iosResult = value;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const completedBeforeAndroid = iosResult;
+
+    pendingAndroid.resolve(
+      new Response(JSON.stringify(release), { status: 200 }),
+    );
+    const [androidResult, resolvedIosResult] = await Promise.all([
+      androidPromise,
+      iosPromise,
+    ]);
+
+    expect(fetchIos).toHaveBeenCalledTimes(1);
+    expect(completedBeforeAndroid?.checked).toBe(true);
+    expect(androidResult.checked).toBe(true);
+    expect(resolvedIosResult.checked).toBe(true);
+    if (androidResult.checked && androidResult.result.status === "update-available") {
+      expect(androidResult.result.update.assetName).toBe("aichat-mobile-2.4.0-android.apk");
+    }
+    if (resolvedIosResult.checked && resolvedIosResult.result.status === "update-available") {
+      expect(resolvedIosResult.result.update.assetName).toBe(
+        "aichat-mobile-2.4.0-ios-unsigned.ipa",
+      );
+    }
+  });
 });
 
 // Ensure `checkLatestClientUpdate` import is exercised in type-check and behavior

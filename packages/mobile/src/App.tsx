@@ -116,6 +116,8 @@ function MobileRoot() {
   const [updateSheetVisible, setUpdateSheetVisible] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [preferencesLoaded, setPreferencesLoaded] = useState(false);
+  const updateCheckRequestRef = useRef(0);
 
   const [profiles, setProfiles] = useState<ServerProfile[]>([]);
   const profilesRef = useRef<ServerProfile[]>([]);
@@ -389,6 +391,7 @@ function MobileRoot() {
         if (!mounted) return;
 
         preferencesRef.current = prefs;
+        setPreferencesLoaded(true);
         setPreferences(prefs);
         setThemeMode(prefs.themeMode);
         setSyncServerBrand(prefs.syncServerBrand);
@@ -404,9 +407,11 @@ function MobileRoot() {
               if (response.checked) {
                 setUpdateResult(response.result);
                 if (response.result.status === "update-available") {
-                  setAvailableUpdate(response.result.update);
-                  setUpdateBannerDismissed(false);
-                  if (response.shouldPrompt) {
+                  const current = preferencesRef.current;
+                  const visible = current.autoCheckUpdates && response.shouldPrompt;
+                  setAvailableUpdate(visible ? response.result.update : null);
+                  setUpdateBannerDismissed(!visible);
+                  if (visible) {
                     setUpdateSheetVisible(true);
                   }
                 } else {
@@ -414,7 +419,11 @@ function MobileRoot() {
                 }
               } else if (response.lastResult) {
                 setUpdateResult(response.lastResult);
-                if (response.lastResult.status === "update-available") {
+                if (
+                  preferencesRef.current.autoCheckUpdates &&
+                  response.lastResult.status === "update-available" &&
+                  response.skippedVersion !== response.lastResult.update.latestVersion
+                ) {
                   setAvailableUpdate(response.lastResult.update);
                 }
               }
@@ -596,7 +605,7 @@ function MobileRoot() {
   );
 
   useEffect(() => {
-    if (Platform.OS !== "android") return;
+    if (Platform.OS !== "android" || !preferencesLoaded) return;
     let cancelled = false;
     let prevState: AppStateStatus = AppState.currentState;
     const subscription = AppState.addEventListener("change", (nextState) => {
@@ -612,8 +621,11 @@ function MobileRoot() {
             if (response.checked) {
               setUpdateResult(response.result);
               if (response.result.status === "update-available") {
-                setAvailableUpdate(response.result.update);
-                if (response.shouldPrompt) {
+                const visible =
+                  preferencesRef.current.autoCheckUpdates && response.shouldPrompt;
+                setAvailableUpdate(visible ? response.result.update : null);
+                setUpdateBannerDismissed(!visible);
+                if (visible) {
                   setUpdateSheetVisible(true);
                 }
               } else {
@@ -628,9 +640,10 @@ function MobileRoot() {
       cancelled = true;
       subscription.remove();
     };
-  }, []);
+  }, [preferencesLoaded]);
 
   const handleCheckForUpdates = useCallback(async () => {
+    const requestId = ++updateCheckRequestRef.current;
     setIsCheckingUpdate(true);
     setUpdateSheetVisible(true);
     try {
@@ -638,6 +651,7 @@ function MobileRoot() {
         manual: true,
         autoCheckEnabled: preferencesRef.current.autoCheckUpdates,
       });
+      if (requestId !== updateCheckRequestRef.current) return;
       if (response.checked) {
         setUpdateResult(response.result);
         if (response.result.status === "update-available") {
@@ -665,6 +679,7 @@ function MobileRoot() {
         });
       }
     } catch (error) {
+      if (requestId !== updateCheckRequestRef.current) return;
       setUpdateResult({
         status: "error",
         checkedAt: new Date().toISOString(),
@@ -674,12 +689,15 @@ function MobileRoot() {
         releaseUrl: "https://github.com/Asheblog/Ai-Chat-web-UI/releases/latest",
       });
     } finally {
-      setIsCheckingUpdate(false);
+      if (requestId === updateCheckRequestRef.current) {
+        setIsCheckingUpdate(false);
+      }
     }
   }, [mobileAppVersion]);
 
   const handleSkipUpdateVersion = useCallback((version: string) => {
     setUpdateBannerDismissed(true);
+    setAvailableUpdate((prev) => (prev?.latestVersion === version ? null : prev));
     void skipMobileUpdateVersion(version).catch(() => undefined);
   }, []);
 

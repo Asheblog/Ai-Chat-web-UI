@@ -162,6 +162,7 @@ vi.mock("./update/client-update", () => ({
 import App from "./App";
 import { ServerManagerSheet } from "./components/sheets/ServerManagerSheet";
 import { UpdatePromptSheet } from "./components/sheets/UpdatePromptSheet";
+import { WorkspaceScreen } from "./screens/WorkspaceScreen";
 import { saveServerProfilesState } from "./storage/server-profiles";
 import type { MobilePreferences, ServerProfile } from "./types/mobile";
 
@@ -204,6 +205,43 @@ function render() {
   return {
     screen: screen as ReactElement<Record<string, unknown>>,
     updateSheet: updateSheet.props as Parameters<typeof UpdatePromptSheet>[0],
+  };
+}
+
+function resumeApp() {
+  for (const listener of appStateListeners) {
+    listener("background");
+    listener("active");
+  }
+}
+
+function makeUpdateResponse(
+  version = "2.4.0",
+  options: { shouldPrompt?: boolean; skippedVersion?: string | null } = {},
+) {
+  return {
+    checked: true as const,
+    result: {
+      status: "update-available" as const,
+      checkedAt: "2026-12-15T10:00:00.000Z",
+      currentVersion: "2.3.0",
+      update: {
+        currentVersion: "2.3.0",
+        latestVersion: version,
+        tagName: `v${version}`,
+        releaseName: `AIChat v${version}`,
+        publishedAt: "2026-12-15T06:00:00Z",
+        releaseNotes: "- Android 客户端在线更新",
+        releaseUrl: `https://github.com/Asheblog/Ai-Chat-web-UI/releases/tag/v${version}`,
+        downloadUrl:
+          `https://github.com/Asheblog/Ai-Chat-web-UI/releases/download/v${version}/aichat-mobile-${version}-android.apk`,
+        assetName: `aichat-mobile-${version}-android.apk`,
+        assetSize: 64_500_000,
+        checksumUrl: null,
+      },
+    },
+    skippedVersion: options.skippedVersion ?? null,
+    shouldPrompt: options.shouldPrompt ?? true,
   };
 }
 
@@ -298,6 +336,95 @@ describe("App Android 在线更新检测与升级提示", () => {
     render();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(checkMobileClientUpdate).not.toHaveBeenCalled();
+  });
+
+  it("偏好尚未加载时，回到前台不会用默认开启值提前触发自动检查", async () => {
+    const prefsPending = Promise.withResolvers<MobilePreferences>();
+    loadMobilePreferences.mockReturnValueOnce(prefsPending.promise);
+    render();
+    resumeApp();
+    expect(checkMobileClientUpdate).not.toHaveBeenCalled();
+
+    prefsPending.resolve(makePrefs({ autoCheckUpdates: false }));
+    await vi.waitFor(() => {
+      expect(checkMobileClientUpdate).toHaveBeenCalledWith({
+        manual: false,
+        autoCheckEnabled: false,
+      });
+    });
+  });
+
+  it("已跳过的版本在启动检查后不再显示更新横幅或弹层", async () => {
+    checkMobileClientUpdate.mockResolvedValueOnce(
+      makeUpdateResponse("2.4.0", { shouldPrompt: false, skippedVersion: "2.4.0" }),
+    );
+    render();
+    await vi.waitFor(() => {
+      expect(render().screen.type).toBe(WorkspaceScreen);
+      expect(render().updateSheet.result?.status).toBe("update-available");
+    });
+
+    const { screen, updateSheet } = render();
+    expect(screen.props.availableUpdate).toBeNull();
+    expect(updateSheet.visible).toBe(false);
+  });
+
+  it("在途自动检查返回时若用户已关闭自动检查，不再展示更新，但仍允许手动检查", async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof makeUpdateResponse>>();
+    checkMobileClientUpdate.mockReturnValueOnce(pending.promise);
+    render();
+    await vi.waitFor(() => expect(render().screen.type).toBe(WorkspaceScreen));
+
+    const workspace = render().screen.props as {
+      onUpdatePreferences: (patch: Partial<MobilePreferences>) => void;
+      onCheckForUpdates: () => void;
+    };
+    workspace.onUpdatePreferences({ autoCheckUpdates: false });
+    pending.resolve(makeUpdateResponse("2.4.0"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(render().screen.props.availableUpdate ?? null).toBeNull();
+    expect(render().updateSheet.visible).toBe(false);
+
+    checkMobileClientUpdate.mockResolvedValueOnce(makeUpdateResponse("2.4.0"));
+    workspace.onCheckForUpdates();
+    await vi.waitFor(() => {
+      expect(checkMobileClientUpdate).toHaveBeenLastCalledWith({
+        manual: true,
+        autoCheckEnabled: false,
+      });
+      expect(render().updateSheet.result?.status).toBe("update-available");
+    });
+  });
+
+  it("回到前台发现新版本时会显示横幅与弹层，即使旧版本横幅曾被关闭", async () => {
+    render();
+    await vi.waitFor(() => {
+      expect(render().screen.props.availableUpdate).toMatchObject({ latestVersion: "2.4.0" });
+    });
+    (render().screen.props as { onDismissUpdateBanner: () => void }).onDismissUpdateBanner();
+    expect(render().screen.props.updateBannerDismissed).toBe(true);
+
+    checkMobileClientUpdate.mockResolvedValueOnce(makeUpdateResponse("2.5.0"));
+    resumeApp();
+    await vi.waitFor(() => {
+      const { screen, updateSheet } = render();
+      expect(screen.props.availableUpdate).toMatchObject({ latestVersion: "2.5.0" });
+      expect(screen.props.updateBannerDismissed).toBe(false);
+      expect(updateSheet.visible).toBe(true);
+    });
+  });
+
+  it("跳过当前版本后清除已发现的更新，后续手动检查仍可重新选择升级", async () => {
+    render();
+    await vi.waitFor(() => {
+      expect(render().updateSheet.visible).toBe(true);
+      expect(render().screen.props.availableUpdate).toMatchObject({ latestVersion: "2.4.0" });
+    });
+    render().updateSheet.onSkipVersion("2.4.0");
+    expect(skipMobileUpdateVersion).toHaveBeenCalledWith("2.4.0");
+    expect(render().screen.props.availableUpdate).toBeNull();
+    expect(render().screen.props.updateBannerDismissed).toBe(true);
   });
 });
 

@@ -532,17 +532,17 @@ export function WorkspaceScreen({
                 },
               ]}
             >
-              <MaterialCommunityIcons
-                color={theme.signalText}
-                name="update"
-                size={16}
-              />
               <Pressable
                 accessibilityLabel={`发现新版本 v${availableUpdate.latestVersion}，点击查看升级`}
                 accessibilityRole="button"
                 onPress={onOpenUpdatePrompt}
-                style={styles.updateBannerPressable}
+                style={styles.errorBanner}
               >
+                <MaterialCommunityIcons
+                  color={theme.signalText}
+                  name="update"
+                  size={16}
+                />
                 <Text style={[styles.errorBannerText, { color: theme.signalText }]}>
                   发现新版本 v{availableUpdate.latestVersion}，点击查看升级
                 </Text>
@@ -787,9 +787,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 18,
     paddingVertical: 4,
-  },
-  updateBannerPressable: {
-    flex: 1,
   },
   bannerAction: {
     alignItems: "center",

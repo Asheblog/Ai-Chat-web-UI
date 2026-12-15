@@ -37,16 +37,12 @@ export function UpdatePromptSheet({
   onOpenUrl?: (url: string | null | undefined) => Promise<boolean>;
 }) {
   const { theme } = useAppTheme();
-
-  const closeSafe = () => {
-    if (checking) return;
-    onClose();
-  };
+  const isAndroid = Platform.OS === "android";
 
   if (checking) {
     return (
       <BottomSheetModal
-        onClose={closeSafe}
+        onClose={onClose}
         subtitle="正在从 GitHub Releases 获取最新正式版本"
         theme={theme}
         title="检查更新"
@@ -65,8 +61,8 @@ export function UpdatePromptSheet({
   if (!result) {
     return (
       <BottomSheetModal
-        onClose={closeSafe}
-        subtitle="获取最新 Android 客户端版本"
+        onClose={onClose}
+        subtitle={isAndroid ? "获取最新 Android 客户端版本" : "获取最新正式发布版本"}
         theme={theme}
         title="检查更新"
         visible={visible}
@@ -91,11 +87,9 @@ export function UpdatePromptSheet({
     const assetLine = update.assetName
       ? [update.assetName, sizeLabel].filter(Boolean).join(" · ")
       : null;
-    const isAndroid = Platform.OS === "android";
-
     return (
       <BottomSheetModal
-        onClose={closeSafe}
+        onClose={onClose}
         subtitle={`当前 v${currentVersion} → 最新 v${update.latestVersion}`}
         theme={theme}
         title="发现新版本"
@@ -181,7 +175,7 @@ export function UpdatePromptSheet({
   if (result.status === "up-to-date") {
     return (
       <BottomSheetModal
-        onClose={closeSafe}
+        onClose={onClose}
         subtitle={`最新正式版本 v${result.latestVersion}`}
         theme={theme}
         title="检查更新"
@@ -207,7 +201,7 @@ export function UpdatePromptSheet({
 
   return (
     <BottomSheetModal
-      onClose={closeSafe}
+      onClose={onClose}
       subtitle="在线更新检测遇到问题"
       theme={theme}
       title="检查更新失败"
@@ -220,7 +214,12 @@ export function UpdatePromptSheet({
         ]}
       >
         <MaterialCommunityIcons color={theme.danger} name="alert-circle-outline" size={18} />
-        <Text style={[styles.errorText, { color: theme.danger }]}>{result.message}</Text>
+        <Text
+          accessibilityRole="alert"
+          style={[styles.errorText, { color: theme.danger }]}
+        >
+          {result.message}
+        </Text>
       </View>
       <Button icon="refresh" label="重试" onPress={onRetry} theme={theme} />
       <Button

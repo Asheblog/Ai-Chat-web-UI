@@ -43,3 +43,22 @@ export async function saveMobileUpdateState(
   await AsyncStorage.setItem(MOBILE_UPDATE_STATE_KEY, JSON.stringify(normalized));
   return normalized;
 }
+
+let updateStateWriteQueue: Promise<void> = Promise.resolve();
+
+/**
+ * 串行化更新状态的读改写，避免在途检查与跳过版本互相覆盖。
+ */
+export function mutateMobileUpdateState(
+  mutate: (current: ClientUpdatePersistedState) => ClientUpdatePersistedState,
+): Promise<ClientUpdatePersistedState> {
+  const task = updateStateWriteQueue.then(async () => {
+    const current = await loadMobileUpdateState();
+    return saveMobileUpdateState(mutate(current));
+  });
+  updateStateWriteQueue = task.then(
+    () => undefined,
+    () => undefined,
+  );
+  return task;
+}
