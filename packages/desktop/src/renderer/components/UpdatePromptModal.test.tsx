@@ -49,6 +49,24 @@ describe("UpdatePromptModal", () => {
     expect(screen.getByText("正在检查最新版本…")).toBeInTheDocument();
   });
 
+  it("keeps close controls usable while checking", () => {
+    const onClose = vi.fn();
+    render(
+      <UpdatePromptModal
+        checking
+        currentVersion="2.3.0"
+        onClose={onClose}
+        onRetry={vi.fn()}
+        onSkipVersion={vi.fn()}
+        platform="win32"
+        result={null}
+        visible
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "关闭面板" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("shows update-available with Windows SmartScreen hint, opens external download, and skips version", () => {
     const onOpenExternal = vi.fn().mockResolvedValue(true);
     const onSkipVersion = vi.fn();
@@ -80,6 +98,34 @@ describe("UpdatePromptModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "跳过此版本" }));
     expect(onSkipVersion).toHaveBeenCalledWith("2.4.0");
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("offers only the release page when there is no matching installer", () => {
+    const onOpenExternal = vi.fn().mockResolvedValue(true);
+    const result = makeUpdateResult();
+    if (result.status !== "update-available") throw new Error("Expected update fixture");
+    result.update.downloadUrl = null;
+    result.update.assetName = null;
+    result.update.assetSize = null;
+    result.update.checksumUrl = null;
+
+    render(
+      <UpdatePromptModal
+        checking={false}
+        currentVersion="2.3.0"
+        onClose={vi.fn()}
+        onOpenExternal={onOpenExternal}
+        onRetry={vi.fn()}
+        onSkipVersion={vi.fn()}
+        platform="win32"
+        result={result}
+        visible
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "下载 Windows 安装包" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "查看发布页" }));
+    expect(onOpenExternal).toHaveBeenCalledWith(result.update.releaseUrl);
   });
 
   it("renders up-to-date state", () => {
@@ -128,5 +174,31 @@ describe("UpdatePromptModal", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("网络不可达");
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses to open untrusted release or download links", () => {
+    const onOpenExternal = vi.fn().mockResolvedValue(true);
+    const result = makeUpdateResult();
+    if (result.status === "update-available") {
+      result.update.releaseUrl = "https://evil.example.com/releases/tag/v2.4.0";
+      result.update.downloadUrl = "javascript:alert(1)";
+    }
+    render(
+      <UpdatePromptModal
+        checking={false}
+        currentVersion="2.3.0"
+        onClose={vi.fn()}
+        onOpenExternal={onOpenExternal}
+        onRetry={vi.fn()}
+        onSkipVersion={vi.fn()}
+        platform="win32"
+        result={result}
+        visible
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "查看发布页" }));
+    fireEvent.click(screen.getByRole("button", { name: "下载 Windows 安装包" }));
+    expect(onOpenExternal).not.toHaveBeenCalled();
   });
 });

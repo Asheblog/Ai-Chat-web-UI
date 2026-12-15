@@ -87,6 +87,7 @@ export function App() {
   const [updateResult, setUpdateResult] = useState<ClientUpdateCheckResult | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const updateCheckInFlight = useRef(false);
 
   const [profiles, setProfiles] = useState<ServerProfile[]>([]);
   const profilesRef = useRef<ServerProfile[]>([]);
@@ -323,10 +324,13 @@ export function App() {
               if (!mounted || !res || res.checked !== true) return;
               setUpdateResult(res.result);
               if (res.result.status === "update-available") {
-                setAvailableUpdate(res.result.update);
-                if (res.shouldPrompt) {
+                const visible = preferencesRef.current.autoCheckUpdates && res.shouldPrompt;
+                setAvailableUpdate(visible ? res.result.update : null);
+                if (visible) {
                   setUpdateModalOpen(true);
                 }
+              } else {
+                setAvailableUpdate(null);
               }
             })
             .catch(() => undefined);
@@ -505,6 +509,7 @@ export function App() {
   }, []);
 
   const handleCheckForUpdates = useCallback(async () => {
+    if (updateCheckInFlight.current) return;
     const bridge = window.aichatDesktop?.app?.checkForUpdates;
     if (!bridge) {
       setUpdateResult({
@@ -518,6 +523,7 @@ export function App() {
       setUpdateModalOpen(true);
       return;
     }
+    updateCheckInFlight.current = true;
     setIsCheckingUpdate(true);
     setUpdateModalOpen(true);
     try {
@@ -559,6 +565,7 @@ export function App() {
         releaseUrl: "https://github.com/Asheblog/Ai-Chat-web-UI/releases/latest",
       });
     } finally {
+      updateCheckInFlight.current = false;
       setIsCheckingUpdate(false);
     }
   }, [desktopVersion]);

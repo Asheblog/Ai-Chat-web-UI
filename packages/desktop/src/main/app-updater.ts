@@ -111,7 +111,6 @@ export function createDesktopAppUpdater(deps: DesktopAppUpdaterDeps): DesktopApp
       const saved = await deps.store
         .saveUpdateState({
           lastCheckedAt: result.checkedAt,
-          skippedVersion,
         })
         .catch(() => null);
       if (saved) {
@@ -133,13 +132,11 @@ export function createDesktopAppUpdater(deps: DesktopAppUpdaterDeps): DesktopApp
     },
 
     async skipVersion(version) {
-      const current = await deps.store.loadUpdateState();
       const normalized =
         typeof version === "string" && version.trim()
           ? version.trim().replace(/^v/i, "")
           : null;
       return deps.store.saveUpdateState({
-        lastCheckedAt: current.lastCheckedAt,
         skippedVersion: normalized,
       });
     },

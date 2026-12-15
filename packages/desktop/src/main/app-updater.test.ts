@@ -228,6 +228,41 @@ describe("desktop app-updater", () => {
     }
   });
 
+  it("preserves a version skipped while an update check is still in flight", async () => {
+    const dir = await makeTempDir();
+    const store = createDesktopStore({ userDataDir: dir });
+    let finishFetch!: (response: Response) => void;
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          finishFetch = resolve;
+        }),
+    );
+
+    const updater = createDesktopAppUpdater({
+      currentVersion: "2.3.0",
+      platform: "win32",
+      arch: "x64",
+      store,
+      fetch: fetchMock as unknown as typeof globalThis.fetch,
+      now: () => new Date("2026-12-15T10:00:00.000Z"),
+    });
+
+    const pending = updater.checkForUpdates({ manual: false });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const skipped = await updater.skipVersion("2.4.0");
+    expect(skipped.skippedVersion).toBe("2.4.0");
+
+    finishFetch(new Response(JSON.stringify(makeReleasePayload("2.4.0")), { status: 200 }));
+    const result = await pending;
+    expect(result.checked).toBe(true);
+    if (result.checked) {
+      expect(result.skippedVersion).toBe("2.4.0");
+      expect(result.shouldPrompt).toBe(false);
+    }
+    expect((await store.loadUpdateState()).skippedVersion).toBe("2.4.0");
+  });
+
   it("returns unsupported-platform on non desktop platforms", async () => {
     const dir = await makeTempDir();
     const store = createDesktopStore({ userDataDir: dir });

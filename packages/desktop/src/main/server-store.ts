@@ -502,6 +502,12 @@ export function createDesktopStore(options: DesktopStoreOptions): DesktopStore {
     return { profiles: [], activeProfileId: null };
   };
 
+  const loadUpdateStateUnlocked = async (): Promise<DesktopUpdateState> => {
+    const result = await readJsonFile(updateStateFile, fsOps, retryDelaysMs);
+    if (result.status !== "ok") return { ...DEFAULT_UPDATE_STATE };
+    return normalizeUpdateState(result.value as Partial<DesktopUpdateState>);
+  };
+
   return {
     loadServerProfiles() {
       return enqueue("profiles", loadProfilesUnlocked);
@@ -562,18 +568,18 @@ export function createDesktopStore(options: DesktopStoreOptions): DesktopStore {
     },
 
     loadUpdateState() {
-      return enqueue("update-state", async () => {
-        const result = await readJsonFile(updateStateFile, fsOps, retryDelaysMs);
-        if (result.status !== "ok") {
-          return { ...DEFAULT_UPDATE_STATE };
-        }
-        return normalizeUpdateState(result.value as Partial<DesktopUpdateState>);
-      });
+      return enqueue("update-state", loadUpdateStateUnlocked);
     },
 
     saveUpdateState(state) {
       return enqueue("update-state", async () => {
-        const normalized = normalizeUpdateState(state);
+        const current = await loadUpdateStateUnlocked();
+        const normalized = normalizeUpdateState({
+          lastCheckedAt:
+            state.lastCheckedAt !== undefined ? state.lastCheckedAt : current.lastCheckedAt,
+          skippedVersion:
+            state.skippedVersion !== undefined ? state.skippedVersion : current.skippedVersion,
+        });
         await writeJsonAtomic(updateStateFile, normalized, fsOps, retryDelaysMs);
         return normalized;
       });

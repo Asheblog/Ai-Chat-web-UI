@@ -3,7 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopBridge, ProxyRequest, ProxyResponse } from "../shared/ipc-contract";
-import type { DesktopUser, ServerProfile } from "../shared/types";
+import type { DesktopUpdateCheckResponse, DesktopUser, ServerProfile } from "../shared/types";
 import { App } from "./App";
 import { DEFAULT_DESKTOP_PREFERENCES } from "./domain/preferences";
 import { applyThemeToDocument, createTheme } from "./domain/theme";
@@ -964,5 +964,249 @@ describe("desktop renderer smoke", () => {
     await waitFor(() => {
       expect(checkForUpdates).toHaveBeenCalledWith({ manual: true });
     });
+  });
+
+  it("菜单连点检查更新时只发出一个进行中的手动检查请求", async () => {
+    let commandCallback: ((cmd: string) => void) | undefined;
+    let finishCheck!: (value: DesktopUpdateCheckResponse) => void;
+    const checkForUpdates = vi.fn(
+      () =>
+        new Promise<DesktopUpdateCheckResponse>((resolve) => {
+          finishCheck = resolve;
+        }),
+    );
+
+    window.aichatDesktop = createMockDesktopBridge({
+      app: {
+        getInfo: vi.fn().mockResolvedValue({ version: "2.3.0", platform: "win32", arch: "x64" }),
+        checkForUpdates,
+        skipUpdateVersion: vi.fn().mockResolvedValue({ lastCheckedAt: null, skippedVersion: null }),
+      },
+      preferences: {
+        load: vi.fn().mockResolvedValue({ ...DEFAULT_DESKTOP_PREFERENCES, autoCheckUpdates: false }),
+        save: vi.fn().mockResolvedValue(undefined),
+      },
+      window: {
+        setTheme: vi.fn().mockResolvedValue(undefined),
+        openMoreMenu: vi.fn().mockResolvedValue(undefined),
+        onMenuState: vi.fn(() => () => {}),
+        onCommand: vi.fn((cb) => {
+          commandCallback = cb as (cmd: string) => void;
+          return () => {};
+        }),
+        onFocus: vi.fn(() => () => {}),
+      },
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(commandCallback).toBeDefined();
+    });
+
+    act(() => {
+      commandCallback?.("check-updates");
+    });
+    await waitFor(() => {
+      expect(screen.getByText("正在检查最新版本…")).toBeInTheDocument();
+    });
+    act(() => {
+      commandCallback?.("check-updates");
+    });
+    expect(checkForUpdates).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      finishCheck({
+        checked: true,
+        result: {
+          status: "up-to-date",
+          checkedAt: "2026-12-15T10:00:00.000Z",
+          currentVersion: "2.3.0",
+          latestVersion: "2.3.0",
+          releaseUrl: "https://github.com/Asheblog/Ai-Chat-web-UI/releases/tag/v2.3.0",
+        },
+        skippedVersion: null,
+        shouldPrompt: false,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByText("当前已是最新版本（v2.3.0）。")).toBeInTheDocument();
+    });
+  });
+
+  it("自动检查返回已跳过版本时不显示升级弹窗或标题栏新版本标识", async () => {
+    const checkForUpdates = vi.fn().mockResolvedValue({
+      checked: true,
+      result: {
+        status: "update-available",
+        checkedAt: "2026-12-15T10:00:00.000Z",
+        currentVersion: "2.3.0",
+        update: {
+          currentVersion: "2.3.0",
+          latestVersion: "2.4.0",
+          tagName: "v2.4.0",
+          releaseName: "AIChat v2.4.0",
+          publishedAt: "2026-12-15T06:00:00Z",
+          releaseNotes: "- 已跳过版本",
+          releaseUrl: "https://github.com/Asheblog/Ai-Chat-web-UI/releases/tag/v2.4.0",
+          downloadUrl:
+            "https://github.com/Asheblog/Ai-Chat-web-UI/releases/download/v2.4.0/aichat-desktop-2.4.0-win-x64.exe",
+          assetName: "aichat-desktop-2.4.0-win-x64.exe",
+          assetSize: 84_200_000,
+          checksumUrl: null,
+        },
+      },
+      skippedVersion: "2.4.0",
+      shouldPrompt: false,
+    });
+
+    window.aichatDesktop = createMockDesktopBridge({
+      app: {
+        getInfo: vi.fn().mockResolvedValue({ version: "2.3.0", platform: "win32", arch: "x64" }),
+        checkForUpdates,
+        skipUpdateVersion: vi.fn().mockResolvedValue({ lastCheckedAt: null, skippedVersion: "2.4.0" }),
+      },
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(checkForUpdates).toHaveBeenCalledWith({ manual: false });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole("dialog", { name: "发现新版本" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "发现新版本 v2.4.0，点击查看升级" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("在途自动检查返回前关闭自动检查开关后不展示新版本，手动检查仍可使用", async () => {
+    installMatchMedia();
+    const profile = makeProfile("srv-update-toggle", "https://chat.example.com", "Demo Studio");
+    let finishAutoCheck!: (value: unknown) => void;
+    const checkForUpdates = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishAutoCheck = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        checked: true,
+        result: {
+          status: "up-to-date",
+          checkedAt: "2026-12-15T10:00:00.000Z",
+          currentVersion: "2.3.0",
+          latestVersion: "2.3.0",
+          releaseUrl: "https://github.com/Asheblog/Ai-Chat-web-UI/releases/tag/v2.3.0",
+        },
+        skippedVersion: null,
+        shouldPrompt: false,
+      });
+    const savePreferences = vi.fn().mockResolvedValue(undefined);
+    const request = vi.fn(async (req: { path: string; rawEnvelope?: boolean }) => {
+      const reply = (data: unknown) => ok(req.rawEnvelope ? { success: true, data } : data);
+      if (req.path === "/api/auth/me") return ok(alice);
+      if (req.path === "/api/auth/actor") {
+        return reply({
+          actor: { type: "user", ...alice },
+          user: { ...alice, createdAt: "2026-11-30T10:00:00.000Z" },
+          quota: null,
+        });
+      }
+      if (req.path === "/api/settings/branding") return ok({ brand_text: "Demo Studio" });
+      if (req.path === "/api/settings/personal") return reply({ personal_prompt: "", context_enabled: true });
+      if (req.path === "/api/settings/system") return reply({});
+      if (req.path === "/api/settings/app-info") return reply({ version: "2.3.0" });
+      if (req.path === "/api/shares") return reply({ shares: [] });
+      if (req.path.startsWith("/api/sessions?")) {
+        return ok({
+          sessions: [
+            {
+              id: 10,
+              title: "更新设置回归",
+              modelRawId: "gpt-4o",
+              modelLabel: "GPT-4o",
+              createdAt: "2026-11-30T10:00:00.000Z",
+            },
+          ],
+          pagination: { page: 1, limit: 100, total: 1, totalPages: 1 },
+        });
+      }
+      if (req.path === "/api/catalog/models") {
+        return ok([{ id: "gpt-4o", rawId: "gpt-4o", name: "GPT-4o", provider: "openai" }]);
+      }
+      if (req.path.includes("/messages?")) {
+        return ok({ messages: [], pagination: { page: 1, limit: 50, total: 0, totalPages: 1 } });
+      }
+      if (req.path.startsWith("/api/documents/session/")) return ok([]);
+      if (req.path === "/api/knowledge-bases") return ok([]);
+      if (req.path.startsWith("/api/skills/session-options")) return ok({ items: [] });
+      if (req.path.startsWith("/api/mcp/sessions/")) return ok([]);
+      return NOT_FOUND;
+    });
+
+    window.aichatDesktop = createMockDesktopBridge({
+      app: {
+        getInfo: vi.fn().mockResolvedValue({ version: "2.3.0", platform: "win32", arch: "x64" }),
+        checkForUpdates,
+        skipUpdateVersion: vi.fn().mockResolvedValue({ lastCheckedAt: null, skippedVersion: null }),
+      },
+      preferences: {
+        load: vi.fn().mockResolvedValue({ ...DEFAULT_DESKTOP_PREFERENCES, autoCheckUpdates: true }),
+        save: savePreferences,
+      },
+      servers: serversBridge([profile], profile.id),
+      auth: authBridge(true),
+      api: apiBridge(request),
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(checkForUpdates).toHaveBeenCalledWith({ manual: false });
+    });
+    await screen.findByRole("heading", { name: "更新设置回归" });
+    fireEvent.click(screen.getByTitle("设置与偏好"));
+    fireEvent.click(await screen.findByRole("button", { name: "桌面客户端" }, LAZY_TIMEOUT));
+    fireEvent.click(await screen.findByRole("button", { name: "桌面与对话偏好" }, LAZY_TIMEOUT));
+    fireEvent.click(await screen.findByRole("switch", { name: "启动时自动检查更新" }, LAZY_TIMEOUT));
+    await waitFor(() => {
+      expect(savePreferences).toHaveBeenCalledWith(
+        expect.objectContaining({ autoCheckUpdates: false }),
+      );
+    });
+
+    await act(async () => {
+      finishAutoCheck({
+        checked: true,
+        result: {
+          status: "update-available",
+          checkedAt: "2026-12-15T10:00:00.000Z",
+          currentVersion: "2.3.0",
+          update: {
+            currentVersion: "2.3.0",
+            latestVersion: "2.4.0",
+            tagName: "v2.4.0",
+            releaseName: "AIChat v2.4.0",
+            publishedAt: "2026-12-15T06:00:00Z",
+            releaseNotes: "- 在途自动检查",
+            releaseUrl: "https://github.com/Asheblog/Ai-Chat-web-UI/releases/tag/v2.4.0",
+            downloadUrl:
+              "https://github.com/Asheblog/Ai-Chat-web-UI/releases/download/v2.4.0/aichat-desktop-2.4.0-win-x64.exe",
+            assetName: "aichat-desktop-2.4.0-win-x64.exe",
+            assetSize: 84_200_000,
+            checksumUrl: null,
+          },
+        },
+        skippedVersion: null,
+        shouldPrompt: true,
+      });
+    });
+
+    expect(screen.queryByRole("dialog", { name: "发现新版本" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "发现新版本 v2.4.0，点击查看升级" }),
+    ).not.toBeInTheDocument();
   });
 });

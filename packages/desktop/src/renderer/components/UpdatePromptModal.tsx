@@ -1,6 +1,7 @@
 import { AlertCircle, CheckCircle2, Clock, Download, ExternalLink, Loader2 } from "lucide-react";
 import {
   formatAssetSize,
+  isTrustedReleaseUrl,
   type ClientUpdateCheckResult,
 } from "@aichat/shared/client-update";
 import { Modal, Button } from "./common/Primitives";
@@ -34,15 +35,15 @@ export function UpdatePromptModal({
   onSkipVersion: (version: string) => void;
   onOpenExternal?: (url: string) => Promise<boolean> | boolean;
 }) {
-  const closeSafe = () => {
-    if (checking) return;
-    onClose();
+  const openTrustedExternal = (url: string | null | undefined) => {
+    if (!isTrustedReleaseUrl(url)) return;
+    void onOpenExternal(url);
   };
 
   if (checking) {
     return (
       <Modal
-        onClose={closeSafe}
+        onClose={onClose}
         size="sm"
         subtitle="正在从 GitHub Releases 获取最新正式版本信息"
         title="检查更新"
@@ -59,7 +60,7 @@ export function UpdatePromptModal({
   if (!result) {
     return (
       <Modal
-        onClose={closeSafe}
+        onClose={onClose}
         footer={
           <>
             <Button label="稍后提醒" onClick={onClose} variant="secondary" />
@@ -103,21 +104,23 @@ export function UpdatePromptModal({
               <Button
                 icon={<ExternalLink size={14} />}
                 label="查看发布页"
-                onClick={() => void onOpenExternal(update.releaseUrl)}
+                onClick={() => openTrustedExternal(update.releaseUrl)}
                 size="sm"
-                variant="secondary"
+                variant={update.downloadUrl ? "secondary" : "signal"}
               />
-              <Button
-                icon={<Download size={14} />}
-                label={platform === "win32" ? "下载 Windows 安装包" : "下载安装包"}
-                onClick={() => void onOpenExternal(update.downloadUrl ?? update.releaseUrl)}
-                size="sm"
-                variant="signal"
-              />
+              {update.downloadUrl ? (
+                <Button
+                  icon={<Download size={14} />}
+                  label={platform === "win32" ? "下载 Windows 安装包" : "下载安装包"}
+                  onClick={() => openTrustedExternal(update.downloadUrl)}
+                  size="sm"
+                  variant="signal"
+                />
+              ) : null}
             </div>
           </div>
         }
-        onClose={closeSafe}
+        onClose={onClose}
         size="md"
         subtitle={`当前版本 v${currentVersion} → 最新版本 v${update.latestVersion}`}
         title="发现新版本"
@@ -159,13 +162,13 @@ export function UpdatePromptModal({
             <Button
               icon={<ExternalLink size={14} />}
               label="查看发布页"
-              onClick={() => void onOpenExternal(result.releaseUrl)}
+              onClick={() => openTrustedExternal(result.releaseUrl)}
               variant="secondary"
             />
             <Button label="关闭" onClick={onClose} />
           </>
         }
-        onClose={closeSafe}
+        onClose={onClose}
         size="sm"
         subtitle={`已同步至 GitHub Releases（最新正式版本 v${result.latestVersion}）`}
         title="检查更新"
@@ -186,14 +189,14 @@ export function UpdatePromptModal({
           <Button
             icon={<ExternalLink size={14} />}
             label="查看发布页"
-            onClick={() => void onOpenExternal(result.releaseUrl)}
+            onClick={() => openTrustedExternal(result.releaseUrl)}
             variant="secondary"
           />
           <Button label="关闭" onClick={onClose} variant="secondary" />
           <Button label="重试" onClick={onRetry} />
         </>
       }
-      onClose={closeSafe}
+      onClose={onClose}
       size="sm"
       title="检查更新失败"
       visible={visible}

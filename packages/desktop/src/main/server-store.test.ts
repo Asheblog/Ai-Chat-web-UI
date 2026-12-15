@@ -186,6 +186,26 @@ describe("server-store", () => {
     expect(await store.loadUpdateState()).toEqual(saved);
   });
 
+  it("merges partial update state writes without losing concurrent fields", async () => {
+    const dir = await makeTempDir();
+    const store = createDesktopStore({ userDataDir: dir });
+
+    await store.saveUpdateState({ skippedVersion: "2.4.0" });
+    const checked = await store.saveUpdateState({
+      lastCheckedAt: "2026-12-15T10:00:00.000Z",
+    });
+    expect(checked).toEqual({
+      lastCheckedAt: "2026-12-15T10:00:00.000Z",
+      skippedVersion: "2.4.0",
+    });
+
+    const cleared = await store.saveUpdateState({ skippedVersion: null });
+    expect(cleared).toEqual({
+      lastCheckedAt: "2026-12-15T10:00:00.000Z",
+      skippedVersion: null,
+    });
+  });
+
   it("clamps window state safely onto available display workAreas", async () => {
     const displays = [
       { workArea: { x: 0, y: 0, width: 1440, height: 900 } },
