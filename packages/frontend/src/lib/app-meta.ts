@@ -1,10 +1,10 @@
-export const APP_RELEASE_VERSION = '2.3.0'
+export const APP_RELEASE_VERSION = '2.4.0'
 
 // 未注入构建元数据时，使用引入该版本的提交。
-export const APP_HEAD_COMMIT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT?.trim() || '66bd3f6'
+export const APP_HEAD_COMMIT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT?.trim() || '4954573'
 
 /** 构建提交或版本基线的北京时间（分钟精度） */
-export const APP_HEAD_COMMIT_AT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT_AT?.trim() || '2026-12-12 11:08'
+export const APP_HEAD_COMMIT_AT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT_AT?.trim() || '2026-12-15 14:43'
 
 /**
  * 系统版本标识：发布版本号 + 提交时间 + 短 commit。
@@ -23,11 +23,15 @@ export const PROJECT_HOST_PATH = 'github.com/Asheblog/Ai-Chat-web-UI'
 
 export const APP_COMMIT_BASE_URL = 'https://github.com/Asheblog/Ai-Chat-web-UI/commit'
 
-export const APP_UPDATE_DATE = '2026-12-12'
+export const APP_UPDATE_DATE = '2026-12-15'
 
-export const APP_UPDATE_SCOPE = 'v2.3.0 近期核心更新'
+export const APP_UPDATE_SCOPE = 'v2.4.0 近期核心更新'
 
 export const APP_UPDATE_NOTES = [
+  {
+    commit: '4954573',
+    summary: 'Windows 桌面端与 Android 移动端支持检查客户端更新、查看更新说明，并前往 GitHub Releases 下载安装包。',
+  },
   {
     commit: 'd6bb676',
     summary:
@@ -57,9 +61,5 @@ export const APP_UPDATE_NOTES = [
   {
     commit: 'bbf7dc9',
     summary: '合入全仓缓存安全隔离、LLM Prompt Caching、HTTP 压缩与 SQLite PRAGMA 性能优化。',
-  },
-  {
-    commit: 'edfb4bf',
-    summary: '上线双令牌认证与服务端设备会话（AuthSession），覆盖 Web、Desktop 与 Mobile 三端。',
   },
 ] as const
