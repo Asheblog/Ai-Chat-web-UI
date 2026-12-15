@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Loader2, X } from "lucide-react";
-import type { DesktopPreferences, DesktopUser, ServerProfile } from "../../shared/types";
+import type { ClientUpdateInfo, DesktopPreferences, DesktopUser, ServerProfile } from "../../shared/types";
 import type { DesktopApiClient } from "../api/desktop-api-client";
 import {
   canSubmitPersonalSettings,
@@ -57,6 +57,10 @@ export function SettingsView({
   initialLeaf,
   onUserUpdated,
   onBrandingChanged,
+  availableUpdate = null,
+  isCheckingUpdate = false,
+  onCheckForUpdates,
+  onOpenUpdateModal,
 }: {
   apiClient: DesktopApiClient;
   user: DesktopUser;
@@ -74,6 +78,10 @@ export function SettingsView({
   initialLeaf?: string;
   onUserUpdated?: (user: DesktopUser) => void;
   onBrandingChanged?: () => void;
+  availableUpdate?: ClientUpdateInfo | null;
+  isCheckingUpdate?: boolean;
+  onCheckForUpdates?: () => void;
+  onOpenUpdateModal?: () => void;
 }) {
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const modalRef = useRef<HTMLDivElement>(null);
@@ -164,11 +172,15 @@ export function SettingsView({
             <DesktopWebSettingsHost
               activeServer={activeServer}
               apiClient={apiClient}
+              availableUpdate={availableUpdate}
               desktopVersion={desktopVersion}
               initialLeaf={initialLeaf}
+              isCheckingUpdate={isCheckingUpdate}
               isLoggingOut={isLoggingOut}
               onBrandingChanged={handleBrandingChanged}
+              onCheckForUpdates={onCheckForUpdates}
               onOpenServers={onOpenServers}
+              onOpenUpdateModal={onOpenUpdateModal}
               onRequestLogout={() => setLogoutConfirmOpen(true)}
               onUpdatePreferences={onUpdatePreferences}
               onUserUpdated={handleUserUpdated}

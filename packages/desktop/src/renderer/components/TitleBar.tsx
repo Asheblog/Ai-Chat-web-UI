@@ -1,4 +1,4 @@
-import { Monitor, Moon, MoreHorizontal, PanelLeft, Settings, Sun } from "lucide-react";
+import { ArrowUpCircle, Monitor, Moon, MoreHorizontal, PanelLeft, Settings, Sun } from "lucide-react";
 import { useEffect, useRef, useState, type Ref } from "react";
 import type { ServerProfile, ThemeMode } from "../../shared/types";
 import { formatEndpointBadge } from "../domain/branding";
@@ -29,6 +29,8 @@ export function TitleBar({
   headerRef,
   onOpenSettings,
   onOpenServers,
+  availableUpdateVersion = null,
+  onOpenUpdateModal,
 }: {
   platform: string;
   activeProfile: ServerProfile | null;
@@ -42,6 +44,8 @@ export function TitleBar({
   headerRef?: Ref<HTMLElement>;
   onOpenSettings?: () => void;
   onOpenServers: () => void;
+  availableUpdateVersion?: string | null;
+  onOpenUpdateModal?: () => void;
 }) {
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -101,6 +105,19 @@ export function TitleBar({
             <span className="titlebar-server-name">
               {activeProfile.name || activeProfile.endpoint}
             </span>
+          </button>
+        ) : null}
+
+        {availableUpdateVersion && onOpenUpdateModal ? (
+          <button
+            aria-label={`发现新版本 v${availableUpdateVersion}，点击查看升级`}
+            className="titlebar-update-pill"
+            onClick={onOpenUpdateModal}
+            title={`发现新版本 v${availableUpdateVersion}`}
+            type="button"
+          >
+            <ArrowUpCircle size={14} />
+            <span className="titlebar-update-text">新版本 v{availableUpdateVersion}</span>
           </button>
         ) : null}
 

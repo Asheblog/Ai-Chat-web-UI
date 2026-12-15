@@ -2,6 +2,8 @@ import type {
   BrandingInfo,
   ChatStreamChunk,
   DesktopPreferences,
+  DesktopUpdateCheckResponse,
+  DesktopUpdateState,
   ResolvedColorScheme,
   ServerProfile,
   ThemeMode,
@@ -13,7 +15,8 @@ export type DesktopMenuCommand =
   | "manage-servers"
   | "toggle-sidebar"
   | "focus-search"
-  | "refresh";
+  | "refresh"
+  | "check-updates";
 
 /**
  * 通用 API 代理契约。登录/注册（/api/auth/login、/api/auth/register）成功响应的 `data`
@@ -171,6 +174,8 @@ export type SaveFileResult =
 
 export const IPC_CHANNELS = {
   APP_GET_INFO: "desktop:app:get-info",
+  APP_CHECK_UPDATE: "desktop:app:check-update",
+  APP_SKIP_UPDATE_VERSION: "desktop:app:skip-update-version",
   WINDOW_SET_THEME: "desktop:window:set-theme",
   WINDOW_OPEN_MORE_MENU: "desktop:window:open-more-menu",
   WINDOW_MENU_STATE: "desktop:window:menu-state",
@@ -206,6 +211,8 @@ export const IPC_CHANNELS = {
 export interface DesktopBridge {
   app: {
     getInfo(): Promise<{ version: string; platform: NodeJS.Platform; arch: string }>;
+    checkForUpdates?(options?: { manual?: boolean }): Promise<DesktopUpdateCheckResponse>;
+    skipUpdateVersion?(version: string | null): Promise<DesktopUpdateState>;
   };
   window: {
     setTheme(params: { mode: ThemeMode; scheme: ResolvedColorScheme }): Promise<void>;

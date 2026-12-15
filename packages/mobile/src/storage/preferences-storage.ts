@@ -18,6 +18,7 @@ export const DEFAULT_MOBILE_PREFERENCES: MobilePreferences = {
   defaultDeepResearchEnabled: false,
   // 空串表示用户尚未显式选择搜索范围，调用方应按 stored || 系统 web_search_scope || "webpage" 解析。
   webSearchScope: "",
+  autoCheckUpdates: true,
 };
 
 export async function loadMobilePreferences(): Promise<MobilePreferences> {
@@ -34,6 +35,10 @@ export async function loadMobilePreferences(): Promise<MobilePreferences> {
         typeof parsed.defaultCotExpanded === "boolean"
           ? parsed.defaultCotExpanded
           : DEFAULT_MOBILE_PREFERENCES.defaultCotExpanded,
+      autoCheckUpdates:
+        typeof parsed.autoCheckUpdates === "boolean"
+          ? parsed.autoCheckUpdates
+          : DEFAULT_MOBILE_PREFERENCES.autoCheckUpdates,
     };
   } catch {
     return DEFAULT_MOBILE_PREFERENCES;

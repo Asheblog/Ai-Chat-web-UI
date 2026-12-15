@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Server, Settings2, Bell, Keyboard, Sparkles, MessageSquare, ExternalLink, LogOut } from "lucide-react";
-import type { AppInfo, DesktopPreferences, DesktopUser, SendKeyMode, ServerProfile } from "../../shared/types";
+import { Download, RefreshCw, Server, Settings2, Bell, Keyboard, Sparkles, MessageSquare, ExternalLink, LogOut } from "lucide-react";
+import type { ClientUpdateInfo, AppInfo, DesktopPreferences, DesktopUser, SendKeyMode, ServerProfile } from "../../shared/types";
 import type { DesktopApiClient } from "../api/desktop-api-client";
 import { Button } from "../components/common/Primitives";
 import { openExternalUrl } from "../components/common/native-helpers";
@@ -29,6 +29,10 @@ export type DesktopClientPageProps = {
   /** 交给 SettingsView 的 ConfirmModal 做二次确认，避免弹窗内再嵌一层确认。 */
   onRequestLogout: () => void;
   isLoggingOut?: boolean;
+  availableUpdate?: ClientUpdateInfo | null;
+  isCheckingUpdate?: boolean;
+  onCheckForUpdates?: () => void;
+  onOpenUpdateModal?: () => void;
 };
 
 const SEND_KEY_OPTIONS: Array<{ value: SendKeyMode; label: string; hint: string }> = [
@@ -146,6 +150,22 @@ export function DesktopPreferencesPage({
               onCheckedChange={(next) => onUpdatePreferences({ closeToTray: next })}
             />
           </SettingRow>
+
+          <SettingRow
+            description="启动时向 GitHub Releases 检查新版本，发现更新时自动提示升级"
+            title={
+              <span className="inline-flex items-center gap-2">
+                <Download className="h-4 w-4 text-ink-tertiary" aria-hidden="true" />
+                启动时自动检查更新
+              </span>
+            }
+          >
+            <Switch
+              aria-label="启动时自动检查更新"
+              checked={preferences.autoCheckUpdates}
+              onCheckedChange={(next) => onUpdatePreferences({ autoCheckUpdates: next })}
+            />
+          </SettingRow>
         </div>
       </section>
 
@@ -203,9 +223,23 @@ export function DesktopServerAccountPage({
   onOpenServers,
   onRequestLogout,
   isLoggingOut = false,
+  availableUpdate = null,
+  isCheckingUpdate = false,
+  onCheckForUpdates,
+  onOpenUpdateModal,
 }: Pick<
   DesktopClientPageProps,
-  "user" | "activeServer" | "desktopVersion" | "apiClient" | "onOpenServers" | "onRequestLogout" | "isLoggingOut"
+  | "user"
+  | "activeServer"
+  | "desktopVersion"
+  | "apiClient"
+  | "onOpenServers"
+  | "onRequestLogout"
+  | "isLoggingOut"
+  | "availableUpdate"
+  | "isCheckingUpdate"
+  | "onCheckForUpdates"
+  | "onOpenUpdateModal"
 >) {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const isAdmin = user.role === "ADMIN";
@@ -265,7 +299,26 @@ export function DesktopServerAccountPage({
           </SettingRow>
 
           <SettingRow description="当前安装的桌面客户端" title="客户端版本">
-            <span className="num-mono text-[12.5px] text-ink-secondary">{desktopVersion}</span>
+            <div className="inline-flex flex-wrap items-center justify-end gap-2">
+              {availableUpdate ? (
+                <Badge variant="default">有新版本 v{availableUpdate.latestVersion}</Badge>
+              ) : null}
+              <span className="num-mono text-[12.5px] text-ink-secondary">{desktopVersion}</span>
+              {onCheckForUpdates || onOpenUpdateModal ? (
+                <Button
+                  icon={availableUpdate ? <Download size={14} /> : <RefreshCw size={14} />}
+                  label={availableUpdate ? "查看更新" : "检查更新"}
+                  loading={isCheckingUpdate}
+                  onClick={
+                    availableUpdate && onOpenUpdateModal
+                      ? onOpenUpdateModal
+                      : (onCheckForUpdates ?? onOpenUpdateModal)
+                  }
+                  size="sm"
+                  variant={availableUpdate ? "signal" : "secondary"}
+                />
+              ) : null}
+            </div>
           </SettingRow>
         </div>
       </section>

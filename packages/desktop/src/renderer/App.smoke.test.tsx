@@ -885,4 +885,84 @@ describe("desktop renderer smoke", () => {
     expect(window.aichatDesktop.auth.clearToken).toHaveBeenCalledWith(first.id);
     expect(useAuthStore.getState().user?.username).toBe("bob");
   });
+
+  it("在 Windows 启动时自动检查更新并提示升级，稍后提醒后保留标题栏新版本标识，菜单可再次触发检查", async () => {
+    let commandCallback: ((cmd: string) => void) | undefined;
+    const checkForUpdates = vi.fn().mockResolvedValue({
+      checked: true,
+      result: {
+        status: "update-available",
+        checkedAt: "2026-12-15T10:00:00.000Z",
+        currentVersion: "2.3.0",
+        update: {
+          currentVersion: "2.3.0",
+          latestVersion: "2.4.0",
+          tagName: "v2.4.0",
+          releaseName: "AIChat v2.4.0",
+          publishedAt: "2026-12-15T06:00:00Z",
+          releaseNotes: "- 新增 Windows 在线更新检测",
+          releaseUrl: "https://github.com/Asheblog/Ai-Chat-web-UI/releases/tag/v2.4.0",
+          downloadUrl:
+            "https://github.com/Asheblog/Ai-Chat-web-UI/releases/download/v2.4.0/aichat-desktop-2.4.0-win-x64.exe",
+          assetName: "aichat-desktop-2.4.0-win-x64.exe",
+          assetSize: 84_200_000,
+          checksumUrl: null,
+        },
+      },
+      skippedVersion: null,
+      shouldPrompt: true,
+    });
+
+    window.aichatDesktop = createMockDesktopBridge({
+      app: {
+        getInfo: vi.fn().mockResolvedValue({ version: "2.3.0", platform: "win32", arch: "x64" }),
+        checkForUpdates,
+        skipUpdateVersion: vi.fn().mockResolvedValue({ lastCheckedAt: null, skippedVersion: "2.4.0" }),
+      },
+      window: {
+        setTheme: vi.fn().mockResolvedValue(undefined),
+        openMoreMenu: vi.fn().mockResolvedValue(undefined),
+        onMenuState: vi.fn(() => () => {}),
+        onCommand: vi.fn((cb) => {
+          commandCallback = cb as (cmd: string) => void;
+          return () => {};
+        }),
+        onFocus: vi.fn(() => () => {}),
+      },
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: "发现新版本" })).toBeInTheDocument();
+    });
+    expect(checkForUpdates).toHaveBeenCalledWith({ manual: false });
+    expect(screen.getByText(/aichat-desktop-2\.4\.0-win-x64\.exe/)).toBeInTheDocument();
+
+    // 稍后提醒：关闭弹窗但标题栏仍保留新版本入口
+    fireEvent.click(screen.getByRole("button", { name: "稍后提醒" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "发现新版本" })).not.toBeInTheDocument();
+    });
+    const updatePill = screen.getByRole("button", { name: "发现新版本 v2.4.0，点击查看升级" });
+    expect(updatePill).toBeInTheDocument();
+
+    // 点击标题栏新版本入口可重新打开弹窗
+    fireEvent.click(updatePill);
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: "发现新版本" })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "稍后提醒" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "发现新版本" })).not.toBeInTheDocument();
+    });
+
+    // 应用菜单触发手动检查
+    act(() => {
+      commandCallback?.("check-updates");
+    });
+    await waitFor(() => {
+      expect(checkForUpdates).toHaveBeenCalledWith({ manual: true });
+    });
+  });
 });

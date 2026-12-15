@@ -163,6 +163,29 @@ describe("server-store", () => {
     expect(persistedRaw.closeToTray).toBe(false);
   });
 
+  it("persists autoCheckUpdates preference and update state safely", async () => {
+    expect(DEFAULT_DESKTOP_PREFERENCES.autoCheckUpdates).toBe(true);
+    expect(normalizeDesktopPreferences(undefined).autoCheckUpdates).toBe(true);
+    expect(normalizeDesktopPreferences({ autoCheckUpdates: false }).autoCheckUpdates).toBe(false);
+    expect(
+      normalizeDesktopPreferences({ autoCheckUpdates: "no" as unknown as boolean }).autoCheckUpdates,
+    ).toBe(true);
+
+    const dir = await makeTempDir();
+    const store = createDesktopStore({ userDataDir: dir });
+    expect(await store.loadUpdateState()).toEqual({ lastCheckedAt: null, skippedVersion: null });
+
+    const saved = await store.saveUpdateState({
+      lastCheckedAt: "2026-12-15T10:00:00.000Z",
+      skippedVersion: "v2.4.0",
+    });
+    expect(saved).toEqual({
+      lastCheckedAt: "2026-12-15T10:00:00.000Z",
+      skippedVersion: "2.4.0",
+    });
+    expect(await store.loadUpdateState()).toEqual(saved);
+  });
+
   it("clamps window state safely onto available display workAreas", async () => {
     const displays = [
       { workArea: { x: 0, y: 0, width: 1440, height: 900 } },

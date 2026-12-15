@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import type { BrandThemeColors } from "@aichat/shared";
 import type {
   DesktopPreferences,
+  DesktopUpdateState,
   ReasoningEffort,
   ServerProfile,
 } from "../shared/types";
@@ -47,6 +48,12 @@ export const DEFAULT_DESKTOP_PREFERENCES: DesktopPreferences = {
   sendKeyMode: "enter",
   desktopNotifications: true,
   closeToTray: true,
+  autoCheckUpdates: true,
+};
+
+export const DEFAULT_UPDATE_STATE: DesktopUpdateState = {
+  lastCheckedAt: null,
+  skippedVersion: null,
 };
 
 export const DEFAULT_WINDOW_WIDTH = 1120;
@@ -236,7 +243,29 @@ export function normalizeDesktopPreferences(
       typeof record.closeToTray === "boolean"
         ? record.closeToTray
         : DEFAULT_DESKTOP_PREFERENCES.closeToTray,
+    autoCheckUpdates:
+      typeof record.autoCheckUpdates === "boolean"
+        ? record.autoCheckUpdates
+        : DEFAULT_DESKTOP_PREFERENCES.autoCheckUpdates,
   };
+}
+
+export function normalizeUpdateState(
+  raw: Partial<DesktopUpdateState> | Record<string, unknown> | null | undefined,
+): DesktopUpdateState {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...DEFAULT_UPDATE_STATE };
+  }
+  const record = raw as Record<string, unknown>;
+  const lastCheckedAt =
+    typeof record.lastCheckedAt === "string" && record.lastCheckedAt.trim()
+      ? record.lastCheckedAt.trim()
+      : null;
+  const skippedVersion =
+    typeof record.skippedVersion === "string" && record.skippedVersion.trim()
+      ? record.skippedVersion.trim().replace(/^v/i, "")
+      : null;
+  return { lastCheckedAt, skippedVersion };
 }
 
 function sanitizeBrandTheme(raw: unknown): BrandThemeColors | null | undefined {
@@ -405,6 +434,8 @@ export interface DesktopStore {
   savePreferences(prefs: Partial<DesktopPreferences>): Promise<DesktopPreferences>;
   loadWindowState(): Promise<WindowState>;
   saveWindowState(state: WindowState): Promise<WindowState>;
+  loadUpdateState(): Promise<DesktopUpdateState>;
+  saveUpdateState(state: Partial<DesktopUpdateState>): Promise<DesktopUpdateState>;
 }
 
 export function createDesktopStore(options: DesktopStoreOptions): DesktopStore {
@@ -412,6 +443,7 @@ export function createDesktopStore(options: DesktopStoreOptions): DesktopStore {
   const legacyServerFile = join(options.userDataDir, "server.json");
   const preferencesFile = join(options.userDataDir, "preferences.json");
   const windowStateFile = join(options.userDataDir, "window-state.json");
+  const updateStateFile = join(options.userDataDir, "update-state.json");
   const fsOps: ServerStoreFsOps = {
     ...DEFAULT_SERVER_FS_OPS,
     ...options.fsOps,
@@ -526,6 +558,24 @@ export function createDesktopStore(options: DesktopStoreOptions): DesktopStore {
         const clamped = clampWindowState(state, displays);
         await writeJsonAtomic(windowStateFile, clamped, fsOps, retryDelaysMs);
         return clamped;
+      });
+    },
+
+    loadUpdateState() {
+      return enqueue("update-state", async () => {
+        const result = await readJsonFile(updateStateFile, fsOps, retryDelaysMs);
+        if (result.status !== "ok") {
+          return { ...DEFAULT_UPDATE_STATE };
+        }
+        return normalizeUpdateState(result.value as Partial<DesktopUpdateState>);
+      });
+    },
+
+    saveUpdateState(state) {
+      return enqueue("update-state", async () => {
+        const normalized = normalizeUpdateState(state);
+        await writeJsonAtomic(updateStateFile, normalized, fsOps, retryDelaysMs);
+        return normalized;
       });
     },
   };

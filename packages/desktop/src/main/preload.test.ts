@@ -64,4 +64,15 @@ describe("preload bridge", () => {
     await exposedBridge!.auth.clearSessionCache?.();
     expect(invokeMock).toHaveBeenCalledWith(IPC_CHANNELS.AUTH_CLEAR_SESSION_CACHE);
   });
+
+  it("exposes app.checkForUpdates and app.skipUpdateVersion over IPC", async () => {
+    await import("../preload/index");
+    expect(exposedBridge).not.toBeNull();
+
+    await exposedBridge!.app.checkForUpdates?.({ manual: true });
+    expect(invokeMock).toHaveBeenCalledWith(IPC_CHANNELS.APP_CHECK_UPDATE, { manual: true });
+
+    await exposedBridge!.app.skipUpdateVersion?.("2.4.0");
+    expect(invokeMock).toHaveBeenCalledWith(IPC_CHANNELS.APP_SKIP_UPDATE_VERSION, "2.4.0");
+  });
 });

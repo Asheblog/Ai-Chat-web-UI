@@ -53,4 +53,12 @@ describe("TitleBar", () => {
     fireEvent.click(screen.getByRole("button", { name: "切换主题，当前为跟随系统" }));
     expect(onChangeThemeMode).toHaveBeenCalledWith("light");
   });
+
+  it("renders update pill when a newer version is available", () => {
+    const onOpenUpdateModal = vi.fn();
+    renderTitleBar({ availableUpdateVersion: "2.4.0", onOpenUpdateModal });
+
+    fireEvent.click(screen.getByRole("button", { name: "发现新版本 v2.4.0，点击查看升级" }));
+    expect(onOpenUpdateModal).toHaveBeenCalledTimes(1);
+  });
 });

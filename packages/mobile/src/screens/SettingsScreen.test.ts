@@ -61,7 +61,7 @@ vi.mock("../theme/ThemeProvider", () => ({
   }),
 }));
 
-import { SwitchRow } from "../components/ui/UiPrimitives";
+import { Button, SwitchRow } from "../components/ui/UiPrimitives";
 import type { MobileApiClient } from "../mobile-api-client";
 import { createTheme } from "../theme/tokens";
 import type { MobilePreferences } from "../types/mobile";
@@ -202,6 +202,7 @@ function makePreferences(overrides: Partial<MobilePreferences> = {}): MobilePref
     defaultPythonToolEnabled: false,
     defaultDeepResearchEnabled: false,
     webSearchScope: "",
+    autoCheckUpdates: true,
     ...overrides,
   };
 }
@@ -254,5 +255,40 @@ describe("SettingsScreen 默认展开思维链开关", () => {
     expect(onResult.row?.props.value).toBe(true);
     onResult.row?.props.onValueChange(false);
     expect(onResult.onUpdatePreferences).toHaveBeenCalledWith({ defaultCotExpanded: false });
+  });
+
+  it("渲染启动时自动检查更新开关并支持手动触发检查更新", () => {
+    const onUpdatePreferences = vi.fn();
+    const onCheckForUpdates = vi.fn();
+    const tree = SettingsScreen({
+      apiClient: {} as MobileApiClient,
+      user: { id: 1, username: "alice", role: "USER", status: "ACTIVE" },
+      activeServer: null,
+      preferences: makePreferences({ autoCheckUpdates: true }),
+      onUpdatePreferences,
+      onOpenServers: vi.fn(),
+      onLogout: vi.fn(),
+      onBack: vi.fn(),
+      isLoggingOut: false,
+      onCheckForUpdates,
+      onOpenUpdatePrompt: vi.fn(),
+    });
+    const switchRows: Array<ReactElement<any>> = [];
+    const buttons: Array<ReactElement<any>> = [];
+    walkElements(tree, (el) => {
+      if (el.type === SwitchRow) switchRows.push(el);
+      if (el.type === Button) buttons.push(el);
+    });
+
+    const autoUpdateRow = switchRows.find((el) => el.props.title === "启动时自动检查更新");
+    expect(autoUpdateRow).toBeDefined();
+    expect(autoUpdateRow?.props.value).toBe(true);
+    autoUpdateRow?.props.onValueChange(false);
+    expect(onUpdatePreferences).toHaveBeenCalledWith({ autoCheckUpdates: false });
+
+    const checkButton = buttons.find((el) => el.props.label === "检查更新");
+    expect(checkButton).toBeDefined();
+    checkButton?.props.onPress();
+    expect(onCheckForUpdates).toHaveBeenCalledTimes(1);
   });
 });

@@ -133,6 +133,7 @@ export type MobilePreferences = {
   defaultPythonToolEnabled: boolean;
   defaultDeepResearchEnabled: boolean;
   webSearchScope: string;
+  autoCheckUpdates: boolean;
 };
 
 export type MobileMessageListMeta = {

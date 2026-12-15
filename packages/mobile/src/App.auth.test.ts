@@ -140,6 +140,18 @@ vi.mock("./mobile-api-client", () => ({
   },
 }));
 vi.mock("./components/sheets/ServerManagerSheet", () => ({ ServerManagerSheet: () => null }));
+vi.mock("./components/sheets/UpdatePromptSheet", () => ({ UpdatePromptSheet: () => null }));
+vi.mock("./update/client-update", () => ({
+  checkMobileClientUpdate: vi.fn(async () => ({
+    checked: false,
+    skippedReason: "disabled",
+    skippedVersion: null,
+    lastCheckedAt: null,
+    lastResult: null,
+  })),
+  getCurrentMobileVersion: () => "1.0.0",
+  skipMobileUpdateVersion: vi.fn(async () => ({ lastCheckedAt: null, skippedVersion: null })),
+}));
 vi.mock("./components/ui/UiPrimitives", () => ({ Button: () => null }));
 vi.mock("./screens/AuthScreen", () => ({ AuthScreen: () => null }));
 vi.mock("./screens/EndpointScreen", () => ({ EndpointScreen: () => null }));

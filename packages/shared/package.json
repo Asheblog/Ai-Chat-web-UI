@@ -30,7 +30,8 @@
     "./stream-metrics": "./dist/stream-metrics.js",
     "./thinking-dialect": "./dist/thinking-dialect.js",
     "./web-search-contract": "./dist/web-search-contract.js",
-    "./cache-utils": "./dist/cache-utils.js"
+    "./cache-utils": "./dist/cache-utils.js",
+    "./client-update": "./dist/client-update.js"
   },
   "files": [
     "dist"

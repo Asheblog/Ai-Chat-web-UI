@@ -14,6 +14,7 @@ export const DEFAULT_DESKTOP_PREFERENCES: DesktopPreferences = {
   sendKeyMode: "enter",
   desktopNotifications: true,
   closeToTray: true,
+  autoCheckUpdates: true,
 };
 
 const VALID_THEME_MODES = new Set<ThemeMode>(["system", "light", "dark"]);
@@ -69,6 +70,10 @@ export function normalizeDesktopPreferences(
       typeof raw.closeToTray === "boolean"
         ? raw.closeToTray
         : DEFAULT_DESKTOP_PREFERENCES.closeToTray,
+    autoCheckUpdates:
+      typeof raw.autoCheckUpdates === "boolean"
+        ? raw.autoCheckUpdates
+        : DEFAULT_DESKTOP_PREFERENCES.autoCheckUpdates,
   };
 }
 

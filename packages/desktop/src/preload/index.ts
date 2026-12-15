@@ -14,6 +14,10 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
 const bridge: DesktopBridge = {
   app: {
     getInfo: () => ipcRenderer.invoke(IPC_CHANNELS.APP_GET_INFO),
+    checkForUpdates: (options) =>
+      ipcRenderer.invoke(IPC_CHANNELS.APP_CHECK_UPDATE, options ?? { manual: false }),
+    skipUpdateVersion: (version) =>
+      ipcRenderer.invoke(IPC_CHANNELS.APP_SKIP_UPDATE_VERSION, version),
   },
   window: {
     setTheme: (params) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SET_THEME, params),

@@ -13,6 +13,7 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
 import type { AuthSession, StoredAuthCredentials } from "./auth-types";
 import { ServerManagerSheet } from "./components/sheets/ServerManagerSheet";
+import { UpdatePromptSheet } from "./components/sheets/UpdatePromptSheet";
 import { Button } from "./components/ui/UiPrimitives";
 import { MobileApiClient, type UnauthorizedInfo } from "./mobile-api-client";
 import { setHapticsEnabled } from "./native/haptics";
@@ -60,6 +61,12 @@ import {
 import { ThemeProvider, useAppTheme } from "./theme/ThemeProvider";
 import { spacing } from "./theme/tokens";
 import type { MobilePreferences, ServerProfile } from "./types/mobile";
+import {
+  checkMobileClientUpdate,
+  getCurrentMobileVersion,
+  skipMobileUpdateVersion,
+} from "./update/client-update";
+import type { ClientUpdateCheckResult, ClientUpdateInfo } from "@aichat/shared/client-update";
 
 type ProfileSelection = Awaited<ReturnType<typeof loadServerProfilesState>>;
 
@@ -103,6 +110,12 @@ function MobileRoot() {
 
   const [preferences, setPreferences] = useState<MobilePreferences>(DEFAULT_MOBILE_PREFERENCES);
   const preferencesRef = useRef<MobilePreferences>(DEFAULT_MOBILE_PREFERENCES);
+  const [mobileAppVersion] = useState<string>(() => getCurrentMobileVersion());
+  const [availableUpdate, setAvailableUpdate] = useState<ClientUpdateInfo | null>(null);
+  const [updateResult, setUpdateResult] = useState<ClientUpdateCheckResult | null>(null);
+  const [updateSheetVisible, setUpdateSheetVisible] = useState(false);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
 
   const [profiles, setProfiles] = useState<ServerProfile[]>([]);
   const profilesRef = useRef<ServerProfile[]>([]);
@@ -381,6 +394,34 @@ function MobileRoot() {
         setSyncServerBrand(prefs.syncServerBrand);
         setHapticsEnabled(prefs.hapticsEnabled);
 
+        if (Platform.OS === "android") {
+          void checkMobileClientUpdate({
+            manual: false,
+            autoCheckEnabled: prefs.autoCheckUpdates,
+          })
+            .then((response) => {
+              if (!mounted) return;
+              if (response.checked) {
+                setUpdateResult(response.result);
+                if (response.result.status === "update-available") {
+                  setAvailableUpdate(response.result.update);
+                  setUpdateBannerDismissed(false);
+                  if (response.shouldPrompt) {
+                    setUpdateSheetVisible(true);
+                  }
+                } else {
+                  setAvailableUpdate(null);
+                }
+              } else if (response.lastResult) {
+                setUpdateResult(response.lastResult);
+                if (response.lastResult.status === "update-available") {
+                  setAvailableUpdate(response.lastResult.update);
+                }
+              }
+            })
+            .catch(() => undefined);
+        }
+
         profilesRef.current = profileState.profiles;
         setProfiles(profileState.profiles);
         setActiveProfileId(profileState.activeProfileId);
@@ -553,6 +594,94 @@ function MobileRoot() {
     },
     [setSyncServerBrand, setThemeMode],
   );
+
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    let cancelled = false;
+    let prevState: AppStateStatus = AppState.currentState;
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      const wasBackground = prevState === "background" || prevState === "inactive";
+      prevState = nextState;
+      if (wasBackground && nextState === "active") {
+        void checkMobileClientUpdate({
+          manual: false,
+          autoCheckEnabled: preferencesRef.current.autoCheckUpdates,
+        })
+          .then((response) => {
+            if (cancelled) return;
+            if (response.checked) {
+              setUpdateResult(response.result);
+              if (response.result.status === "update-available") {
+                setAvailableUpdate(response.result.update);
+                if (response.shouldPrompt) {
+                  setUpdateSheetVisible(true);
+                }
+              } else {
+                setAvailableUpdate(null);
+              }
+            }
+          })
+          .catch(() => undefined);
+      }
+    });
+    return () => {
+      cancelled = true;
+      subscription.remove();
+    };
+  }, []);
+
+  const handleCheckForUpdates = useCallback(async () => {
+    setIsCheckingUpdate(true);
+    setUpdateSheetVisible(true);
+    try {
+      const response = await checkMobileClientUpdate({
+        manual: true,
+        autoCheckEnabled: preferencesRef.current.autoCheckUpdates,
+      });
+      if (response.checked) {
+        setUpdateResult(response.result);
+        if (response.result.status === "update-available") {
+          setAvailableUpdate(response.result.update);
+          setUpdateBannerDismissed(false);
+        } else {
+          setAvailableUpdate(null);
+        }
+      } else if (response.lastResult) {
+        setUpdateResult(response.lastResult);
+        if (response.lastResult.status === "update-available") {
+          setAvailableUpdate(response.lastResult.update);
+        }
+      } else {
+        setUpdateResult({
+          status: "error",
+          checkedAt: new Date().toISOString(),
+          currentVersion: mobileAppVersion,
+          code: "network",
+          message:
+            response.skippedReason === "unsupported-platform"
+              ? "当前平台暂不支持在线更新检测。"
+              : "未获取到更新检查结果，请稍后重试。",
+          releaseUrl: "https://github.com/Asheblog/Ai-Chat-web-UI/releases/latest",
+        });
+      }
+    } catch (error) {
+      setUpdateResult({
+        status: "error",
+        checkedAt: new Date().toISOString(),
+        currentVersion: mobileAppVersion,
+        code: "network",
+        message: error instanceof Error ? error.message : "检查更新失败，请稍后重试。",
+        releaseUrl: "https://github.com/Asheblog/Ai-Chat-web-UI/releases/latest",
+      });
+    } finally {
+      setIsCheckingUpdate(false);
+    }
+  }, [mobileAppVersion]);
+
+  const handleSkipUpdateVersion = useCallback((version: string) => {
+    setUpdateBannerDismissed(true);
+    void skipMobileUpdateVersion(version).catch(() => undefined);
+  }, []);
 
   const normalizedPreview = useMemo(
     () => resolveEndpointDraft(endpointProtocol, endpointInput),
@@ -758,13 +887,19 @@ function MobileRoot() {
         <WorkspaceScreen
           activeServer={activeProfile}
           apiClient={apiClient}
+          availableUpdate={availableUpdate}
+          isCheckingUpdate={isCheckingUpdate}
           isLoggingOut={isLoggingOut}
+          onCheckForUpdates={() => void handleCheckForUpdates()}
           onDismissPersistenceWarning={() => setPersistenceWarning(null)}
+          onDismissUpdateBanner={() => setUpdateBannerDismissed(true)}
           onLogout={() => void handleLogout()}
           onOpenServers={() => setServerManagerOpen(true)}
+          onOpenUpdatePrompt={() => setUpdateSheetVisible(true)}
           onUpdatePreferences={handleUpdatePreferences}
           persistenceWarning={persistenceWarning}
           preferences={preferences}
+          updateBannerDismissed={updateBannerDismissed}
           user={session.user}
         />
       );
@@ -891,6 +1026,15 @@ function MobileRoot() {
         profiles={profiles}
         theme={theme}
         visible={serverManagerOpen}
+      />
+      <UpdatePromptSheet
+        checking={isCheckingUpdate}
+        currentVersion={mobileAppVersion}
+        onClose={() => setUpdateSheetVisible(false)}
+        onRetry={() => void handleCheckForUpdates()}
+        onSkipVersion={handleSkipUpdateVersion}
+        result={updateResult}
+        visible={updateSheetVisible}
       />
     </SafeAreaView>
   );

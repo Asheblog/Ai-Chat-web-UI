@@ -1,4 +1,9 @@
 import type { BrandThemeColors } from "@aichat/shared";
+import type {
+  ClientUpdateCheckResult,
+  ClientUpdateInfo,
+  ClientUpdatePersistedState,
+} from "@aichat/shared/client-update";
 import type { AuthUser, Pagination } from "@aichat/shared/api-contract";
 import type {
   ChatStreamChunk,
@@ -118,7 +123,28 @@ export type DesktopPreferences = {
   desktopNotifications: boolean;
   /** 点击窗口关闭按钮时隐藏到系统托盘；退出需通过托盘右键菜单。 */
   closeToTray: boolean;
+  /** 启动时自动向 GitHub Releases 检查新版本。 */
+  autoCheckUpdates: boolean;
 };
+
+export type DesktopUpdateState = ClientUpdatePersistedState;
+
+export type DesktopUpdateCheckResponse =
+  | {
+      checked: true;
+      result: ClientUpdateCheckResult;
+      skippedVersion: string | null;
+      shouldPrompt: boolean;
+    }
+  | {
+      checked: false;
+      skippedReason: "disabled" | "cooldown" | "unsupported-platform";
+      skippedVersion: string | null;
+      lastCheckedAt: string | null;
+      lastResult: ClientUpdateCheckResult | null;
+    };
+
+export type { ClientUpdateCheckResult, ClientUpdateInfo, ClientUpdatePersistedState };
 
 export type ChatSession = {
   id: number;

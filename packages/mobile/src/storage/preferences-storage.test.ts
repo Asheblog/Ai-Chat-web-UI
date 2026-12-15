@@ -94,4 +94,21 @@ describe("移动端本地偏好存储 (preferences-storage)", () => {
     const reloaded = await loadMobilePreferences();
     expect(reloaded.defaultCotExpanded).toBe(true);
   });
+
+  it("autoCheckUpdates 默认开启，旧版缺失或非法值安全回退为 true 并可持久化 false", async () => {
+    const prefs = await loadMobilePreferences();
+    expect(prefs.autoCheckUpdates).toBe(true);
+
+    asyncStorage.map.set(
+      PREFERENCES_KEY,
+      JSON.stringify({ themeMode: "dark", autoCheckUpdates: "no" }),
+    );
+    expect((await loadMobilePreferences()).autoCheckUpdates).toBe(true);
+
+    asyncStorage.map.set(
+      PREFERENCES_KEY,
+      JSON.stringify({ ...DEFAULT_MOBILE_PREFERENCES, autoCheckUpdates: false }),
+    );
+    expect((await loadMobilePreferences()).autoCheckUpdates).toBe(false);
+  });
 });

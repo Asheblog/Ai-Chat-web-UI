@@ -13,6 +13,7 @@ import {
   View,
 } from "react-native";
 
+import type { ClientUpdateInfo } from "@aichat/shared/client-update";
 import type { MobileUser } from "../auth-types";
 import { formatWelcomeTitle, resolveBrandName } from "../branding";
 import { SessionDrawerContent } from "../components/drawer/SessionDrawer";
@@ -40,6 +41,12 @@ type WorkspaceScreenProps = {
   onUpdatePreferences: (patch: Partial<MobilePreferences>) => void;
   onOpenServers: () => void;
   onLogout: () => void;
+  availableUpdate?: ClientUpdateInfo | null;
+  isCheckingUpdate?: boolean;
+  updateBannerDismissed?: boolean;
+  onDismissUpdateBanner?: () => void;
+  onOpenUpdatePrompt?: () => void;
+  onCheckForUpdates?: () => void;
 };
 
 export function WorkspaceScreen({
@@ -53,6 +60,12 @@ export function WorkspaceScreen({
   onUpdatePreferences,
   onOpenServers,
   onLogout,
+  availableUpdate = null,
+  isCheckingUpdate = false,
+  updateBannerDismissed = false,
+  onDismissUpdateBanner,
+  onOpenUpdatePrompt,
+  onCheckForUpdates,
 }: WorkspaceScreenProps) {
   const { theme } = useAppTheme();
   const brandName = resolveBrandName(activeServer?.brandText);
@@ -508,6 +521,45 @@ export function WorkspaceScreen({
         ) : null}
 
         <View style={styles.mainStage}>
+          {availableUpdate && !updateBannerDismissed && onOpenUpdatePrompt ? (
+            <View
+              accessibilityLiveRegion="polite"
+              style={[
+                styles.errorBanner,
+                {
+                  backgroundColor: theme.primarySurface,
+                  borderBottomColor: theme.primary,
+                },
+              ]}
+            >
+              <MaterialCommunityIcons
+                color={theme.signalText}
+                name="update"
+                size={16}
+              />
+              <Pressable
+                accessibilityLabel={`发现新版本 v${availableUpdate.latestVersion}，点击查看升级`}
+                accessibilityRole="button"
+                onPress={onOpenUpdatePrompt}
+                style={styles.updateBannerPressable}
+              >
+                <Text style={[styles.errorBannerText, { color: theme.signalText }]}>
+                  发现新版本 v{availableUpdate.latestVersion}，点击查看升级
+                </Text>
+              </Pressable>
+              {onDismissUpdateBanner ? (
+                <Pressable
+                  accessibilityLabel="关闭更新提醒"
+                  accessibilityRole="button"
+                  onPress={onDismissUpdateBanner}
+                  style={styles.bannerAction}
+                >
+                  <MaterialCommunityIcons color={theme.signalText} name="close" size={16} />
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+
           {persistenceWarning ? (
             <View
               accessibilityLiveRegion="polite"
@@ -687,10 +739,14 @@ export function WorkspaceScreen({
         <SettingsScreen
           activeServer={activeServer}
           apiClient={apiClient}
+          availableUpdate={availableUpdate}
+          isCheckingUpdate={isCheckingUpdate}
           isLoggingOut={isLoggingOut}
           onBack={() => setView("chat")}
+          onCheckForUpdates={onCheckForUpdates}
           onLogout={onLogout}
           onOpenServers={onOpenServers}
+          onOpenUpdatePrompt={onOpenUpdatePrompt}
           onUpdatePreferences={onUpdatePreferences}
           preferences={preferences}
           user={user}
@@ -731,6 +787,9 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 18,
     paddingVertical: 4,
+  },
+  updateBannerPressable: {
+    flex: 1,
   },
   bannerAction: {
     alignItems: "center",

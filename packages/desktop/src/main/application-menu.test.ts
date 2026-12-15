@@ -41,6 +41,7 @@ describe("application-menu", () => {
     findByLabel("刷新数据")?.click?.({} as never, undefined, {} as never);
     findByLabel("管理服务器…")?.click?.({} as never, undefined, {} as never);
     findByLabel("设置…")?.click?.({} as never, undefined, {} as never);
+    findByLabel("检查更新…")?.click?.({} as never, undefined, {} as never);
 
     expect(sent).toEqual([
       "new-chat",
@@ -49,6 +50,7 @@ describe("application-menu", () => {
       "refresh",
       "manage-servers",
       "open-settings",
+      "check-updates",
     ]);
 
     findByLabel("重新加载窗口")?.click?.({} as never, undefined, {} as never);

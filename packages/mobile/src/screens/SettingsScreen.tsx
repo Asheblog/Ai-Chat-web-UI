@@ -12,6 +12,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Constants from "expo-constants";
 
+import type { ClientUpdateInfo } from "@aichat/shared/client-update";
 import type { MobileUser } from "../auth-types";
 import { KeyboardAvoidingContainer } from "../components/ui/KeyboardAvoidingContainer";
 import {
@@ -124,6 +125,10 @@ export function SettingsScreen({
   onLogout,
   onBack,
   isLoggingOut,
+  availableUpdate = null,
+  isCheckingUpdate = false,
+  onCheckForUpdates,
+  onOpenUpdatePrompt,
 }: {
   apiClient: MobileApiClient;
   user: MobileUser;
@@ -134,6 +139,10 @@ export function SettingsScreen({
   onLogout: () => void;
   onBack: () => void;
   isLoggingOut: boolean;
+  availableUpdate?: ClientUpdateInfo | null;
+  isCheckingUpdate?: boolean;
+  onCheckForUpdates?: () => void;
+  onOpenUpdatePrompt?: () => void;
 }) {
   const { theme, themeMode, setThemeMode, syncServerBrand, setSyncServerBrand } = useAppTheme();
   const insets = useSafeAreaInsets();
@@ -410,6 +419,13 @@ export function SettingsScreen({
             title="新对话默认联网搜索"
             value={preferences.defaultWebSearchEnabled}
           />
+          <SwitchRow
+            onValueChange={(next) => onUpdatePreferences({ autoCheckUpdates: next })}
+            subtitle="启动时向 GitHub Releases 检查新版本，发现更新时自动提示升级"
+            theme={theme}
+            title="启动时自动检查更新"
+            value={preferences.autoCheckUpdates}
+          />
         </View>
 
         <View style={styles.section}>
@@ -436,6 +452,26 @@ export function SettingsScreen({
               />
             </View>
           </SurfaceCard>
+          {(onCheckForUpdates || onOpenUpdatePrompt) ? (
+            <Button
+              icon="update"
+              label={
+                availableUpdate
+                  ? `发现新版本 v${availableUpdate.latestVersion} · 查看升级`
+                  : "检查更新"
+              }
+              loading={isCheckingUpdate}
+              onPress={() => {
+                if (availableUpdate && onOpenUpdatePrompt) {
+                  onOpenUpdatePrompt();
+                } else {
+                  onCheckForUpdates?.();
+                }
+              }}
+              theme={theme}
+              variant={availableUpdate ? "soft" : "secondary"}
+            />
+          ) : null}
           <Button
             icon="server-network"
             label="管理或切换服务器"

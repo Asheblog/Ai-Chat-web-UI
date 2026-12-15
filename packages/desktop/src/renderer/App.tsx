@@ -1,5 +1,6 @@
 import { KeyRound, Loader2, RefreshCw, Server } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ClientUpdateCheckResult, ClientUpdateInfo } from "@aichat/shared/client-update";
 import type {
   AuthCredentialStatusResult,
   AuthUnauthorizedEvent,
@@ -16,6 +17,7 @@ import { AuthScreen, type AuthScreenNotice } from "./components/AuthScreen";
 import { EndpointScreen, type EndpointSaveState } from "./components/EndpointScreen";
 import { ServerManagerModal } from "./components/ServerManagerModal";
 import { TitleBar } from "./components/TitleBar";
+import { UpdatePromptModal } from "./components/UpdatePromptModal";
 import { WorkspaceView } from "./components/WorkspaceView";
 import { Button } from "./components/common/Primitives";
 import {
@@ -81,6 +83,10 @@ export function App() {
   const [systemScheme, setSystemScheme] = useState<ResolvedColorScheme>(() => readSystemScheme());
   const [platform, setPlatform] = useState<string>("win32");
   const [desktopVersion, setDesktopVersion] = useState<string>("1.0.0");
+  const [availableUpdate, setAvailableUpdate] = useState<ClientUpdateInfo | null>(null);
+  const [updateResult, setUpdateResult] = useState<ClientUpdateCheckResult | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
 
   const [profiles, setProfiles] = useState<ServerProfile[]>([]);
   const profilesRef = useRef<ServerProfile[]>([]);
@@ -118,8 +124,11 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   useLayoutEffect(() => {
-    titlebarRef.current?.toggleAttribute("inert", settingsOpen || serverManagerOpen);
-  }, [settingsOpen, serverManagerOpen]);
+    titlebarRef.current?.toggleAttribute(
+      "inert",
+      settingsOpen || serverManagerOpen || updateModalOpen,
+    );
+  }, [settingsOpen, serverManagerOpen, updateModalOpen]);
 
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === activeProfileId) ?? null,
@@ -307,6 +316,22 @@ export function App() {
         if (appInfo?.platform) setPlatform(appInfo.platform);
         if (appInfo?.version) setDesktopVersion(appInfo.version);
 
+        if (prefs.autoCheckUpdates && window.aichatDesktop?.app?.checkForUpdates) {
+          void window.aichatDesktop.app
+            .checkForUpdates({ manual: false })
+            .then((res) => {
+              if (!mounted || !res || res.checked !== true) return;
+              setUpdateResult(res.result);
+              if (res.result.status === "update-available") {
+                setAvailableUpdate(res.result.update);
+                if (res.shouldPrompt) {
+                  setUpdateModalOpen(true);
+                }
+              }
+            })
+            .catch(() => undefined);
+        }
+
         profilesRef.current = profileState.profiles;
         setProfiles(profileState.profiles);
         setActiveProfileId(profileState.activeProfileId);
@@ -478,6 +503,81 @@ export function App() {
     setPreferences(next);
     void saveDesktopPreferences(next).catch(() => undefined);
   }, []);
+
+  const handleCheckForUpdates = useCallback(async () => {
+    const bridge = window.aichatDesktop?.app?.checkForUpdates;
+    if (!bridge) {
+      setUpdateResult({
+        status: "error",
+        checkedAt: new Date().toISOString(),
+        currentVersion: desktopVersion,
+        code: "network",
+        message: "当前桌面环境不支持在线更新检测。",
+        releaseUrl: "https://github.com/Asheblog/Ai-Chat-web-UI/releases/latest",
+      });
+      setUpdateModalOpen(true);
+      return;
+    }
+    setIsCheckingUpdate(true);
+    setUpdateModalOpen(true);
+    try {
+      const response = await bridge({ manual: true });
+      if (response && response.checked === true) {
+        setUpdateResult(response.result);
+        if (response.result.status === "update-available") {
+          setAvailableUpdate(response.result.update);
+        } else {
+          setAvailableUpdate(null);
+        }
+      } else if (response && response.checked === false && response.lastResult) {
+        setUpdateResult(response.lastResult);
+        if (response.lastResult.status === "update-available") {
+          setAvailableUpdate(response.lastResult.update);
+        } else {
+          setAvailableUpdate(null);
+        }
+      } else {
+        setUpdateResult({
+          status: "error",
+          checkedAt: new Date().toISOString(),
+          currentVersion: desktopVersion,
+          code: "network",
+          message:
+            response?.checked === false && response.skippedReason === "unsupported-platform"
+              ? "当前平台暂不支持在线更新检测。"
+              : "未获取到更新检查结果，请稍后重试。",
+          releaseUrl: "https://github.com/Asheblog/Ai-Chat-web-UI/releases/latest",
+        });
+      }
+    } catch (error) {
+      setUpdateResult({
+        status: "error",
+        checkedAt: new Date().toISOString(),
+        currentVersion: desktopVersion,
+        code: "network",
+        message: error instanceof Error ? error.message : "检查更新失败，请稍后重试。",
+        releaseUrl: "https://github.com/Asheblog/Ai-Chat-web-UI/releases/latest",
+      });
+    } finally {
+      setIsCheckingUpdate(false);
+    }
+  }, [desktopVersion]);
+
+  const handleSkipUpdateVersion = useCallback((version: string) => {
+    setAvailableUpdate((prev) => (prev?.latestVersion === version ? null : prev));
+    void window.aichatDesktop?.app?.skipUpdateVersion?.(version).catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = window.aichatDesktop?.window?.onCommand?.((command) => {
+      if (command === "check-updates") {
+        void handleCheckForUpdates();
+      }
+    });
+    return () => {
+      unsubscribe?.();
+    };
+  }, [handleCheckForUpdates]);
 
   // 设置页里的改名 / 头像 / 个人提示词保存后回写当前会话，标题栏与气泡立刻一致。
   const handleUserUpdated = useCallback((updatedUser: DesktopUser) => {
@@ -694,11 +794,15 @@ export function App() {
         <WorkspaceView
           activeServer={activeProfile}
           apiClient={apiClient}
+          availableUpdate={availableUpdate}
           desktopVersion={desktopVersion}
+          isCheckingUpdate={isCheckingUpdate}
           isLoggingOut={isLoggingOut}
           onBrandingChanged={handleBrandingChanged}
+          onCheckForUpdates={() => void handleCheckForUpdates()}
           onLogout={() => void handleLogout()}
           onOpenServers={() => setServerManagerOpen(true)}
+          onOpenUpdateModal={() => setUpdateModalOpen(true)}
           onSetSettingsOpen={setSettingsOpen}
           onSetSidebarOpen={setSidebarOpen}
           onUpdatePreferences={handleUpdatePreferences}
@@ -707,6 +811,7 @@ export function App() {
           serverManagerOpen={serverManagerOpen}
           settingsOpen={settingsOpen}
           sidebarOpen={sidebarOpen}
+          updateModalOpen={updateModalOpen}
           user={session.user}
         />
       );
@@ -817,10 +922,12 @@ export function App() {
     <div className="app-shell">
       <TitleBar
         activeProfile={activeProfile}
+        availableUpdateVersion={availableUpdate?.latestVersion ?? null}
         headerRef={titlebarRef}
         onChangeThemeMode={(mode) => handleUpdatePreferences({ themeMode: mode })}
         onOpenServers={() => setServerManagerOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenUpdateModal={() => setUpdateModalOpen(true)}
         onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
         platform={platform}
         settingsActive={settingsOpen}
@@ -844,6 +951,16 @@ export function App() {
         onSelectProfile={(p) => void handleSelectProfile(p)}
         profiles={profiles}
         visible={serverManagerOpen}
+      />
+      <UpdatePromptModal
+        checking={isCheckingUpdate}
+        currentVersion={desktopVersion}
+        onClose={() => setUpdateModalOpen(false)}
+        onRetry={() => void handleCheckForUpdates()}
+        onSkipVersion={handleSkipUpdateVersion}
+        platform={platform}
+        result={updateResult}
+        visible={updateModalOpen}
       />
     </div>
   );

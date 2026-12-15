@@ -30,6 +30,7 @@ import type {
   ThemeMode,
 } from "../shared/types";
 import { createApiProxy, type ApiProxy } from "./api-proxy";
+import { createDesktopAppUpdater, type DesktopAppUpdater } from "./app-updater";
 import {
   buildApplicationMenu,
   buildMoreMenu,
@@ -112,6 +113,7 @@ let mainWindow: BrowserWindow | null = null;
 let desktopStore: DesktopStore | null = null;
 let tokenStore: TokenStore | null = null;
 let apiProxy: ApiProxy | null = null;
+let appUpdater: DesktopAppUpdater | null = null;
 let nativeActions: NativeActions | null = null;
 let currentScheme: ResolvedColorScheme = "light";
 let menuContext: { connected: boolean; host?: string } = { connected: false };
@@ -443,6 +445,17 @@ function registerIpcHandlers(): void {
   }));
 
   handleIpc(
+    IPC_CHANNELS.APP_CHECK_UPDATE,
+    (options?: { manual?: boolean }) =>
+      appUpdater!.checkForUpdates({ manual: options?.manual === true }),
+  );
+
+  handleIpc(
+    IPC_CHANNELS.APP_SKIP_UPDATE_VERSION,
+    (version: string | null) => appUpdater!.skipVersion(version),
+  );
+
+  handleIpc(
     IPC_CHANNELS.WINDOW_SET_THEME,
     (params: { mode?: ThemeMode; scheme?: ResolvedColorScheme }) => {
       const mode: ThemeMode =
@@ -694,6 +707,16 @@ if (!app.requestSingleInstanceLock()) {
       nativeActions = createNativeActions({
         getWindow: () => mainWindow,
         apiProxy,
+      });
+
+      const updateSession = session.fromPartition("app-update");
+      appUpdater = createDesktopAppUpdater({
+        currentVersion: app.getVersion(),
+        platform: process.platform,
+        arch: process.arch,
+        store: desktopStore,
+        fetch: (input, init) =>
+          updateSession.fetch(input instanceof URL ? input.toString() : input, init),
       });
 
       protocol.handle("aichat-media", (request) => apiProxy!.handleMediaProtocol(request));

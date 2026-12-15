@@ -136,6 +136,10 @@ export function buildMoreMenu({
       accelerator: APP_MENU_ACCELERATORS.openSettings,
       click: () => handlers.sendCommand("open-settings"),
     },
+    {
+      label: "检查更新…",
+      click: () => handlers.sendCommand("check-updates"),
+    },
     { type: "separator" },
     reloadItem(handlers),
     { label: "页面缩放", submenu: zoomItems(handlers) },
@@ -169,6 +173,10 @@ export function buildApplicationMenu({
           label: "设置…",
           accelerator: APP_MENU_ACCELERATORS.openSettings,
           click: () => handlers.sendCommand("open-settings"),
+        },
+        {
+          label: "检查更新…",
+          click: () => handlers.sendCommand("check-updates"),
         },
         { type: "separator" },
         { role: "services" },

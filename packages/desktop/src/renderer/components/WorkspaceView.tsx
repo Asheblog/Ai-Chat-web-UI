@@ -2,6 +2,7 @@ import { AlertCircle, Loader2, Plus, RefreshCw, Settings, X } from "lucide-react
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   ChatSession,
+  ClientUpdateInfo,
   DesktopPreferences,
   DesktopSystemSettings,
   DesktopUser,
@@ -34,6 +35,11 @@ export function WorkspaceView({
   onLogout,
   onUserUpdated,
   onBrandingChanged,
+  availableUpdate = null,
+  isCheckingUpdate = false,
+  onCheckForUpdates,
+  onOpenUpdateModal,
+  updateModalOpen = false,
 }: {
   apiClient: DesktopApiClient;
   user: DesktopUser;
@@ -51,6 +57,11 @@ export function WorkspaceView({
   onLogout: () => void;
   onUserUpdated?: (user: DesktopUser) => void;
   onBrandingChanged?: () => void;
+  availableUpdate?: ClientUpdateInfo | null;
+  isCheckingUpdate?: boolean;
+  onCheckForUpdates?: () => void;
+  onOpenUpdateModal?: () => void;
+  updateModalOpen?: boolean;
 }) {
   const brandName = resolveBrandName(activeServer?.brandText);
   const [windowWidth, setWindowWidth] = useState(
@@ -622,16 +633,20 @@ export function WorkspaceView({
         <SettingsView
           activeServer={activeServer}
           apiClient={apiClient}
+          availableUpdate={availableUpdate}
           desktopVersion={desktopVersion}
+          isCheckingUpdate={isCheckingUpdate}
           isLoggingOut={isLoggingOut}
           onBack={handleCloseSettings}
           onBrandingChanged={onBrandingChanged}
+          onCheckForUpdates={onCheckForUpdates}
           onLogout={onLogout}
           onOpenServers={onOpenServers}
+          onOpenUpdateModal={onOpenUpdateModal}
           onUpdatePreferences={onUpdatePreferences}
           onUserUpdated={onUserUpdated}
           preferences={preferences}
-          suspended={serverManagerOpen}
+          suspended={serverManagerOpen || updateModalOpen}
           user={user}
         />
       ) : null}

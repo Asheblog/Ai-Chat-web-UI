@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition } from "react";
 import { SlidersHorizontal, Server } from "lucide-react";
-import type { DesktopPreferences, DesktopUser, ServerProfile, ThemeMode } from "../../shared/types";
+import type { ClientUpdateInfo, DesktopPreferences, DesktopUser, ServerProfile, ThemeMode } from "../../shared/types";
 import type { DesktopApiClient } from "../api/desktop-api-client";
 import { openExternalUrl } from "../components/common/native-helpers";
 import { SettingsShell } from "@/components/settings/shell";
@@ -81,6 +81,10 @@ export type DesktopWebSettingsHostProps = {
   onRequestLogout: () => void;
   onUserUpdated: (user: DesktopUser) => void;
   onBrandingChanged: () => void;
+  availableUpdate?: ClientUpdateInfo | null;
+  isCheckingUpdate?: boolean;
+  onCheckForUpdates?: () => void;
+  onOpenUpdateModal?: () => void;
 };
 
 function toActorContext(user: DesktopUser) {
@@ -151,6 +155,10 @@ export function DesktopWebSettingsHost({
   onRequestLogout,
   onUserUpdated,
   onBrandingChanged,
+  availableUpdate = null,
+  isCheckingUpdate = false,
+  onCheckForUpdates,
+  onOpenUpdateModal,
 }: DesktopWebSettingsHostProps) {
   const isAdmin = user.role === "ADMIN";
   const startLeaf = resolveInitialLeaf(initialLeaf, isAdmin);
@@ -394,9 +402,13 @@ export function DesktopWebSettingsHost({
           <DesktopServerAccountPage
             activeServer={activeServer}
             apiClient={apiClient}
+            availableUpdate={availableUpdate}
             desktopVersion={desktopVersion}
+            isCheckingUpdate={isCheckingUpdate}
             isLoggingOut={isLoggingOut}
+            onCheckForUpdates={onCheckForUpdates}
             onOpenServers={onOpenServers}
+            onOpenUpdateModal={onOpenUpdateModal}
             onRequestLogout={onRequestLogout}
             user={user}
           />

@@ -163,6 +163,8 @@ function renderSettings(options?: {
   onUpdatePreferences?: (patch: Partial<typeof DEFAULT_DESKTOP_PREFERENCES>) => void;
   onUserUpdated?: (user: DesktopUser) => void;
   onBrandingChanged?: () => void;
+  onCheckForUpdates?: () => void;
+  onOpenUpdateModal?: () => void;
   router?: Router;
 }) {
   const user = options?.user ?? ADMIN;
@@ -181,8 +183,10 @@ function renderSettings(options?: {
       isLoggingOut={false}
       onBack={onBack}
       onBrandingChanged={options?.onBrandingChanged}
+      onCheckForUpdates={options?.onCheckForUpdates}
       onLogout={onLogout}
       onOpenServers={onOpenServers}
+      onOpenUpdateModal={options?.onOpenUpdateModal}
       onUpdatePreferences={onUpdatePreferences}
       onUserUpdated={options?.onUserUpdated}
       preferences={DEFAULT_DESKTOP_PREFERENCES}
@@ -346,12 +350,16 @@ describe("SettingsView (桌面端复用 Web 完整设置)", () => {
     fireEvent.click(screen.getByRole("switch", { name: "新对话默认联网搜索" }));
     // 默认 false，点击后变 true
     expect(onUpdatePreferences).toHaveBeenCalledWith({ defaultWebSearchEnabled: true });
+
+    fireEvent.click(screen.getByRole("switch", { name: "启动时自动检查更新" }));
+    expect(onUpdatePreferences).toHaveBeenCalledWith({ autoCheckUpdates: false });
   });
 
   it("shows server and account details and routes server manager / logout", async () => {
     const onOpenServers = vi.fn();
     const onLogout = vi.fn();
-    renderSettings({ onOpenServers, onLogout });
+    const onCheckForUpdates = vi.fn();
+    renderSettings({ onOpenServers, onLogout, onCheckForUpdates });
 
     await expandSection("桌面客户端");
     fireEvent.click(await screen.findByRole("button", { name: "服务器与账号" }, LAZY_TIMEOUT));
@@ -363,6 +371,9 @@ describe("SettingsView (桌面端复用 Web 完整设置)", () => {
     // 服务端版本来自 desktop apiClient 的 app-info
     await waitFor(() => expect(screen.getByText("2.3.0")).toBeInTheDocument());
     expect(screen.getByText("1.0.0")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "检查更新" }));
+    expect(onCheckForUpdates).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "管理或切换服务器" }));
     expect(onOpenServers).toHaveBeenCalledTimes(1);
