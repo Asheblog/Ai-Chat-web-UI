@@ -21,6 +21,7 @@ status: accepted
    - 并行构建 4 端安装包后，在 `publish` job 下载并校验全部 8 个文件（Windows x64 `.exe`、macOS arm64 `.dmg`、Android `.apk`、iOS 未签名 `.ipa` 及各自 `.sha256`），核对每个文件名与 SHA-256。首次发布先创建草稿，集齐八个文件再公开；重跑只补传缺少的文件，不覆盖已有资产。
    - `publish` job 运行在 Linux；移动端 CI 会用 macOS 自带的 `/bin/bash`（Bash 3.2）执行同一发布脚本的回归测试。脚本必须兼容 Bash 3.2，且没有 `sha256sum` 时使用 `shasum -a 256`。
    - **安全与签名策略继承**：保留 [ADR-0050](0050-desktop-release-ships-unsigned-artifacts.md) 桌面端未签名策略（`CSC_IDENTITY_AUTO_DISCOVERY=false`、PE/arm64/`hdiutil`/`.sha256` 校验与 SmartScreen / Gatekeeper 提示）及 [ADR-0027](0027-android-release-uses-self-managed-signing-and-tagged-github-releases.md) / [ADR-0051](0051-mobile-cross-platform-ink-mist-and-unsigned-ci.md) 的 Android 四项 Secrets 三态签名（全配置校验固定证书、全空生成临时证书试装、半配置失败）与未签名 iOS 侧载 IPA；移除旧版绑定 `desktop-v*` Tag 规则的 GitHub Environment 限制，改由 `validate` job 统一守卫。
+   - **Windows 与 Android 客户端检查更新**：两个客户端通过 `@aichat/shared/client-update` 查询本项目的正式 GitHub Release，只把当前平台、架构和版本对应的发布资产当作可下载的安装包。用户确认后交由浏览器打开链接，应用不在后台下载安装包，也不自动安装。关闭自动检查不影响手动检查。
 
 2. **服务端与前端版本单一事实源**：
    - 全仓基准版本统一对齐至 `2.2.0`（含移动端 `android.versionCode: 8`、`ios.buildNumber: "8"`）。
