@@ -161,6 +161,21 @@ export const updateSystemSettings = async (
   if (typeof rest.webSearchApiKeyDeepseek === 'string') {
     patch.webSearchApiKeyDeepseek = rest.webSearchApiKeyDeepseek
   }
+  if (typeof rest.urlReaderSupadataAllowAuto === 'boolean') {
+    patch.urlReaderSupadataAllowAuto = rest.urlReaderSupadataAllowAuto
+  }
+  if (typeof rest.urlReaderJinaFallbackEnable === 'boolean') {
+    patch.urlReaderJinaFallbackEnable = rest.urlReaderJinaFallbackEnable
+  }
+  if (typeof rest.urlReaderYoutubeApiKey === 'string') {
+    patch.urlReaderYoutubeApiKey = rest.urlReaderYoutubeApiKey
+  }
+  if (typeof rest.urlReaderSupadataApiKey === 'string') {
+    patch.urlReaderSupadataApiKey = rest.urlReaderSupadataApiKey
+  }
+  if (typeof rest.urlReaderJinaApiKey === 'string') {
+    patch.urlReaderJinaApiKey = rest.urlReaderJinaApiKey
+  }
   if (typeof rest.taskTraceEnabled === 'boolean') patch.taskTraceEnabled = rest.taskTraceEnabled
   if (typeof rest.taskTraceDefaultOn === 'boolean') patch.taskTraceDefaultOn = rest.taskTraceDefaultOn
   if (typeof rest.taskTraceAdminOnly === 'boolean') patch.taskTraceAdminOnly = rest.taskTraceAdminOnly

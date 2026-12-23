@@ -38,6 +38,8 @@ export type UrlReadEngineName =
   | 'python'
   | 'wayback'
   | 'provided'
+  | 'youtube_api'
+  | 'jina_reader'
 
 export interface UrlReadAttempt {
   engine: UrlReadEngineName
@@ -70,7 +72,7 @@ export interface UrlReadResult {
   error?: string
   errorCode?: UrlReadErrorCode
   httpStatus?: number
-  fallbackUsed?: 'none' | 'crawler' | 'browser' | 'deepseek_fetch' | 'document' | 'wayback' | 'python' | 'provided'
+  fallbackUsed?: 'none' | 'crawler' | 'browser' | 'deepseek_fetch' | 'document' | 'wayback' | 'python' | 'provided' | 'youtube_api' | 'jina_reader'
   engine?: UrlReadEngineName
   attempts?: UrlReadAttempt[]
   finalUrl?: string
@@ -114,6 +116,12 @@ export interface UrlReaderOptions {
   renderWaitMs?: number
   enableDeepseekFallback?: boolean
   deepseekApiKey?: string
+  youtubeApiKey?: string
+  supadataApiKey?: string
+  supadataAllowAuto?: boolean
+  enableJinaFallback?: boolean
+  jinaApiKey?: string
+  youtubeCacheDir?: string
   signal?: AbortSignal
   /** current 默认；history 才允许使用 Wayback 存档并返回 archivedAt。 */
   purpose?: RetrievalPurpose

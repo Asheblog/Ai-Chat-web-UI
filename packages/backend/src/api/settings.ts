@@ -180,6 +180,11 @@ export const createSettingsApi = (deps: SettingsApiDeps) => {
     web_search_api_key_exa: z.string().optional(),
     web_search_api_key_deepseek: z.string().optional(),
     web_search_deepseek_fetch_enable: z.boolean().optional(),
+    url_reader_youtube_api_key: z.string().optional(),
+    url_reader_supadata_api_key: z.string().optional(),
+    url_reader_supadata_allow_auto: z.boolean().optional(),
+    url_reader_jina_fallback_enable: z.boolean().optional(),
+    url_reader_jina_api_key: z.string().optional(),
     web_search_result_limit: z
       .number()
       .int()

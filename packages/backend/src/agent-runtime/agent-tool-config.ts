@@ -75,6 +75,11 @@ export interface AgentPythonToolConfig {
 export interface AgentUrlReaderConfig {
   enableDeepseekFallback?: boolean;
   deepseekApiKey?: string;
+  youtubeApiKey?: string;
+  supadataApiKey?: string;
+  supadataAllowAuto?: boolean;
+  enableJinaFallback?: boolean;
+  jinaApiKey?: string;
   timeout: number;
   maxContentLength: number;
   maxBodyBytes: number;
@@ -391,6 +396,17 @@ export const buildAgentUrlReaderConfig = (
     renderWaitMs,
     enableDeepseekFallback: parseBooleanSetting(sysMap.web_search_deepseek_fetch_enable ?? env.WEB_SEARCH_DEEPSEEK_FETCH_ENABLE, false),
     deepseekApiKey: (sysMap.web_search_api_key_deepseek ?? env.WEB_SEARCH_API_KEY_DEEPSEEK ?? '').trim() || undefined,
+    youtubeApiKey: (sysMap.url_reader_youtube_api_key ?? env.URL_READER_YOUTUBE_API_KEY ?? env.YOUTUBE_API_KEY ?? '').trim() || undefined,
+    supadataApiKey: (sysMap.url_reader_supadata_api_key ?? env.URL_READER_SUPADATA_API_KEY ?? env.SUPADATA_API_KEY ?? '').trim() || undefined,
+    supadataAllowAuto: parseBooleanSetting(
+      sysMap.url_reader_supadata_allow_auto ?? env.URL_READER_SUPADATA_ALLOW_AUTO,
+      false,
+    ),
+    enableJinaFallback: parseBooleanSetting(
+      sysMap.url_reader_jina_fallback_enable ?? env.URL_READER_JINA_FALLBACK_ENABLE,
+      false,
+    ),
+    jinaApiKey: (sysMap.url_reader_jina_api_key ?? env.URL_READER_JINA_API_KEY ?? env.JINA_API_KEY ?? '').trim() || undefined,
   };
 };
 

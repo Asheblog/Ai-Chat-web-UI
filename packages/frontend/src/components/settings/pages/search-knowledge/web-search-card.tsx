@@ -22,6 +22,12 @@ import type { WebSearchScope } from "@aichat/shared"
 import { ApiKeyFields } from "./web-search/api-key-fields"
 import { EngineSelection } from "./web-search/engine-selection"
 import {
+  UrlReaderEnhancements,
+  type UrlReaderCredentialKind,
+  type UrlReaderEnhancementsClears,
+  type UrlReaderEnhancementsDrafts,
+} from "./web-search/url-reader-enhancements"
+import {
   SearchExecutionParams,
   type SearchExecutionValues,
 } from "./web-search/search-execution-params"
@@ -58,6 +64,16 @@ const EMPTY_KEY_CLEARS: Record<WebSearchEngine, boolean> = {
   metaso: false,
   exa: false,
   deepseek: false,
+}
+const EMPTY_URL_READER_DRAFTS: UrlReaderEnhancementsDrafts = {
+  youtubeApiKey: "",
+  supadataApiKey: "",
+  jinaApiKey: "",
+}
+const EMPTY_URL_READER_CLEARS: UrlReaderEnhancementsClears = {
+  youtube: false,
+  supadata: false,
+  jina: false,
 }
 
 const readEnabled = (settings: SystemSettings) => Boolean(settings.webSearchAgentEnable ?? false)
@@ -104,6 +120,10 @@ export function WebSearchCard({ settings, update }: WebSearchCardProps) {
   const [includeRaw, setIncludeRaw] = useState(false)
   const [bilingualMode, setBilingualMode] = useState<WebSearchBilingualMode>("conditional")
   const [deepseekFetchEnable, setDeepseekFetchEnable] = useState(false)
+  const [urlReaderDrafts, setUrlReaderDrafts] = useState<UrlReaderEnhancementsDrafts>({ ...EMPTY_URL_READER_DRAFTS })
+  const [urlReaderClears, setUrlReaderClears] = useState<UrlReaderEnhancementsClears>({ ...EMPTY_URL_READER_CLEARS })
+  const [supadataAllowAuto, setSupadataAllowAuto] = useState(false)
+  const [jinaFallbackEnable, setJinaFallbackEnable] = useState(false)
   const [execution, setExecution] = useState<SearchExecutionValues>(() => readExecution(settings))
   const [keyDrafts, setKeyDrafts] = useState({ ...EMPTY_KEY_DRAFTS })
   const [keyClears, setKeyClears] = useState({ ...EMPTY_KEY_CLEARS })
@@ -121,9 +141,13 @@ export function WebSearchCard({ settings, update }: WebSearchCardProps) {
     setIncludeRaw(Boolean(settings.webSearchIncludeRaw ?? false))
     setBilingualMode(readBilingualMode(settings))
     setDeepseekFetchEnable(Boolean(settings.webSearchDeepseekFetchEnable ?? false))
+    setSupadataAllowAuto(Boolean(settings.urlReaderSupadataAllowAuto ?? false))
+    setJinaFallbackEnable(Boolean(settings.urlReaderJinaFallbackEnable ?? false))
     setExecution(readExecution(settings))
     setKeyDrafts({ ...EMPTY_KEY_DRAFTS })
     setKeyClears({ ...EMPTY_KEY_CLEARS })
+    setUrlReaderDrafts({ ...EMPTY_URL_READER_DRAFTS })
+    setUrlReaderClears({ ...EMPTY_URL_READER_CLEARS })
   }, [settings])
 
   // 已保存的 Key 或本次草稿都算"可用"，清除标记优先
@@ -165,6 +189,24 @@ export function WebSearchCard({ settings, update }: WebSearchCardProps) {
     keyDrafts.deepseek.trim() !== ""
   const keyClearPending = Object.values(keyClears).some(Boolean)
 
+  const urlReaderHasKey = (kind: UrlReaderCredentialKind): boolean => {
+    if (urlReaderClears[kind]) return false
+    const saved =
+      kind === "youtube"
+        ? Boolean(settings.urlReaderHasYoutubeApiKey)
+        : kind === "supadata"
+          ? Boolean(settings.urlReaderHasSupadataApiKey)
+          : Boolean(settings.urlReaderHasJinaApiKey)
+    const draft = urlReaderDrafts[`${kind}ApiKey` as keyof UrlReaderEnhancementsDrafts]
+    return saved || draft.trim() !== ""
+  }
+
+  const urlReaderKeyDraftChanged =
+    urlReaderDrafts.youtubeApiKey.trim() !== "" ||
+    urlReaderDrafts.supadataApiKey.trim() !== "" ||
+    urlReaderDrafts.jinaApiKey.trim() !== ""
+  const urlReaderKeyClearPending = Object.values(urlReaderClears).some(Boolean)
+
   const changed =
     enabled !== readEnabled(settings) ||
     !arraysEqual(engines, savedEngines) ||
@@ -175,6 +217,10 @@ export function WebSearchCard({ settings, update }: WebSearchCardProps) {
     includeRaw !== Boolean(settings.webSearchIncludeRaw ?? false) ||
     bilingualMode !== savedBilingualMode ||
     deepseekFetchEnable !== Boolean(settings.webSearchDeepseekFetchEnable ?? false) ||
+    supadataAllowAuto !== Boolean(settings.urlReaderSupadataAllowAuto ?? false) ||
+    jinaFallbackEnable !== Boolean(settings.urlReaderJinaFallbackEnable ?? false) ||
+    urlReaderKeyDraftChanged ||
+    urlReaderKeyClearPending ||
     execution.parallelMaxEngines !== savedExecution.parallelMaxEngines ||
     execution.parallelMaxQueriesPerCall !== savedExecution.parallelMaxQueriesPerCall ||
     execution.parallelTimeoutMs !== savedExecution.parallelTimeoutMs ||
@@ -256,12 +302,22 @@ export function WebSearchCard({ settings, update }: WebSearchCardProps) {
     else if (keyClears.exa) payload.webSearchApiKeyExa = ""
     if (keyDrafts.deepseek.trim()) payload.webSearchApiKeyDeepseek = keyDrafts.deepseek.trim()
     else if (keyClears.deepseek) payload.webSearchApiKeyDeepseek = ""
+    payload.urlReaderSupadataAllowAuto = supadataAllowAuto
+    payload.urlReaderJinaFallbackEnable = jinaFallbackEnable
+    if (urlReaderDrafts.youtubeApiKey.trim()) payload.urlReaderYoutubeApiKey = urlReaderDrafts.youtubeApiKey.trim()
+    else if (urlReaderClears.youtube) payload.urlReaderYoutubeApiKey = ""
+    if (urlReaderDrafts.supadataApiKey.trim()) payload.urlReaderSupadataApiKey = urlReaderDrafts.supadataApiKey.trim()
+    else if (urlReaderClears.supadata) payload.urlReaderSupadataApiKey = ""
+    if (urlReaderDrafts.jinaApiKey.trim()) payload.urlReaderJinaApiKey = urlReaderDrafts.jinaApiKey.trim()
+    else if (urlReaderClears.jina) payload.urlReaderJinaApiKey = ""
 
     setSaving(true)
     try {
       await update(payload)
       setKeyDrafts({ ...EMPTY_KEY_DRAFTS })
       setKeyClears({ ...EMPTY_KEY_CLEARS })
+      setUrlReaderDrafts({ ...EMPTY_URL_READER_DRAFTS })
+      setUrlReaderClears({ ...EMPTY_URL_READER_CLEARS })
       toast({ title: "联网搜索设置已保存" })
     } catch (error) {
       // 保存失败时保留当前输入，只提示失败原因
@@ -460,6 +516,30 @@ export function WebSearchCard({ settings, update }: WebSearchCardProps) {
           )}
         </SettingRow>
       </div>
+
+      <UrlReaderEnhancements
+        drafts={urlReaderDrafts}
+        clears={urlReaderClears}
+        hasKey={{
+          youtube: urlReaderHasKey("youtube"),
+          supadata: urlReaderHasKey("supadata"),
+          jina: urlReaderHasKey("jina"),
+        }}
+        supadataAllowAuto={supadataAllowAuto}
+        jinaFallbackEnable={jinaFallbackEnable}
+        onDraftChange={(kind, value) => {
+          const fieldKey = `${kind}ApiKey` as keyof UrlReaderEnhancementsDrafts
+          setUrlReaderDrafts((prev) => ({ ...prev, [fieldKey]: value }))
+          if (value) setUrlReaderClears((prev) => ({ ...prev, [kind]: false }))
+        }}
+        onClear={(kind) => {
+          const fieldKey = `${kind}ApiKey` as keyof UrlReaderEnhancementsDrafts
+          setUrlReaderDrafts((prev) => ({ ...prev, [fieldKey]: "" }))
+          setUrlReaderClears((prev) => ({ ...prev, [kind]: true }))
+        }}
+        onSupadataAllowAutoChange={setSupadataAllowAuto}
+        onJinaFallbackEnableChange={setJinaFallbackEnable}
+      />
     </FeatureCard>
   )
 }

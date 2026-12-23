@@ -8,7 +8,7 @@
 
 import { combineAbortSignals } from '../abort-signal'
 
-export type ReadPhase = 'native' | 'crawler' | 'feed' | 'browser' | 'python' | 'wayback'
+export type ReadPhase = 'native' | 'crawler' | 'feed' | 'browser' | 'python' | 'wayback' | 'youtube' | 'jina'
 
 export const DEFAULT_TOTAL_TIMEOUT_MS = 30_000
 
@@ -18,6 +18,8 @@ export const DEFAULT_PHASE_LIMITS: Partial<Record<ReadPhase, number>> = {
   feed: 1_500,
   python: 4_000,
   wayback: 8_000,
+  youtube: 15_000,
+  jina: 12_000,
 }
 
 export interface BudgetStopError {

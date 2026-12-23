@@ -169,6 +169,8 @@ const normalizeReadFallbackUsed = (value: UrlReadResult['fallbackUsed']): AutoRe
     case 'wayback':
     case 'python':
     case 'provided':
+    case 'youtube_api':
+    case 'jina_reader':
       return value
     default:
       return 'none'
@@ -1385,6 +1387,11 @@ export class WebSearchToolHandler implements IToolHandler {
             maxBodyBytes: readerConfig?.maxBodyBytes,
             enableDeepseekFallback: deepseekFetchEnabled,
             deepseekApiKey,
+            youtubeApiKey: readerConfig?.youtubeApiKey,
+            supadataApiKey: readerConfig?.supadataApiKey,
+            supadataAllowAuto: readerConfig?.supadataAllowAuto,
+            enableJinaFallback: readerConfig?.enableJinaFallback,
+            jinaApiKey: readerConfig?.jinaApiKey,
             timeout: timeoutMs,
             maxContentLength: autoReadMaxContentLength,
             // 默认使用有界短缓存；仅显式 fresh=true 时才以 current 绕过缓存

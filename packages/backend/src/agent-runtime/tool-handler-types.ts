@@ -185,6 +185,11 @@ export interface PdfExportHandlerConfig {
 export interface WebSearchUrlReaderConfig {
   enableDeepseekFallback?: boolean
   deepseekApiKey?: string
+  youtubeApiKey?: string
+  supadataApiKey?: string
+  supadataAllowAuto?: boolean
+  enableJinaFallback?: boolean
+  jinaApiKey?: string
   maxBodyBytes?: number
   enableBrowser?: boolean
   browserExecutablePath?: string
@@ -256,6 +261,11 @@ export interface UrlReaderHandlerConfig {
   enabled: boolean
   enableDeepseekFallback?: boolean
   deepseekApiKey?: string
+  youtubeApiKey?: string
+  supadataApiKey?: string
+  supadataAllowAuto?: boolean
+  enableJinaFallback?: boolean
+  jinaApiKey?: string
   timeout?: number
   maxContentLength?: number
   maxBodyBytes?: number

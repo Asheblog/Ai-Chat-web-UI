@@ -948,6 +948,11 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
             urlReader: toolFlags.urlReader ? {
               enableDeepseekFallback: urlReaderConfig.enableDeepseekFallback,
               deepseekApiKey: urlReaderConfig.deepseekApiKey,
+              youtubeApiKey: urlReaderConfig.youtubeApiKey,
+              supadataApiKey: urlReaderConfig.supadataApiKey,
+              supadataAllowAuto: urlReaderConfig.supadataAllowAuto,
+              enableJinaFallback: urlReaderConfig.enableJinaFallback,
+              jinaApiKey: urlReaderConfig.jinaApiKey,
               enabled: true,
               timeout: urlReaderConfig.timeout,
               maxContentLength: urlReaderConfig.maxContentLength,

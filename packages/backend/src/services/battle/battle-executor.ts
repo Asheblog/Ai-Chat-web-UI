@@ -29,6 +29,7 @@ import { computeCapabilities, supportsSseStreaming } from '../../utils/providers
 import type { McpService } from '../../services/mcp/mcp-service'
 import type { SecretVaultService } from '../secret-vault'
 import { resolveDeepseekSearchSettings } from '../settings/deepseek-search-credentials'
+import { resolveUrlReaderCredentials } from '../settings/url-reader-credentials'
 
 export interface BattleExecutionContext {
   checkRunCancelled: () => void
@@ -140,9 +141,10 @@ export class BattleExecutor {
     const requestedSkills = normalizeRequestedSkills(modelConfig.skills)
     const requestedSkillSet = new Set(requestedSkills.builtin)
     const searchSettings = await resolveDeepseekSearchSettings(systemSettings, this.secretVault)
+    const urlReaderSettings = await resolveUrlReaderCredentials(searchSettings, this.secretVault)
     const webSearchConfig = buildAgentWebSearchConfig(searchSettings)
     const pythonConfig = buildAgentPythonToolConfig(systemSettings)
-    const urlReaderConfig = buildAgentUrlReaderConfig(searchSettings)
+    const urlReaderConfig = buildAgentUrlReaderConfig(urlReaderSettings)
 
     const webSearchOverride = requestedSkills.overrides?.[BUILTIN_SKILL_SLUGS.WEB_SEARCH] || {}
     if (typeof webSearchOverride.scope === 'string') {
@@ -607,6 +609,11 @@ export class BattleExecutor {
               renderWaitMs: toolFlags.urlReaderConfig.renderWaitMs,
               enableDeepseekFallback: toolFlags.urlReaderConfig.enableDeepseekFallback,
               deepseekApiKey: toolFlags.urlReaderConfig.deepseekApiKey,
+              youtubeApiKey: toolFlags.urlReaderConfig.youtubeApiKey,
+              supadataApiKey: toolFlags.urlReaderConfig.supadataApiKey,
+              supadataAllowAuto: toolFlags.urlReaderConfig.supadataAllowAuto,
+              enableJinaFallback: toolFlags.urlReaderConfig.enableJinaFallback,
+              jinaApiKey: toolFlags.urlReaderConfig.jinaApiKey,
             }
           : null,
       },

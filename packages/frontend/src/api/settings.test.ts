@@ -58,4 +58,24 @@ describe('updateSystemSettings DeepSeek 字段转发', () => {
       }),
     )
   })
+
+  test('forwards URL reader YouTube / Supadata / Jina keys and switches', async () => {
+    await updateSystemSettings({
+      urlReaderYoutubeApiKey: 'yt-key',
+      urlReaderSupadataApiKey: 'supa-key',
+      urlReaderSupadataAllowAuto: true,
+      urlReaderJinaFallbackEnable: true,
+      urlReaderJinaApiKey: 'jina-key',
+    })
+
+    expect(requestBody()).toEqual(
+      expect.objectContaining({
+        url_reader_youtube_api_key: 'yt-key',
+        url_reader_supadata_api_key: 'supa-key',
+        url_reader_supadata_allow_auto: true,
+        url_reader_jina_fallback_enable: true,
+        url_reader_jina_api_key: 'jina-key',
+      }),
+    )
+  })
 })

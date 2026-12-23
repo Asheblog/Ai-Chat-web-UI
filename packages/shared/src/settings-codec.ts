@@ -69,6 +69,14 @@ export interface SystemSettings {
   webSearchHasApiKeyDeepseek?: boolean
   webSearchApiKeyDeepseek?: string
   webSearchDeepseekFetchEnable?: boolean
+  urlReaderHasYoutubeApiKey?: boolean
+  urlReaderHasSupadataApiKey?: boolean
+  urlReaderSupadataAllowAuto?: boolean
+  urlReaderJinaFallbackEnable?: boolean
+  urlReaderHasJinaApiKey?: boolean
+  urlReaderYoutubeApiKey?: string
+  urlReaderSupadataApiKey?: string
+  urlReaderJinaApiKey?: string
   webSearchApiKeyExa?: string
   webSearchScope?: string
   webSearchIncludeSummary?: boolean
@@ -310,6 +318,11 @@ export const parseSystemSettingsPayload = (
   const webSearchHasApiKeyExa = Boolean(raw.web_search_has_api_key_exa ?? webSearchHasApiKey)
   const webSearchHasApiKeyDeepseek = Boolean(raw.web_search_has_api_key_deepseek ?? false)
   const webSearchDeepseekFetchEnable = Boolean(raw.web_search_deepseek_fetch_enable ?? false)
+  const urlReaderHasYoutubeApiKey = Boolean(raw.url_reader_has_youtube_api_key ?? false)
+  const urlReaderHasSupadataApiKey = Boolean(raw.url_reader_has_supadata_api_key ?? false)
+  const urlReaderSupadataAllowAuto = Boolean(raw.url_reader_supadata_allow_auto ?? false)
+  const urlReaderJinaFallbackEnable = Boolean(raw.url_reader_jina_fallback_enable ?? false)
+  const urlReaderHasJinaApiKey = Boolean(raw.url_reader_has_jina_api_key ?? false)
   const aggregatedHasKey =
     webSearchHasApiKeyTavily || webSearchHasApiKeyBrave || webSearchHasApiKeyMetaso || webSearchHasApiKeyExa || webSearchHasApiKeyDeepseek || webSearchHasApiKey
   const webSearchScope =
@@ -482,6 +495,11 @@ export const parseSystemSettingsPayload = (
     webSearchHasApiKeyExa,
     webSearchHasApiKeyDeepseek,
     webSearchDeepseekFetchEnable,
+    urlReaderHasYoutubeApiKey,
+    urlReaderHasSupadataApiKey,
+    urlReaderSupadataAllowAuto,
+    urlReaderJinaFallbackEnable,
+    urlReaderHasJinaApiKey,
     webSearchScope,
     webSearchIncludeSummary,
     webSearchIncludeRaw,

@@ -1136,3 +1136,114 @@ describe('readUrlContent DeepSeek Fetch fallback', () => {
     expect(result.textContent).toBe('{"rows":[[1,2]]}')
   })
 })
+
+describe('readUrlContent YouTube channel and Jina Reader fallback', () => {
+  const originalFetch = global.fetch
+
+  afterEach(() => {
+    global.fetch = originalFetch
+    jest.restoreAllMocks()
+  })
+
+  test('intercepts YouTube channel URL and bypasses native HTML fetch', async () => {
+    const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('youtube.com/channel/')) {
+        throw new Error('native YouTube channel fetch should not happen')
+      }
+      if (url.includes('googleapis.com/youtube/v3/channels')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 'UCJAPsTtcJJWGk8e-_CJL8TQ',
+                snippet: { title: '一个狠人' },
+                contentDetails: { relatedPlaylists: { uploads: 'UUJAPsTtcJJWGk8e-_CJL8TQ' } },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.includes('googleapis.com/youtube/v3/playlistItems')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                contentDetails: { videoId: 'D9AwP98dr2Y' },
+                snippet: {
+                  title: '黄仁勋那期',
+                  publishedAt: '2026-11-12T00:00:00Z',
+                  description: 'desc',
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+    global.fetch = fetchMock as typeof fetch
+
+    const result = await readUrlContent('https://www.youtube.com/channel/UCJAPsTtcJJWGk8e-_CJL8TQ/videos', {
+      youtubeApiKey: 'yt-key',
+      enableBrowser: false,
+      cacheTtlMs: 60_000,
+    })
+
+    expect(result.error).toBeUndefined()
+    expect(result.engine).toBe('youtube_api')
+    expect(result.fallbackUsed).toBe('youtube_api')
+    expect(result.textContent).toContain('黄仁勋那期')
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('youtube.com/channel/'))).toBe(false)
+  })
+
+  test('falls back to Jina Reader on JS_CHALLENGE and does not fall back on ROBOTS_DENIED', async () => {
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('https://r.jina.ai/')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              title: 'Cloud Rendered Page',
+              url: 'https://example.com/protected',
+              content: '# Cloud Rendered Page\n\n' + 'Rendered content by Jina Reader. '.repeat(5),
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.includes('/robots-denied')) {
+        return new Response('Blocked by robots.txt', {
+          status: 403,
+          headers: { 'content-type': 'text/plain' },
+        })
+      }
+      return new Response(
+        '<html><head><title>Just a moment...</title></head><body><div id="challenge-form">verify human</div></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html' } },
+      )
+    }) as typeof fetch
+
+    const jinaResult = await readUrlContent('https://example.com/protected', {
+      enableBrowser: false,
+      enableJinaFallback: true,
+      jinaApiKey: 'jina-key',
+      cacheTtlMs: 0,
+    })
+    expect(jinaResult.error).toBeUndefined()
+    expect(jinaResult.engine).toBe('jina_reader')
+    expect(jinaResult.fallbackUsed).toBe('jina_reader')
+    expect(jinaResult.textContent).toContain('Rendered content by Jina Reader')
+
+    const robotsResult = await readUrlContent('https://example.com/robots-denied', {
+      enableBrowser: false,
+      enableJinaFallback: true,
+      jinaApiKey: 'jina-key',
+      cacheTtlMs: 0,
+    })
+    expect(robotsResult.errorCode).toBe('ROBOTS_DENIED')
+    expect(robotsResult.engine).not.toBe('jina_reader')
+  })
+})

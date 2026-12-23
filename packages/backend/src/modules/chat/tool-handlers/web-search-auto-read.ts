@@ -49,6 +49,8 @@ export type AutoReadFallbackUsed =
   | 'wayback'
   | 'python'
   | 'provided'
+  | 'youtube_api'
+  | 'jina_reader'
 
 export type AutoReadSkippedReason =
   | 'batch_deadline'

@@ -23,6 +23,9 @@ import {
 } from './web-retrieval/html-document'
 import { discoverFeedCandidates } from './web-retrieval/feed'
 import { extractHtmlWithPython, getPythonHtmlExtractor } from './web-retrieval/python-extractor'
+import { parseYoutubeTarget, readYoutubeUrl } from './web-retrieval/youtube'
+import { resolveDefaultYoutubeCacheDir } from './web-retrieval/youtube-cache'
+import { fetchWithJinaReader, JinaReaderError } from './web-retrieval/jina-reader'
 import { BrowserCapacityError, renderWithSharedBrowser } from './web-retrieval/browser/pool'
 import {
   BoundedMemoryStore,
@@ -1509,6 +1512,40 @@ async function readUrlContentLocal(
       })
     }
 
+    if (opts.purpose !== 'history' && parseYoutubeTarget(validatedUrl)) {
+      const ytStartedAt = Date.now()
+      const ytLease = budget.beginPhase('youtube')
+      try {
+        const outcome = await readYoutubeUrl(validatedUrl, {
+          youtubeApiKey: opts.youtubeApiKey,
+          supadataApiKey: opts.supadataApiKey,
+          supadataAllowAuto: opts.supadataAllowAuto,
+          maxContentLength,
+          freshness: opts.freshness,
+          cacheDir: opts.youtubeCacheDir ?? resolveDefaultYoutubeCacheDir(),
+          signal: ytLease.signal,
+          timeoutMs: Math.max(1000, ytLease.remainingMs()),
+        })
+        if (outcome.status === 'success' && outcome.result) {
+          recordAttempt(ytStartedAt, 'youtube_api', 'success', {
+            finalUrl: outcome.result.finalUrl || validatedUrl,
+          })
+          return toPublicResult(outcome.result)
+        }
+        recordAttempt(ytStartedAt, 'youtube_api', outcome.status === 'error' ? 'error' : 'skipped', {
+          error: outcome.reason,
+          errorCode: outcome.errorCode,
+        })
+      } catch (error) {
+        recordAttempt(ytStartedAt, 'youtube_api', 'error', {
+          error: error instanceof Error ? error.message : String(error),
+          errorCode: 'UNKNOWN',
+        })
+      } finally {
+        ytLease.release()
+      }
+    }
+
     log.debug('url reader: fetching', { url: validatedUrl, fetchUrl })
 
     const nativeStartedAt = Date.now()
@@ -1821,16 +1858,81 @@ async function executeRead(url: string, opts: UrlReaderOptions): Promise<UrlRead
     return stoppedResult({ title: '', url: url.trim(), content: '', textContent: '', attempts: [] })
   }
   const localResult = await readUrlContentLocal(url, { ...opts, timeout }, budget)
+  let effectiveLocalResult = localResult
+  if (opts.enableJinaFallback && !budget.stopError() && isEligibleForJinaFallback(effectiveLocalResult, url)) {
+    const jinaStartedAt = Date.now()
+    const jinaLease = budget.beginPhase('jina')
+    try {
+      if (jinaLease.remainingMs() > 0) {
+        const jinaResult = await fetchWithJinaReader(effectiveLocalResult.url || url, {
+          apiKey: opts.jinaApiKey,
+          maxContentLength: opts.maxContentLength || DEFAULT_MAX_CONTENT_LENGTH,
+          timeoutMs: Math.max(1, jinaLease.remainingMs()),
+          signal: jinaLease.signal,
+        })
+        const content = normalizeTextContent(
+          jinaResult.content,
+          opts.maxContentLength || DEFAULT_MAX_CONTENT_LENGTH,
+        )
+        return stoppedResult({
+          title: jinaResult.title,
+          url: effectiveLocalResult.url || url,
+          finalUrl: jinaResult.finalUrl || effectiveLocalResult.url || url,
+          content: '',
+          textContent: content,
+          resourceType: 'page',
+          excerpt: jinaResult.excerpt || buildExcerpt(content),
+          wordCount: countWords(content),
+          fallbackUsed: 'jina_reader',
+          engine: 'jina_reader',
+          contentFormat: 'markdown',
+          contentKind: 'article',
+          confidence: 0.78,
+          attempts: [
+            ...(effectiveLocalResult.attempts || []),
+            { engine: 'jina_reader', status: 'success', durationMs: Date.now() - jinaStartedAt },
+          ],
+        })
+      }
+    } catch (error) {
+      const stopped = budget.stopError()
+      if (stopped) {
+        return stoppedResult({
+          ...effectiveLocalResult,
+          content: '',
+          textContent: '',
+          error: stopped.message,
+          errorCode: stopped.errorCode,
+        })
+      }
+      const jinaStatus = error instanceof JinaReaderError ? error.httpStatus : undefined
+      effectiveLocalResult = {
+        ...effectiveLocalResult,
+        attempts: [
+          ...(effectiveLocalResult.attempts || []),
+          {
+            engine: 'jina_reader',
+            status: 'error',
+            durationMs: Date.now() - jinaStartedAt,
+            error: error instanceof Error ? error.message : 'Jina Reader failed',
+            ...(typeof jinaStatus === 'number' ? { httpStatus: jinaStatus } : {}),
+          },
+        ],
+      }
+    } finally {
+      jinaLease.release()
+    }
+  }
   const apiKey = (opts.deepseekApiKey || '').trim()
   if (budget.stopError() || !opts.enableDeepseekFallback || !apiKey ||
-    localResult.errorCode === 'TIMEOUT' || localResult.errorCode === 'CANCELLED' ||
-    !isEligibleForDeepSeekFallback(localResult, url)) {
-    return stoppedResult(localResult)
+    effectiveLocalResult.errorCode === 'TIMEOUT' || effectiveLocalResult.errorCode === 'CANCELLED' ||
+    !isEligibleForDeepSeekFallback(effectiveLocalResult, url)) {
+    return stoppedResult(effectiveLocalResult)
   }
 
   const startedAt = Date.now()
   try {
-    const fetched = await withAbortSignal(() => runDeepSeekFetch(localResult.url || url, {
+    const fetched = await withAbortSignal(() => runDeepSeekFetch(effectiveLocalResult.url || url, {
       apiKey,
       signal: budget.signal,
       timeoutMs: budget.remainingMs(),
@@ -1838,8 +1940,8 @@ async function executeRead(url: string, opts: UrlReaderOptions): Promise<UrlRead
     const content = normalizeTextContent(fetched.content, opts.maxContentLength || DEFAULT_MAX_CONTENT_LENGTH)
     return stoppedResult({
       title: fetched.title,
-      url: localResult.url || url,
-      finalUrl: localResult.url || url,
+      url: effectiveLocalResult.url || url,
+      finalUrl: effectiveLocalResult.url || url,
       content: '',
       textContent: content,
       resourceType: 'page',
@@ -1850,7 +1952,7 @@ async function executeRead(url: string, opts: UrlReaderOptions): Promise<UrlRead
       contentFormat: 'markdown',
       confidence: 0.7,
       attempts: [
-        ...(localResult.attempts || []),
+        ...(effectiveLocalResult.attempts || []),
         { engine: 'deepseek_fetch', status: 'success', durationMs: Date.now() - startedAt },
       ],
     })
@@ -1861,10 +1963,10 @@ async function executeRead(url: string, opts: UrlReaderOptions): Promise<UrlRead
     const message = stopped?.message || (error instanceof DeepSeekToolError
       ? error.message : 'DeepSeek fetch failed before receiving a readable page')
     return {
-      ...localResult,
+      ...effectiveLocalResult,
       ...(terminalCode ? { error: message, errorCode: terminalCode } : {}),
       attempts: [
-        ...(localResult.attempts || []),
+        ...(effectiveLocalResult.attempts || []),
         {
           engine: 'deepseek_fetch',
           status: 'error',
@@ -1890,6 +1992,11 @@ const buildReadCacheKey = (url: string, opts: UrlReaderOptions): string => JSON.
   opts.maxContentLength ?? DEFAULT_MAX_CONTENT_LENGTH,
   opts.enableBrowser !== false ? 'browser' : 'no-browser',
   opts.enableDeepseekFallback ? 'deepseek' : 'no-deepseek',
+  opts.youtubeApiKey ? 'yt' : 'no-yt',
+  opts.supadataApiKey ? 'supadata' : 'no-supadata',
+  opts.supadataAllowAuto ? 'yt-auto' : 'yt-native',
+  opts.enableJinaFallback ? 'jina' : 'no-jina',
+  opts.jinaApiKey ? 'jina-key' : 'jina-public',
   opts.userAgent ?? '',
   opts.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
   opts.renderWaitMs ?? '',
@@ -2049,6 +2156,20 @@ const isEligibleForDeepSeekFallback = (result: UrlReadResult, url: string): bool
   return !isNonPageResource(result, url)
 }
 
+const isEligibleForJinaFallback = (result: UrlReadResult, url: string): boolean => {
+  if (!result.error) return false
+  if (
+    result.errorCode === 'DISALLOWED_URL' ||
+    result.errorCode === 'INVALID_URL' ||
+    result.errorCode === 'ROBOTS_DENIED' ||
+    result.errorCode === 'CANCELLED' ||
+    result.errorCode === 'TIMEOUT'
+  ) {
+    return false
+  }
+  return !isNonPageResource(result, url)
+}
+
 /**
  * 格式化读取结果供模型使用
  */
@@ -2097,6 +2218,10 @@ export function formatUrlContentForModel(result: UrlReadResult): string {
     parts.push('- **提取方式**: 本地浏览器渲染')
   } else if (result.fallbackUsed === 'deepseek_fetch') {
     parts.push('- **提取方式**: DeepSeek 网页抓取')
+  } else if (result.fallbackUsed === 'youtube_api') {
+    parts.push('- **提取方式**: YouTube 专用通道')
+  } else if (result.fallbackUsed === 'jina_reader') {
+    parts.push('- **提取方式**: Jina Reader 云端回退')
   } else if (result.fallbackUsed === 'python') {
     parts.push('- **提取方式**: Python/Trafilatura 提取')
   } else if (result.fallbackUsed === 'provided') {

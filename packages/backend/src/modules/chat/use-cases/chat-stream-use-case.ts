@@ -114,6 +114,7 @@ import type { SecretVaultService } from '../../../services/secret-vault';
 import type { McpService } from '../../../services/mcp/mcp-service';
 import type { ExtensionInstallServiceLike } from '../../extensions/types';
 import { resolveDeepseekSearchSettings } from '../../../services/settings/deepseek-search-credentials';
+import { resolveUrlReaderCredentials } from '../../../services/settings/url-reader-credentials';
 
 type SendMessagePayload = z.infer<typeof sendMessageSchema>
 type ValidatedJsonRequest<T> = Context['req'] & {
@@ -454,9 +455,10 @@ export const createChatStreamHandler = (deps: ChatStreamRoutesDeps) => {
       }
 
       const searchSettings = await resolveDeepseekSearchSettings(turnContext.systemSettings, deps.secretVault)
+      const urlReaderSettings = await resolveUrlReaderCredentials(searchSettings, deps.secretVault)
       const agentWebSearchConfig = buildAgentWebSearchConfig(searchSettings)
       const pythonToolConfig = buildAgentPythonToolConfig(turnContext.systemSettings)
-      const urlReaderConfig = buildAgentUrlReaderConfig(searchSettings)
+      const urlReaderConfig = buildAgentUrlReaderConfig(urlReaderSettings)
       const workspaceToolConfig = buildAgentWorkspaceToolConfig(turnContext.systemSettings)
       const agentMaxToolIterations = resolveMaxToolIterations(turnContext.systemSettings)
       const webSearchSkillOverride = requestedSkills.overrides?.[BUILTIN_SKILL_SLUGS.WEB_SEARCH] || {}

@@ -40,6 +40,11 @@ export interface UrlReaderHandlerConfig {
   enabled: boolean
   enableDeepseekFallback?: boolean
   deepseekApiKey?: string
+  youtubeApiKey?: string
+  supadataApiKey?: string
+  supadataAllowAuto?: boolean
+  enableJinaFallback?: boolean
+  jinaApiKey?: string
   timeout?: number
   maxContentLength?: number
   maxBodyBytes?: number
@@ -356,6 +361,11 @@ export class UrlReaderToolHandler implements IToolHandler {
         renderWaitMs: this.config.renderWaitMs,
         enableDeepseekFallback: this.config.enableDeepseekFallback,
         deepseekApiKey: this.config.deepseekApiKey,
+        youtubeApiKey: this.config.youtubeApiKey,
+        supadataApiKey: this.config.supadataApiKey,
+        supadataAllowAuto: this.config.supadataAllowAuto,
+        enableJinaFallback: this.config.enableJinaFallback,
+        jinaApiKey: this.config.jinaApiKey,
         ...(providedContent ? { providedContent } : {}),
         signal: context.requestSignal,
       })
@@ -472,7 +482,7 @@ export class UrlReaderToolHandler implements IToolHandler {
           : reused
             ? '已复用同任务搜索正文（未重新抓取）'
             : result.title
-              ? `已读取：${result.title}${result.fallbackUsed === 'crawler' ? '（爬虫回退）' : result.fallbackUsed === 'deepseek_fetch' ? '（DeepSeek 抓取）' : ''}`
+              ? `已读取：${result.title}${result.fallbackUsed === 'crawler' ? '（爬虫回退）' : result.fallbackUsed === 'deepseek_fetch' ? '（DeepSeek 抓取）' : result.fallbackUsed === 'youtube_api' ? '（YouTube 通道）' : result.fallbackUsed === 'jina_reader' ? '（Jina Reader）' : ''}`
               : result.fallbackUsed === 'crawler'
                 ? '网页读取完成（爬虫回退）'
                 : '网页读取完成',

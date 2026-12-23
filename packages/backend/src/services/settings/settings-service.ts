@@ -25,6 +25,7 @@ import { CHAT_IMAGE_DEFAULT_RETENTION_DAYS } from '../../config/storage'
 import { invalidateModelAccessDefaultsCache as defaultInvalidateModelAccessDefaultsCache } from '../../utils/model-access-policy'
 import type { SecretVaultService } from '../secret-vault'
 import { hasDeepseekSearchKey, saveDeepseekSearchKey } from './deepseek-search-credentials'
+import { hasUrlReaderCredential, saveUrlReaderCredential } from './url-reader-credentials'
 import { normalizeWebSearchEngines, WEB_SEARCH_ENGINE_IDS } from '@aichat/shared/web-search-contract'
 import {
   BRAND_THEME_STORAGE_KEYS,
@@ -308,6 +309,9 @@ export class SettingsService {
     const webSearchHasApiKeyDeepseek = await hasDeepseekSearchKey(settingsObj, this.secretVault)
     const webSearchHasApiKey =
       webSearchHasApiKeyTavily || webSearchHasApiKeyBrave || webSearchHasApiKeyMetaso || webSearchHasApiKeyExa || webSearchHasApiKeyDeepseek
+    const urlReaderHasYoutubeApiKey = await hasUrlReaderCredential('youtube', settingsObj, this.secretVault)
+    const urlReaderHasSupadataApiKey = await hasUrlReaderCredential('supadata', settingsObj, this.secretVault)
+    const urlReaderHasJinaApiKey = await hasUrlReaderCredential('jina', settingsObj, this.secretVault)
     const webSearchAutoBilingualMode = this.parseWebSearchBilingualMode(
       settingsObj.web_search_auto_bilingual_mode ?? process.env.WEB_SEARCH_AUTO_BILINGUAL_MODE,
     )
@@ -379,6 +383,11 @@ export class SettingsService {
       web_search_has_api_key_exa: webSearchHasApiKeyExa,
       web_search_has_api_key_deepseek: webSearchHasApiKeyDeepseek,
       web_search_deepseek_fetch_enable: this.parseBoolean(settingsObj.web_search_deepseek_fetch_enable, process.env.WEB_SEARCH_DEEPSEEK_FETCH_ENABLE || 'false'),
+      url_reader_has_youtube_api_key: urlReaderHasYoutubeApiKey,
+      url_reader_has_supadata_api_key: urlReaderHasSupadataApiKey,
+      url_reader_supadata_allow_auto: this.parseBoolean(settingsObj.url_reader_supadata_allow_auto, process.env.URL_READER_SUPADATA_ALLOW_AUTO || 'false'),
+      url_reader_jina_fallback_enable: this.parseBoolean(settingsObj.url_reader_jina_fallback_enable, process.env.URL_READER_JINA_FALLBACK_ENABLE || 'false'),
+      url_reader_has_jina_api_key: urlReaderHasJinaApiKey,
       web_search_has_api_key: webSearchHasApiKey,
       web_search_scope: settingsObj.web_search_scope || process.env.WEB_SEARCH_SCOPE || 'webpage',
       web_search_include_summary: this.parseBoolean(settingsObj.web_search_include_summary, process.env.WEB_SEARCH_INCLUDE_SUMMARY || 'false'),
@@ -520,6 +529,11 @@ export class SettingsService {
         web_search_has_api_key_exa: formatted.web_search_has_api_key_exa,
         web_search_has_api_key_deepseek: formatted.web_search_has_api_key_deepseek,
         web_search_deepseek_fetch_enable: formatted.web_search_deepseek_fetch_enable,
+        url_reader_has_youtube_api_key: formatted.url_reader_has_youtube_api_key,
+        url_reader_has_supadata_api_key: formatted.url_reader_has_supadata_api_key,
+        url_reader_supadata_allow_auto: formatted.url_reader_supadata_allow_auto,
+        url_reader_jina_fallback_enable: formatted.url_reader_jina_fallback_enable,
+        url_reader_has_jina_api_key: formatted.url_reader_has_jina_api_key,
         web_search_scope: formatted.web_search_scope,
         web_search_include_summary: formatted.web_search_include_summary,
         web_search_include_raw: formatted.web_search_include_raw,
@@ -555,6 +569,18 @@ export class SettingsService {
     if (typeof payload.web_search_api_key_deepseek === 'string') {
       if (!this.secretVault) throw new SettingsServiceError('DeepSeek 搜索密钥库不可用', 500)
       await saveDeepseekSearchKey(this.prisma, this.secretVault, payload.web_search_api_key_deepseek)
+    }
+    if (typeof payload.url_reader_youtube_api_key === 'string') {
+      if (!this.secretVault) throw new SettingsServiceError('读页能力密钥库不可用', 500)
+      await saveUrlReaderCredential(this.prisma, this.secretVault, 'youtube', payload.url_reader_youtube_api_key)
+    }
+    if (typeof payload.url_reader_supadata_api_key === 'string') {
+      if (!this.secretVault) throw new SettingsServiceError('读页能力密钥库不可用', 500)
+      await saveUrlReaderCredential(this.prisma, this.secretVault, 'supadata', payload.url_reader_supadata_api_key)
+    }
+    if (typeof payload.url_reader_jina_api_key === 'string') {
+      if (!this.secretVault) throw new SettingsServiceError('读页能力密钥库不可用', 500)
+      await saveUrlReaderCredential(this.prisma, this.secretVault, 'jina', payload.url_reader_jina_api_key)
     }
     const upsert = async (key: string, value: string) => {
       await this.prisma.systemSetting.upsert({
@@ -649,6 +675,8 @@ export class SettingsService {
 
     const boolFields = [
       SYSTEM_SETTINGS_FIELD_MAP.webSearchDeepseekFetchEnable,
+      SYSTEM_SETTINGS_FIELD_MAP.urlReaderSupadataAllowAuto,
+      SYSTEM_SETTINGS_FIELD_MAP.urlReaderJinaFallbackEnable,
       SYSTEM_SETTINGS_FIELD_MAP.usageEmit,
       SYSTEM_SETTINGS_FIELD_MAP.usageProviderOnly,
       SYSTEM_SETTINGS_FIELD_MAP.contextCompressionEnabled,
