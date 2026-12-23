@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { BrandThemeColors } from '@aichat/shared'
 import { SettingsState, SystemSettings } from '@/types'
+import { SystemSettingsRefreshError } from '@/api/settings'
 import {
   getPublicBranding as getPublicBrandingApi,
   getSystemSettings as fetchSystemSettingsApi,
@@ -164,7 +165,7 @@ export const useSettingsStore = create<SettingsStore>()(
           } catch (error: any) {
             const message = error.response?.data?.error || error.message || '更新系统设置失败'
             set({ error: message, isLoading: false })
-            throw new Error(message)
+            throw error instanceof SystemSettingsRefreshError ? error : new Error(message)
           }
         },
 

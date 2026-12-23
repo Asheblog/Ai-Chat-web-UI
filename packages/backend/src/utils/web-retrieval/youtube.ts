@@ -9,6 +9,7 @@
  */
 
 import { combineAbortSignals } from '../abort-signal'
+import { DEFAULT_MAX_BODY_BYTES, readResponseBufferWithLimit } from './response-body'
 import type { UrlReadErrorCode, UrlReadResult } from './types'
 import {
   YOUTUBE_LISTING_CACHE_TTL_MS,
@@ -27,6 +28,7 @@ export interface YoutubeReadOptions {
   supadataApiKey?: string
   supadataAllowAuto?: boolean
   maxContentLength: number
+  maxBodyBytes?: number
   freshness?: 'default' | 'current'
   cacheDir?: string
   signal?: AbortSignal
@@ -222,6 +224,7 @@ interface SupadataTranscriptPayload {
   lang?: string
   availableLangs?: string[]
   jobId?: string
+  status?: 'queued' | 'active' | 'completed' | 'failed'
 }
 
 export function formatTranscriptContent(payload: SupadataTranscriptPayload): string {
@@ -294,8 +297,13 @@ export class YoutubeApiError extends Error {
   }
 }
 
+interface YoutubeProvider {
+  fetchImpl: typeof fetch
+  maxBodyBytes: number
+}
+
 async function fetchJsonWithTimeout<T>(
-  fetchImpl: typeof fetch,
+  provider: YoutubeProvider,
   url: string,
   init: RequestInit,
   timeoutMs: number,
@@ -306,8 +314,12 @@ async function fetchJsonWithTimeout<T>(
   timeoutId.unref?.()
   const combined = combineAbortSignals(controller.signal, signal)
   try {
-    const response = await fetchImpl(url, { ...init, signal: combined.signal })
-    const text = await response.text()
+    const response = await provider.fetchImpl(url, { ...init, signal: combined.signal })
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined)
+      return { status: response.status, data: {} as T }
+    }
+    const text = (await readResponseBufferWithLimit(response, provider.maxBodyBytes, combined.signal)).toString('utf8')
     let parsed: T
     try {
       parsed = text ? (JSON.parse(text) as T) : ({} as T)
@@ -352,7 +364,6 @@ interface ChannelApiResponse {
       relatedPlaylists?: { uploads?: string }
     }
   }>
-  error?: { message?: string; errors?: Array<{ reason?: string }> }
 }
 
 interface PlaylistApiResponse {
@@ -360,7 +371,6 @@ interface PlaylistApiResponse {
     id?: string
     snippet?: { title?: string; description?: string; channelTitle?: string }
   }>
-  error?: { message?: string }
 }
 
 interface PlaylistItemsApiResponse {
@@ -373,10 +383,9 @@ interface PlaylistItemsApiResponse {
       resourceId?: { videoId?: string }
       thumbnails?: Record<string, { url?: string }>
     }
-    contentDetails?: { videoId?: string }
+    contentDetails?: { videoId?: string; videoPublishedAt?: string }
   }>
   nextPageToken?: string
-  error?: { message?: string }
 }
 
 interface VideoApiResponse {
@@ -393,7 +402,6 @@ interface VideoApiResponse {
     contentDetails?: { duration?: string }
     statistics?: { viewCount?: string; likeCount?: string; commentCount?: string }
   }>
-  error?: { message?: string; errors?: Array<{ reason?: string }> }
 }
 
 interface OEmbedResponse {
@@ -405,16 +413,13 @@ interface OEmbedResponse {
 const pickThumbnail = (thumbnails?: Record<string, { url?: string }>): string | undefined =>
   thumbnails?.maxres?.url || thumbnails?.high?.url || thumbnails?.medium?.url || thumbnails?.default?.url
 
-const createYoutubeApiError = (status: number, data: { error?: { message?: string; errors?: Array<{ reason?: string }> } }): YoutubeApiError => {
-  const reason = data?.error?.errors?.[0]?.reason || ''
-  const message = data?.error?.message?.slice(0, 200) || `HTTP ${status}`
-  return new YoutubeApiError(`YouTube API 失败：${message}`, status, reason || 'YOUTUBE_API_ERROR')
-}
+const createYoutubeApiError = (status: number): YoutubeApiError =>
+  new YoutubeApiError(`YouTube API 失败：HTTP ${status}`, status)
 
 const fetchChannelPlaylistId = async (
   target: Extract<YoutubeTarget, { kind: 'channel' }>,
   apiKey: string,
-  fetchImpl: typeof fetch,
+  provider: YoutubeProvider,
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<{ channelTitle: string; channelId: string; uploadsPlaylistId: string }> => {
@@ -428,7 +433,7 @@ const fetchChannelPlaylistId = async (
   }
 
   let response = await fetchJsonWithTimeout<ChannelApiResponse>(
-    fetchImpl,
+    provider,
     `${YOUTUBE_API_BASE}/channels?${params.toString()}`,
     { method: 'GET', headers: { Accept: 'application/json' } },
     timeoutMs,
@@ -438,7 +443,7 @@ const fetchChannelPlaylistId = async (
   if (response.status === 200 && (!response.data.items || response.data.items.length === 0) && target.handle) {
     params.set('forHandle', target.handle.replace(/^@+/, ''))
     response = await fetchJsonWithTimeout<ChannelApiResponse>(
-      fetchImpl,
+      provider,
       `${YOUTUBE_API_BASE}/channels?${params.toString()}`,
       { method: 'GET', headers: { Accept: 'application/json' } },
       timeoutMs,
@@ -446,7 +451,7 @@ const fetchChannelPlaylistId = async (
     )
   }
   if (response.status !== 200) {
-    throw createYoutubeApiError(response.status, response.data)
+    throw createYoutubeApiError(response.status)
   }
   const item = response.data.items?.[0]
   if (!item) {
@@ -467,7 +472,7 @@ const fetchChannelPlaylistId = async (
 const fetchPlaylistItems = async (
   playlistId: string,
   apiKey: string,
-  fetchImpl: typeof fetch,
+  provider: YoutubeProvider,
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<Array<{ videoId: string; title: string; publishedAt: string; description: string }>> => {
@@ -482,14 +487,14 @@ const fetchPlaylistItems = async (
     })
     if (pageToken) params.set('pageToken', pageToken)
     const response = await fetchJsonWithTimeout<PlaylistItemsApiResponse>(
-      fetchImpl,
+      provider,
       `${YOUTUBE_API_BASE}/playlistItems?${params.toString()}`,
       { method: 'GET', headers: { Accept: 'application/json' } },
       timeoutMs,
       signal,
     )
     if (response.status !== 200) {
-      throw createYoutubeApiError(response.status, response.data)
+      throw createYoutubeApiError(response.status)
     }
     const items = response.data.items || []
     for (const item of items) {
@@ -498,7 +503,7 @@ const fetchPlaylistItems = async (
       collected.push({
         videoId,
         title: item.snippet?.title || videoId,
-        publishedAt: item.snippet?.publishedAt || '',
+        publishedAt: item.contentDetails?.videoPublishedAt || '',
         description: (item.snippet?.description || '').replace(/\s+/g, ' ').trim(),
       })
     }
@@ -522,7 +527,7 @@ const buildListingResult = (
   for (const sub of subtitleLines) {
     if (sub) lines.push(`- ${sub}`)
   }
-  lines.push(`- 抓取条目数: ${items.length}（按发布时间倒序）`)
+  lines.push(`- 抓取条目数: ${items.length}（按列表顺序）`)
   lines.push('')
   if (items.length === 0) {
     lines.push('当前列表未返回任何公开视频条目。')
@@ -569,7 +574,7 @@ interface VideoMetadata {
 const fetchVideoMetadata = async (
   videoId: string,
   apiKey: string | undefined,
-  fetchImpl: typeof fetch,
+  provider: YoutubeProvider,
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<VideoMetadata> => {
@@ -580,14 +585,14 @@ const fetchVideoMetadata = async (
       key: apiKey,
     })
     const response = await fetchJsonWithTimeout<VideoApiResponse>(
-      fetchImpl,
+      provider,
       `${YOUTUBE_API_BASE}/videos?${params.toString()}`,
       { method: 'GET', headers: { Accept: 'application/json' } },
       timeoutMs,
       signal,
     )
     if (response.status !== 200) {
-      throw createYoutubeApiError(response.status, response.data)
+      throw createYoutubeApiError(response.status)
     }
     const item = response.data.items?.[0]
     if (!item) {
@@ -608,7 +613,7 @@ const fetchVideoMetadata = async (
   // 仅配置 Supadata 时，用轻量 oEmbed 获取基础元数据
   const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`
   const response = await fetchJsonWithTimeout<OEmbedResponse>(
-    fetchImpl,
+    provider,
     oembedUrl,
     { method: 'GET', headers: { Accept: 'application/json' } },
     timeoutMs,
@@ -638,7 +643,7 @@ const fetchTranscript = async (
   videoId: string,
   apiKey: string,
   allowAuto: boolean,
-  fetchImpl: typeof fetch,
+  provider: YoutubeProvider,
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<TranscriptFetchOutcome> => {
@@ -648,7 +653,7 @@ const fetchTranscript = async (
   const headers = { Accept: 'application/json', 'x-api-key': apiKey }
 
   const initial = await fetchJsonWithTimeout<SupadataTranscriptPayload>(
-    fetchImpl,
+    provider,
     requestUrl,
     { method: 'GET', headers },
     timeoutMs,
@@ -686,7 +691,7 @@ const fetchTranscript = async (
       const remaining = deadline - Date.now()
       if (remaining <= 0) break
       const polled = await fetchJsonWithTimeout<SupadataTranscriptPayload>(
-        fetchImpl,
+        provider,
         `${SUPADATA_API_BASE}/transcript/${encodeURIComponent(jobId)}`,
         { method: 'GET', headers },
         remaining,
@@ -694,12 +699,19 @@ const fetchTranscript = async (
       )
       lastStatus = polled.status
       if (polled.status === 200) {
+        if (polled.data.status === 'failed') {
+          return { transcript: '', transientError: 'Supadata 字幕任务失败' }
+        }
+        if (polled.data.status === 'active' || polled.data.status === 'queued') continue
         const text = formatTranscriptContent(polled.data)
         if (text) {
           return {
             transcript: text,
             ...(polled.data.lang ? { lang: polled.data.lang } : {}),
           }
+        }
+        if (polled.data.status === 'completed') {
+          return { transcript: '', unavailableReason: '该视频暂无可用字幕' }
         }
       }
       if (polled.status === 206 || polled.status === 204 || polled.status === 404) {
@@ -799,7 +811,8 @@ export async function readYoutubeUrl(
   const target = parseYoutubeTarget(rawUrl)
   if (!target) return { status: 'skipped', reason: '非 YouTube 专用通道目标' }
 
-  const fetchImpl = options.fetchImpl ?? fetch
+  const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
+  const provider = { fetchImpl: options.fetchImpl ?? fetch, maxBodyBytes }
   const youtubeApiKey = (options.youtubeApiKey || '').trim()
   const supadataApiKey = (options.supadataApiKey || '').trim()
   const allowAuto = Boolean(options.supadataAllowAuto)
@@ -814,9 +827,7 @@ export async function readYoutubeUrl(
     if (!youtubeApiKey) {
       return { status: 'skipped', reason: '未配置 YouTube Data API Key，跳过频道/列表专用通道' }
     }
-    const cacheKey = target.kind === 'channel'
-      ? `listing:channel:${target.channelId || target.handle || target.username || target.normalizedUrl}`
-      : `listing:playlist:${target.playlistId}`
+    const cacheKey = `listing:${target.normalizedUrl}:${maxContentLength}:${maxBodyBytes}`
     if (freshness !== 'current' && cache.enabled) {
       const cached = await cache.get(cacheKey)
       if (cached) return { status: 'success', result: cached, cacheHit: true }
@@ -827,25 +838,25 @@ export async function readYoutubeUrl(
       const subtitleLines: string[] = []
       let playlistId = ''
       if (target.kind === 'channel') {
-        const channel = await fetchChannelPlaylistId(target, youtubeApiKey, fetchImpl, remainingMs, options.signal)
+        const channel = await fetchChannelPlaylistId(target, youtubeApiKey, provider, remainingMs, options.signal)
         title = channel.channelTitle
         playlistId = channel.uploadsPlaylistId
         subtitleLines.push(`频道 ID: ${channel.channelId}`)
       } else {
         const infoParams = new URLSearchParams({ part: 'snippet', id: target.playlistId, key: youtubeApiKey })
         const info = await fetchJsonWithTimeout<PlaylistApiResponse>(
-          fetchImpl,
+          provider,
           `${YOUTUBE_API_BASE}/playlists?${infoParams.toString()}`,
           { method: 'GET', headers: { Accept: 'application/json' } },
           remainingMs,
           options.signal,
         )
-        if (info.status !== 200) throw createYoutubeApiError(info.status, info.data)
+        if (info.status !== 200) throw createYoutubeApiError(info.status)
         title = info.data.items?.[0]?.snippet?.title || `YouTube 播放列表 ${target.playlistId}`
         playlistId = target.playlistId
         subtitleLines.push(`播放列表 ID: ${target.playlistId}`)
       }
-      const items = await fetchPlaylistItems(playlistId, youtubeApiKey, fetchImpl, remainingMs, options.signal)
+      const items = await fetchPlaylistItems(playlistId, youtubeApiKey, provider, remainingMs, options.signal)
       const result = buildListingResult(target.normalizedUrl, title, subtitleLines, items, maxContentLength)
       if (freshness !== 'current' && cache.enabled) {
         await cache.set(cacheKey, result, YOUTUBE_LISTING_CACHE_TTL_MS)
@@ -868,7 +879,7 @@ export async function readYoutubeUrl(
   if (!youtubeApiKey && !supadataApiKey) {
     return { status: 'skipped', reason: '未配置 YouTube Data API Key 或 Supadata API Key，跳过单视频专用通道' }
   }
-  const cacheKey = `video:${target.videoId}:${youtubeApiKey ? 'meta' : 'oembed'}:${supadataApiKey ? (allowAuto ? 'auto' : 'native') : 'no-sub'}`
+  const cacheKey = `video:${target.videoId}:${youtubeApiKey ? 'meta' : 'oembed'}:${supadataApiKey ? (allowAuto ? 'auto' : 'native') : 'no-sub'}:${maxContentLength}:${maxBodyBytes}`
   if (freshness !== 'current' && cache.enabled) {
     const cached = await cache.get(cacheKey)
     if (cached) return { status: 'success', result: cached, cacheHit: true }
@@ -880,7 +891,7 @@ export async function readYoutubeUrl(
     let metadataFailed = false
     let metadataFailureMessage = ''
     try {
-      metadata = await fetchVideoMetadata(target.videoId, youtubeApiKey || undefined, fetchImpl, remainingMs, options.signal)
+      metadata = await fetchVideoMetadata(target.videoId, youtubeApiKey || undefined, provider, remainingMs, options.signal)
     } catch (error) {
       if (options.signal?.aborted) throw error
       const name = error && typeof error === 'object' && 'name' in error ? (error as { name?: string }).name : undefined
@@ -903,7 +914,7 @@ export async function readYoutubeUrl(
         target.videoId,
         supadataApiKey,
         allowAuto,
-        fetchImpl,
+        provider,
         transcriptBudget,
         options.signal,
       )

@@ -1200,9 +1200,10 @@ describe('readUrlContent YouTube channel and Jina Reader fallback', () => {
   })
 
   test('falls back to Jina Reader on JS_CHALLENGE and does not fall back on ROBOTS_DENIED', async () => {
-    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       if (url.startsWith('https://r.jina.ai/')) {
+        expect(new Headers(init?.headers).get('X-No-Cache')).toBe('true')
         return new Response(
           JSON.stringify({
             data: {
@@ -1224,13 +1225,15 @@ describe('readUrlContent YouTube channel and Jina Reader fallback', () => {
         '<html><head><title>Just a moment...</title></head><body><div id="challenge-form">verify human</div></body></html>',
         { status: 200, headers: { 'content-type': 'text/html' } },
       )
-    }) as typeof fetch
+    })
+    global.fetch = fetchMock
 
     const jinaResult = await readUrlContent('https://example.com/protected', {
       enableBrowser: false,
       enableJinaFallback: true,
       jinaApiKey: 'jina-key',
       cacheTtlMs: 0,
+      freshness: 'current',
     })
     expect(jinaResult.error).toBeUndefined()
     expect(jinaResult.engine).toBe('jina_reader')
@@ -1245,5 +1248,6 @@ describe('readUrlContent YouTube channel and Jina Reader fallback', () => {
     })
     expect(robotsResult.errorCode).toBe('ROBOTS_DENIED')
     expect(robotsResult.engine).not.toBe('jina_reader')
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).startsWith('https://r.jina.ai/'))).toHaveLength(1)
   })
 })

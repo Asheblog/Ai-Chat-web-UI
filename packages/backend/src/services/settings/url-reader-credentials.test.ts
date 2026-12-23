@@ -2,7 +2,7 @@ jest.mock('../../db', () => ({ prisma: {} }))
 
 import { SecretVaultService } from '../secret-vault'
 import { SettingsService } from './settings-service'
-import { resolveUrlReaderCredentials } from './url-reader-credentials'
+import { resolveUrlReaderCredentials, saveUrlReaderCredential } from './url-reader-credentials'
 
 const createFixture = () => {
   const settings = new Map<string, string>()
@@ -125,5 +125,71 @@ describe('URL reader encrypted credentials', () => {
     )
     expect(broken.url_reader_youtube_api_key).toBe('')
     expect(broken.keep).toBe('1')
+  })
+
+  test('rotates in place, clears only the selected provider, and leaves the encrypted reference intact', async () => {
+    const { service, settings, secrets, vault } = createFixture()
+    await service.updateSystemSettings({
+      url_reader_youtube_api_key: 'first-youtube',
+      url_reader_jina_api_key: 'first-jina',
+    })
+    const youtubeId = Number(settings.get('url_reader_youtube_secret_id'))
+    const jinaId = Number(settings.get('url_reader_jina_secret_id'))
+    await service.updateSystemSettings({ url_reader_youtube_api_key: 'rotated-youtube' })
+    expect(settings.get('url_reader_youtube_secret_id')).toBe(String(youtubeId))
+    expect(secrets.size).toBe(2)
+    expect(vault.decrypt(secrets.get(youtubeId).encryptedValue)).toBe('rotated-youtube')
+    expect(secrets.get(youtubeId).encryptedValue).not.toContain('rotated-youtube')
+    await service.updateSystemSettings({ url_reader_youtube_api_key: '' })
+    expect(settings.get('url_reader_youtube_secret_id')).toBe('')
+    expect(secrets.has(youtubeId)).toBe(false)
+    expect(secrets.has(jinaId)).toBe(true)
+    expect(vault.decrypt(secrets.get(jinaId).encryptedValue)).toBe('first-jina')
+  })
+
+  test.each(['99', 'invalid'])('replaces a broken reference %p without touching foreign secrets', async reference => {
+    const { service, settings, secrets, vault } = createFixture()
+    const foreign = {
+      id: 9,
+      scope: 'user',
+      scopeId: '1',
+      kind: 'api_key',
+      refType: 'connection',
+      refId: '9',
+      encryptedValue: vault.encrypt('foreign-model-key'),
+    }
+    secrets.set(9, foreign)
+    settings.set('url_reader_supadata_secret_id', reference)
+    await service.updateSystemSettings({ url_reader_supadata_api_key: 'replacement-key' })
+    const newId = Number(settings.get('url_reader_supadata_secret_id'))
+    expect(newId).toBeGreaterThan(0)
+    expect(newId).not.toBe(9)
+    expect(vault.decrypt(secrets.get(newId).encryptedValue)).toBe('replacement-key')
+    expect(secrets.get(9)).toEqual(foreign)
+  })
+
+  test('clearing a foreign reference never deletes that secret', async () => {
+    const { service, settings, secrets, vault } = createFixture()
+    const foreign = {
+      id: 9,
+      scope: 'user',
+      scopeId: '1',
+      kind: 'api_key',
+      refType: 'connection',
+      refId: '9',
+      encryptedValue: vault.encrypt('foreign-model-key'),
+    }
+    secrets.set(9, foreign)
+    settings.set('url_reader_jina_secret_id', '9')
+    await service.updateSystemSettings({ url_reader_jina_api_key: '' })
+    expect(settings.get('url_reader_jina_secret_id')).toBe('')
+    expect(secrets.get(9)).toEqual(foreign)
+  })
+
+  test('saving empty on a fresh database creates the setting with an empty reference', async () => {
+    const { settings, secrets, prisma, vault } = createFixture()
+    await saveUrlReaderCredential(prisma, vault, 'youtube', '   ')
+    expect(settings.get('url_reader_youtube_secret_id')).toBe('')
+    expect(secrets.size).toBe(0)
   })
 })

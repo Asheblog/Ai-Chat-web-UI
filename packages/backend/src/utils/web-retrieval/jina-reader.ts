@@ -1,17 +1,20 @@
 /**
  * Jina Reader（r.jina.ai）云端读页回退。
  *
- * - 零本地浏览器/内存开销，仅一次 HTTPS 请求；
- * - 无 API Key 走公开限流（默认 20 RPM），有 API Key 走 Bearer 认证（免费 Key 500 RPM）；
+ * - 使用 HTTPS 请求，不启动本地浏览器；
+ * - 可使用公开配额，或使用 API Key 进行 Bearer 认证；
  * - 绝不把 apiKey 写入日志或错误消息。
  */
 
 import { combineAbortSignals } from '../abort-signal'
 import { classifyChallenge } from './challenge'
+import { DEFAULT_MAX_BODY_BYTES, readResponseBufferWithLimit } from './response-body'
 
 export interface JinaReaderOptions {
   apiKey?: string
   maxContentLength: number
+  maxBodyBytes?: number
+  freshness?: 'default' | 'current'
   timeoutMs: number
   signal?: AbortSignal
   fetchImpl?: typeof fetch
@@ -65,16 +68,12 @@ const extractJinaPayload = (rawBody: string, contentType: string): { title: stri
         url?: string
         content?: string
         description?: string
-        message?: string
       }
       if (parsed && typeof parsed === 'object') {
         const payload = parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed
         const content = typeof payload.content === 'string' ? payload.content.trim() : ''
         if (!content) {
-          const msg = typeof parsed.message === 'string' && parsed.message.trim()
-            ? parsed.message.trim().slice(0, 200)
-            : 'Jina Reader response missing content'
-          throw new JinaReaderError('JINA_PARSE_ERROR', msg)
+          throw new JinaReaderError('JINA_PARSE_ERROR', 'Jina Reader response missing content')
         }
         return {
           title: typeof payload.title === 'string' ? payload.title.trim() : '',
@@ -114,6 +113,7 @@ export async function fetchWithJinaReader(
     Accept: 'application/json',
     'X-Return-Format': 'markdown',
   }
+  if (options.freshness === 'current') headers['X-No-Cache'] = 'true'
   const apiKey = (options.apiKey || '').trim()
   if (apiKey) {
     headers.Authorization = `Bearer ${apiKey}`
@@ -126,14 +126,17 @@ export async function fetchWithJinaReader(
       signal: combined.signal,
     })
     if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined)
       throw new JinaReaderError(
         'JINA_HTTP_ERROR',
-        `Jina Reader HTTP ${response.status}${response.statusText ? `: ${response.statusText}` : ''}`,
+        `Jina Reader HTTP ${response.status}`,
         response.status,
       )
     }
     const contentType = (response.headers.get('content-type') || '').toLowerCase()
-    const rawBody = await response.text()
+    const rawBody = (await readResponseBufferWithLimit(
+      response, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES, combined.signal,
+    )).toString('utf8')
     const extracted = extractJinaPayload(rawBody, contentType)
     const content = normalizeWhitespace(extracted.content, Math.max(JINA_MIN_CONTENT_CHARS, options.maxContentLength))
     if (content.length < JINA_MIN_CONTENT_CHARS) {

@@ -1,5 +1,7 @@
 "use client"
 
+import { KeyRound, X } from "lucide-react"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { SettingRow } from "@/components/settings/components/setting-row"
@@ -23,10 +25,12 @@ export interface UrlReaderEnhancementsProps {
   drafts: UrlReaderEnhancementsDrafts
   clears: UrlReaderEnhancementsClears
   hasKey: Record<UrlReaderCredentialKind, boolean>
+  canClear: Record<UrlReaderCredentialKind, boolean>
   supadataAllowAuto: boolean
   jinaFallbackEnable: boolean
   onDraftChange: (kind: UrlReaderCredentialKind, value: string) => void
   onClear: (kind: UrlReaderCredentialKind) => void
+  onCancelClear: (kind: UrlReaderCredentialKind) => void
   onSupadataAllowAutoChange: (value: boolean) => void
   onJinaFallbackEnableChange: (value: boolean) => void
 }
@@ -50,14 +54,14 @@ const CREDENTIAL_FIELDS: Array<{
     draftKey: "supadataApiKey",
     label: "Supadata 字幕 API Key",
     inputId: "url-reader-key-supadata",
-    hint: "用于直接获取 YouTube 视频字幕；默认只用 mode=native（1 credit/条），不触发按分钟计费的 AI 语音转写。",
+    hint: "用于获取 YouTube 字幕；默认使用原生字幕，不启用无字幕时的 AI 语音转写。",
   },
   {
     kind: "jina",
     draftKey: "jinaApiKey",
     label: "Jina Reader API Key（可选）",
     inputId: "url-reader-key-jina",
-    hint: "留空仍可走公开限流（20 RPM）；配置后可提升至免费 500 RPM + 10M 输出 token。",
+    hint: "可选凭据；启用云端回退后，Jina Reader 会把目标网页地址发送给第三方。",
   },
 ]
 
@@ -65,10 +69,12 @@ export function UrlReaderEnhancements({
   drafts,
   clears,
   hasKey,
+  canClear,
   supadataAllowAuto,
   jinaFallbackEnable,
   onDraftChange,
   onClear,
+  onCancelClear,
   onSupadataAllowAutoChange,
   onJinaFallbackEnableChange,
 }: UrlReaderEnhancementsProps) {
@@ -79,56 +85,84 @@ export function UrlReaderEnhancements({
           网页读取：YouTube 专用通道与 Jina Reader 云端回退
         </p>
         <p className="mt-1 text-[13px] leading-relaxed text-ink-tertiary">
-          面向低内存云服务器设计：YouTube 走官方 API + 托管字幕服务，通用网页读取失败时可回退至 Jina Reader，不占用本地浏览器内存；凭据只写不读，留空保存不修改。
+          面向低内存云服务器设计：YouTube 走官方 API + 托管字幕服务，通用网页读取失败时可回退至 Jina Reader，不占用本地浏览器内存；凭据只写不读，输入新值保存替换，留空保存不修改。
         </p>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-1 xl:grid-cols-3">
+      <div className="space-y-1">
         {CREDENTIAL_FIELDS.map((field) => {
           const configured = hasKey[field.kind]
           const isClearing = clears[field.kind]
+          const clearDisabled = !canClear[field.kind] || isClearing
           return (
-            <div key={field.kind} className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-sm font-semibold text-foreground" htmlFor={field.inputId}>
-                  {field.label}
-                </label>
-                <span className="text-xs text-ink-tertiary">
-                  {isClearing ? "待清除" : configured ? "已配置" : "未配置"}
+            <SettingRow
+              key={field.kind}
+              htmlFor={field.inputId}
+              title={
+                <span className="flex flex-wrap items-center gap-2">
+                  <KeyRound className="h-3.5 w-3.5 shrink-0 text-ink-tertiary" aria-hidden="true" />
+                  <span>{field.label}</span>
+                  <Badge variant={isClearing ? "destructive" : configured ? "secondary" : "outline"}>
+                    {isClearing ? "待清除" : configured ? "已配置" : "未配置"}
+                  </Badge>
                 </span>
-              </div>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <Input
-                  id={field.inputId}
-                  type="password"
-                  autoComplete="off"
-                  value={drafts[field.draftKey]}
-                  placeholder="留空表示不修改"
-                  onChange={(event) => onDraftChange(field.kind, event.target.value)}
-                  className="flex-1"
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  aria-label={`清除 ${field.label}`}
-                  onClick={() => onClear(field.kind)}
-                  disabled={!configured && !drafts[field.draftKey]}
-                >
-                  清除
-                </Button>
-              </div>
-              {isClearing ? (
-                <p className="text-xs text-destructive">保存后将删除该项 Key。</p>
-              ) : null}
-              <p className="text-xs leading-5 text-ink-tertiary">{field.hint}</p>
-            </div>
+              }
+              description={
+                <>
+                  {field.hint}
+                  {isClearing ? (
+                    <span className="mt-1 block text-destructive">保存后将删除设置中保存的该项 Key；部署环境变量仍可能生效。</span>
+                  ) : null}
+                </>
+              }
+              controlWidthClassName="sm:max-w-xl"
+            >
+              {(descriptionId) => (
+                <div className="flex w-full flex-col gap-2 sm:flex-row">
+                  <Input
+                    id={field.inputId}
+                    type="password"
+                    autoComplete="off"
+                    aria-label={field.label}
+                    aria-describedby={descriptionId}
+                    value={drafts[field.draftKey]}
+                    placeholder={isClearing ? "输入新 Key 可改为替换" : "输入新 Key 替换（留空不修改）"}
+                    onChange={(event) => onDraftChange(field.kind, event.target.value)}
+                    className="min-w-0 flex-1"
+                  />
+                  {isClearing ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-label={`取消清除 ${field.label}`}
+                      onClick={() => onCancelClear(field.kind)}
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      保留已保存密钥
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-label={`清除 ${field.label}`}
+                      onClick={() => onClear(field.kind)}
+                      disabled={clearDisabled}
+                    >
+                      清除
+                    </Button>
+                  )}
+                </div>
+              )}
+            </SettingRow>
           )
         })}
       </div>
 
       <SettingRow
         title="允许 Supadata 无字幕时自动转写"
-        description="关闭（默认）：仅拉取原生/自动字幕（mode=native，固定 1 credit/条）；开启后无字幕视频会自动切换 mode=auto 走 AI 语音转写（约 2 credits/分钟）。"
+        description="默认使用 Supadata 原生字幕（mode=native）；开启后，无字幕视频会改用 mode=auto，可能调用 AI 语音转写并产生额外费用。"
       >
         {(descriptionId) => (
           <Switch
@@ -142,7 +176,7 @@ export function UrlReaderEnhancements({
 
       <SettingRow
         title="启用 Jina Reader 云端网页回退"
-        description="本地 HTTP/Trafilatura/Chromium 均不可用或命中 JS_CHALLENGE/429/403 时，回退到 r.jina.ai 云端读取 Markdown；零本地内存占用，默认关闭。"
+        description="默认关闭。本地网页读取失败时，回退到 r.jina.ai 云端读取 Markdown；Jina Reader 会把目标网页地址发送给第三方，请仅对可共享的网址开启。"
       >
         {(descriptionId) => (
           <Switch

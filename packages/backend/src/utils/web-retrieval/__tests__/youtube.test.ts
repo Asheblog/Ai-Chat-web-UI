@@ -130,10 +130,10 @@ describe('readYoutubeUrl', () => {
         return makeResponse({
           items: [
             {
-              contentDetails: { videoId: 'vidOld00001' },
+              contentDetails: { videoId: 'vidOld00001', videoPublishedAt: '2026-11-01T00:00:00Z' },
               snippet: {
                 title: 'Older November Video',
-                publishedAt: '2026-11-01T00:00:00Z',
+                publishedAt: '2026-11-13T00:00:00Z',
                 description: 'old desc',
               },
             },
@@ -156,6 +156,8 @@ describe('readYoutubeUrl', () => {
     expect(outcome.result?.title).toBe('一个狠人')
     expect(outcome.result?.textContent).toContain('抓取条目数: 21')
     expect(outcome.result?.textContent).toContain('Older November Video')
+    expect(outcome.result?.textContent).toContain('发布时间: 2026-11-01T00:00:00Z')
+    expect(outcome.result?.textContent).not.toContain('2026-11-13T00:00:00Z')
   })
 
   test('fetches video metadata + native transcript (mode=native) and reuses disk cache', async () => {
@@ -218,6 +220,13 @@ describe('readYoutubeUrl', () => {
     })
     expect(fresh.cacheHit).toBeUndefined()
     expect(fetchMock).toHaveBeenCalledTimes(4)
+
+    // The cached result includes truncation; another limit must not reuse it.
+    const shorter = await readYoutubeUrl('https://www.youtube.com/watch?v=D9AwP98dr2Y', {
+      ...opts, maxContentLength: 200,
+    })
+    expect(shorter.result?.textContent).toContain('内容已截断')
+    expect(shorter.result?.textContent).not.toBe(first.result?.textContent)
 
     await fs.rm(cacheDir, { recursive: true, force: true })
   })
@@ -314,9 +323,10 @@ describe('readYoutubeUrl', () => {
         if (url.includes('/v1/transcript/job-123')) {
           pollCount += 1
           if (pollCount === 1) {
-            return makeResponse({ jobId: 'job-123', status: 'processing' }, 202)
+            return makeResponse({ status: 'active' })
           }
           return makeResponse({
+            status: 'completed',
             lang: 'en',
             content: [{ text: 'Async transcript finished.', offset: 0, duration: 2000 }],
           })
@@ -340,5 +350,45 @@ describe('readYoutubeUrl', () => {
     } finally {
       jest.useRealTimers()
     }
+  })
+
+  test('stops polling a failed Supadata job and keeps video metadata', async () => {
+    jest.useFakeTimers()
+    try {
+      const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/oembed')) return makeResponse({ title: 'Video title' })
+        if (url.includes('/transcript?')) return makeResponse({ jobId: 'job-123' }, 202)
+        return makeResponse({ status: 'failed', error: { message: 'upstream diagnostic' } })
+      })
+      const pending = readYoutubeUrl('https://www.youtube.com/watch?v=D9AwP98dr2Y', {
+        supadataApiKey: 'supa-key', supadataAllowAuto: true,
+        maxContentLength: 10000, timeoutMs: 10000, fetchImpl: fetchMock,
+      })
+      await jest.advanceTimersByTimeAsync(10000)
+      const outcome = await pending
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+      expect(outcome.result?.title).toBe('Video title')
+      expect(outcome.result?.textContent).toContain('Supadata 字幕任务失败')
+      expect(outcome.result?.textContent).not.toContain('upstream diagnostic')
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  test('does not expose YouTube API error diagnostics', async () => {
+    const outcome = await readYoutubeUrl('https://www.youtube.com/@example', {
+      youtubeApiKey: 'yt-key', maxContentLength: 10000, timeoutMs: 10000,
+      fetchImpl: jest.fn(async () => makeResponse({ error: { message: 'upstream diagnostic' } }, 403)),
+    })
+    expect(outcome).toMatchObject({ status: 'error', reason: 'YouTube API 失败：HTTP 403' })
+  })
+
+  test('bounds YouTube API response bodies before parsing', async () => {
+    const outcome = await readYoutubeUrl('https://www.youtube.com/@example', {
+      youtubeApiKey: 'yt-key', maxContentLength: 10000, maxBodyBytes: 64, timeoutMs: 10000,
+      fetchImpl: jest.fn(async () => makeResponse({ items: [], title: 'a'.repeat(65) })),
+    })
+    expect(outcome).toMatchObject({ status: 'error', reason: expect.stringContaining('Response body is too large') })
   })
 })

@@ -55,6 +55,20 @@ describe('settings-store persist 迁移', () => {
     expect(useSettingsStore.getState().isLoading).toBe(false)
   })
 
+  it('保留已保存但回读失败的错误类型，不猜测当前密钥状态', async () => {
+    const { SystemSettingsRefreshError } = await import('@/api/settings')
+    const api = await import('@/features/settings/api')
+    const { useSettingsStore } = await import('@/store/settings-store')
+    const current = { allowRegistration: false, urlReaderHasJinaApiKey: true }
+    useSettingsStore.setState({ systemSettings: current, error: null })
+    const error = new SystemSettingsRefreshError(new Error('读取失败'))
+    vi.mocked(api.updateSystemSettings).mockRejectedValueOnce(error)
+
+    await expect(useSettingsStore.getState().updateSystemSettings({ urlReaderJinaApiKey: '' })).rejects.toBe(error)
+    expect(useSettingsStore.getState().systemSettings).toEqual(current)
+    expect(useSettingsStore.getState().isLoading).toBe(false)
+  })
+
   it('persist 落 assistantAvatarUrl，systemSettings 不落盘', async () => {
     const { useSettingsStore } = await import('@/store/settings-store')
     const avatarUrl = '/chat-images/profiles/2026/11/14/a.png'

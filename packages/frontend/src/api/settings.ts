@@ -11,6 +11,13 @@ import type {
 
 const client = apiHttpClient
 
+export class SystemSettingsRefreshError extends Error {
+  constructor(readonly cause: unknown) {
+    super('设置已保存，但未能刷新当前状态')
+    this.name = 'SystemSettingsRefreshError'
+  }
+}
+
 type ImageUploadPayload = {
   data: string
   mime: string
@@ -225,8 +232,11 @@ export const updateSystemSettings = async (
   }
   const payload = serializeSystemSettingsPatch(patch as any)
   await client.put<ApiResponse<any>>('/settings/system', payload)
-  const current = await getSystemSettings()
-  return current
+  try {
+    return await getSystemSettings()
+  } catch (error) {
+    throw new SystemSettingsRefreshError(error)
+  }
 }
 
 export const updatePersonalSettings = async (

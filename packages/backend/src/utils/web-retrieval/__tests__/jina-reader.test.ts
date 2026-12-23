@@ -1,4 +1,4 @@
-import { fetchWithJinaReader, JinaReaderError } from '../jina-reader'
+import { fetchWithJinaReader } from '../jina-reader'
 
 describe('Jina Reader cloud fallback', () => {
   test('parses JSON payload and sends optional Bearer key', async () => {
@@ -54,8 +54,11 @@ describe('Jina Reader cloud fallback', () => {
     expect(result.content).toContain('Markdown content rendered by Jina Reader')
   })
 
-  test('throws JinaReaderError on HTTP failure without leaking apiKey', async () => {
-    const fetchMock = jest.fn(async () => new Response('Unauthorized', { status: 401 }))
+  test('does not expose the upstream HTTP status text', async () => {
+    const fetchMock = jest.fn(async () => new Response('Unauthorized', {
+      status: 401,
+      statusText: 'upstream diagnostic',
+    }))
 
     await expect(
       fetchWithJinaReader('https://example.com/page', {
@@ -68,18 +71,24 @@ describe('Jina Reader cloud fallback', () => {
       name: 'JinaReaderError',
       code: 'JINA_HTTP_ERROR',
       httpStatus: 401,
+      message: 'Jina Reader HTTP 401',
     })
+  })
 
-    try {
-      await fetchWithJinaReader('https://example.com/page', {
-        apiKey: 'super-secret-key',
-        maxContentLength: 10000,
-        timeoutMs: 5000,
-        fetchImpl: fetchMock as typeof fetch,
-      })
-    } catch (error) {
-      expect(error).toBeInstanceOf(JinaReaderError)
-      expect((error as Error).message).not.toContain('super-secret-key')
-    }
+  test('rejects a streamed body that exceeds the byte limit', async () => {
+    await expect(fetchWithJinaReader('https://example.com/page', {
+      maxContentLength: 10000,
+      maxBodyBytes: 64,
+      timeoutMs: 5000,
+      fetchImpl: jest.fn(async () => new Response('a'.repeat(65))),
+    })).rejects.toThrow('Response body is too large')
+  })
+
+  test('does not expose the upstream JSON error message', async () => {
+    await expect(fetchWithJinaReader('https://example.com/page', {
+      maxContentLength: 10000,
+      timeoutMs: 5000,
+      fetchImpl: jest.fn(async () => Response.json({ message: 'upstream diagnostic' })),
+    })).rejects.toThrow('Jina Reader response missing content')
   })
 })

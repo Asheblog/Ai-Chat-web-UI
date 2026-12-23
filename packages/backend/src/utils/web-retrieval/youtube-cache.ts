@@ -7,7 +7,7 @@
  * - 测试环境默认关闭，除非显式传入 cacheDir。
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -92,13 +92,14 @@ export class YoutubeDiskCache<T> {
     }
     const serialized = JSON.stringify(envelope)
     if (Buffer.byteLength(serialized, 'utf8') > this.maxBytes) return
+    const tempPath = target + '.' + randomUUID() + '.tmp'
     try {
       await fsp.mkdir(path.dirname(target), { recursive: true })
-      const tempPath = `${target}.${process.pid}.${Date.now()}.tmp`
       await fsp.writeFile(tempPath, serialized, 'utf8')
       await fsp.rename(tempPath, target)
       await this.evictOverflow()
     } catch {
+      await fsp.unlink(tempPath).catch(() => undefined)
       // 磁盘缓存失败不应阻断读页主流程
     }
   }

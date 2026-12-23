@@ -18,6 +18,19 @@ describe('updateSystemSettings DeepSeek 字段转发', () => {
 
   const requestBody = () => clientMock.put.mock.calls[0][1] as Record<string, unknown>
 
+  test('区分设置已写入但回读失败与写入失败', async () => {
+    const cause = new Error('读取失败')
+    clientMock.get.mockRejectedValueOnce(cause)
+    await expect(updateSystemSettings({ urlReaderJinaApiKey: 'test-value' })).rejects.toMatchObject({
+      name: 'SystemSettingsRefreshError',
+      cause,
+    })
+
+    clientMock.put.mockRejectedValueOnce(cause)
+    await expect(updateSystemSettings({ urlReaderJinaApiKey: '' })).rejects.toBe(cause)
+    expect(clientMock.get).toHaveBeenCalledTimes(1)
+  })
+
   test('DeepSeek Key 留空不产生字段，保留服务端原值', async () => {
     await updateSystemSettings({ webSearchResultLimit: 5 })
 

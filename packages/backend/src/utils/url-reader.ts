@@ -1,7 +1,7 @@
 /**
  * URL 内容读取工具
  * 使用 @mozilla/readability + jsdom 自建实现
- * 无需外部 API，完全本地处理
+ * 默认在本地处理，可配置 YouTube 专用通道和云端回退
  */
 
 import { JSDOM } from 'jsdom'
@@ -12,7 +12,7 @@ import {
   resolveBrowserExecutablePath as resolveSharedBrowserExecutablePath,
 } from './browser-executable'
 import { DeepSeekToolError, runDeepSeekFetch } from './deepseek-tools'
-import { combineAbortSignals } from './abort-signal'
+import { combineAbortSignals, withAbortSignal } from './abort-signal'
 import { createReadBudget, type ReadBudget } from './web-retrieval/budget'
 import { classifyChallenge } from './web-retrieval/challenge'
 import { sniffContentType } from './web-retrieval/mime'
@@ -25,6 +25,7 @@ import { discoverFeedCandidates } from './web-retrieval/feed'
 import { extractHtmlWithPython, getPythonHtmlExtractor } from './web-retrieval/python-extractor'
 import { parseYoutubeTarget, readYoutubeUrl } from './web-retrieval/youtube'
 import { resolveDefaultYoutubeCacheDir } from './web-retrieval/youtube-cache'
+import { DEFAULT_MAX_BODY_BYTES, readResponseBufferWithLimit } from './web-retrieval/response-body'
 import { fetchWithJinaReader, JinaReaderError } from './web-retrieval/jina-reader'
 import { BrowserCapacityError, renderWithSharedBrowser } from './web-retrieval/browser/pool'
 import {
@@ -72,7 +73,6 @@ const PYTHON_COLD_START_TIMEOUT_MS = 4000
 const MIN_PROVIDED_CONTENT_CHARS = 80
 const MAX_CACHE_ENTRY_BYTES = 512 * 1024
 const DEFAULT_MAX_CONTENT_LENGTH = 100000
-const DEFAULT_MAX_BODY_BYTES = 8 * 1024 * 1024
 const DEFAULT_USER_AGENT = 'Mozilla/5.0 (compatible; AIChat/1.0; +https://github.com/Asheblog/aichat)'
 const CRAWLER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36'
@@ -81,24 +81,6 @@ const WAYBACK_CHECK_TIMEOUT = 10000
 const WAYBACK_RATE_LIMIT_DELAY_MS = 1200
 const CRAWLER_MIN_TEXT_LENGTH = 40
 const MAX_FETCH_REDIRECTS = 5
-const withAbortSignal = <T>(operation: () => Promise<T>, signal?: AbortSignal | null): Promise<T> => {
-  if (signal?.aborted) return Promise.reject(signal.reason)
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal?.reason)
-    signal?.addEventListener('abort', onAbort, { once: true })
-    const cleanup = () => signal?.removeEventListener('abort', onAbort)
-    try {
-      operation().then(
-        (value) => { cleanup(); resolve(value) },
-        (error) => { cleanup(); reject(error) },
-      )
-    } catch (error) {
-      cleanup()
-      reject(error)
-    }
-  })
-}
-
 const waitWithSignal = async (ms: number, signal?: AbortSignal): Promise<void> => {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -377,53 +359,6 @@ const buildDirectImageResult = (
         ...dims,
       },
     ],
-  }
-}
-
-const parseContentLength = (response: Response): number | undefined =>
-  parsePositiveInt(response.headers.get('content-length'))
-
-async function readResponseBufferWithLimit(
-  response: Response,
-  maxBodyBytes: number,
-  signal?: AbortSignal,
-): Promise<Buffer> {
-  const declaredLength = parseContentLength(response)
-  if (typeof declaredLength === 'number' && declaredLength > maxBodyBytes) {
-    throw new Error(`Response body is too large: ${declaredLength} bytes exceeds ${maxBodyBytes}`)
-  }
-
-  if (!response.body || typeof response.body.getReader !== 'function') {
-    const buffer = Buffer.from(await withAbortSignal(() => response.arrayBuffer(), signal))
-    if (buffer.length > maxBodyBytes) {
-      throw new Error(`Response body is too large: ${buffer.length} bytes exceeds ${maxBodyBytes}`)
-    }
-    return buffer
-  }
-
-  const reader = response.body.getReader()
-  const chunks: Buffer[] = []
-  let total = 0
-  const cancel = () => { void reader.cancel(signal?.reason).catch(() => undefined) }
-  signal?.addEventListener('abort', cancel, { once: true })
-  try {
-    while (true) {
-      const { done, value } = await withAbortSignal(() => reader.read(), signal)
-      signal?.throwIfAborted()
-      if (done) break
-      if (!value) continue
-      const chunk = Buffer.from(value)
-      total += chunk.length
-      if (total > maxBodyBytes) {
-        await reader.cancel().catch(() => undefined)
-        throw new Error(`Response body is too large: ${total} bytes exceeds ${maxBodyBytes}`)
-      }
-      chunks.push(chunk)
-    }
-    return Buffer.concat(chunks, total)
-  } finally {
-    signal?.removeEventListener('abort', cancel)
-    reader.releaseLock()
   }
 }
 
@@ -1521,6 +1456,7 @@ async function readUrlContentLocal(
           supadataApiKey: opts.supadataApiKey,
           supadataAllowAuto: opts.supadataAllowAuto,
           maxContentLength,
+          maxBodyBytes,
           freshness: opts.freshness,
           cacheDir: opts.youtubeCacheDir ?? resolveDefaultYoutubeCacheDir(),
           signal: ytLease.signal,
@@ -1866,6 +1802,8 @@ async function executeRead(url: string, opts: UrlReaderOptions): Promise<UrlRead
       if (jinaLease.remainingMs() > 0) {
         const jinaResult = await fetchWithJinaReader(effectiveLocalResult.url || url, {
           apiKey: opts.jinaApiKey,
+          maxBodyBytes: opts.maxBodyBytes || DEFAULT_MAX_BODY_BYTES,
+          freshness: opts.freshness,
           maxContentLength: opts.maxContentLength || DEFAULT_MAX_CONTENT_LENGTH,
           timeoutMs: Math.max(1, jinaLease.remainingMs()),
           signal: jinaLease.signal,

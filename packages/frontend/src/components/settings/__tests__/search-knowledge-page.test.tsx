@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
 import { SearchKnowledgePage } from "@/components/settings/pages/search-knowledge/SearchKnowledgePage"
+import { SystemSettingsRefreshError } from "@/api/settings"
 import type { SystemSettings } from "@/types"
 import { baseSettings } from "./system-settings-pages.fixtures"
 
@@ -254,7 +255,7 @@ describe("联网搜索：双语、范围与执行参数", () => {
     expect(keyInput).toHaveValue("")
 
     await userEvent.click(within(card).getByRole("button", { name: "清除 Tavily Key" }))
-    expect(within(card).getByText("保存后将删除 Tavily Key。")).toBeInTheDocument()
+    expect(within(card).getByText(/保存后将删除设置中保存的 Tavily Key/)).toBeInTheDocument()
 
     await saveSearchCard()
     await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1))
@@ -263,6 +264,27 @@ describe("联网搜索：双语、范围与执行参数", () => {
 })
 
 describe("保存失败", () => {
+  test("写入成功但回读失败时丢弃密钥草稿，只允许重新读取", async () => {
+    updateSpy.mockRejectedValueOnce(new SystemSettingsRefreshError(new Error("读取失败")))
+    const { rerender } = render(<SearchKnowledgePage />)
+    const field = screen.getByLabelText("Supadata 字幕 API Key")
+    await userEvent.type(field, "test-supadata-key")
+    await saveSearchCard()
+
+    expect(screen.getByRole("status")).toHaveTextContent("设置已保存，但未能刷新当前状态")
+    expect(field).toHaveValue("")
+    expect(screen.queryByRole("button", { name: "保存联网搜索设置" })).not.toBeInTheDocument()
+    expect(toastSpy).not.toHaveBeenCalledWith(expect.objectContaining({ variant: "destructive" }))
+
+    await userEvent.click(screen.getByRole("button", { name: "刷新设置" }))
+    expect(refreshSpy).toHaveBeenCalledTimes(2)
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+    mockSystemSettings({ ...searchKnowledgeSettings, urlReaderHasSupadataApiKey: true })
+    rerender(<SearchKnowledgePage />)
+    expect(screen.queryByRole("status")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "保存联网搜索设置" })).toBeDisabled()
+  })
+
   test("失败时提示失败并保留当前输入", async () => {
     updateSpy.mockRejectedValueOnce(new Error("权限不足：仅管理员可修改"))
     render(<SearchKnowledgePage />)
@@ -281,6 +303,142 @@ describe("保存失败", () => {
       expect.objectContaining({ title: "联网搜索设置已保存" }),
     )
     expect(limitInput).toHaveValue("7")
+  })
+})
+
+describe("密钥清除状态机与布局", () => {
+  test("清除确认后输入空白取消清除且不标脏；删空新草稿恢复保留", async () => {
+    render(<SearchKnowledgePage />)
+    const card = getCard("联网搜索")
+    const save = within(card).getByRole("button", { name: "保存联网搜索设置" })
+    const keyInput = within(card).getByLabelText("Tavily API Key")
+
+    await userEvent.click(within(card).getByRole("button", { name: "清除 Tavily Key" }))
+    expect(within(card).getByText(/保存后将删除设置中保存的 Tavily Key/)).toBeInTheDocument()
+    expect(save).toBeEnabled()
+
+    await userEvent.type(keyInput, "   ")
+    expect(within(card).queryByText(/保存后将删除设置中保存的 Tavily Key/)).not.toBeInTheDocument()
+    expect(within(card).queryByRole("button", { name: "取消清除 Tavily Key" })).not.toBeInTheDocument()
+    expect(within(card).getByText("已配置")).toBeInTheDocument()
+    expect(save).toBeDisabled()
+
+    await userEvent.clear(keyInput)
+    await userEvent.type(keyInput, "draft-key")
+    expect(save).toBeEnabled()
+    await userEvent.clear(keyInput)
+    expect(save).toBeDisabled()
+    expect(within(card).getByText("已配置")).toBeInTheDocument()
+  })
+
+  test("清除后可显式取消清除；清除确认后再输入新值恢复替换并在保存时提交新值", async () => {
+    render(<SearchKnowledgePage />)
+    const card = getCard("联网搜索")
+    const keyInput = within(card).getByLabelText("Tavily API Key")
+
+    await userEvent.click(within(card).getByRole("button", { name: "清除 Tavily Key" }))
+    const cancel = within(card).getByRole("button", { name: "取消清除 Tavily Key" })
+    await userEvent.click(cancel)
+    expect(within(card).queryByText(/保存后将删除设置中保存的 Tavily Key/)).not.toBeInTheDocument()
+    expect(within(card).getByRole("button", { name: "保存联网搜索设置" })).toBeDisabled()
+
+    await userEvent.click(within(card).getByRole("button", { name: "清除 Tavily Key" }))
+    await userEvent.type(keyInput, "new-key")
+    expect(within(card).queryByText(/保存后将删除设置中保存的 Tavily Key/)).not.toBeInTheDocument()
+    expect(within(card).getByText("已配置")).toBeInTheDocument()
+    await saveSearchCard()
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1))
+    expect(updateSpy.mock.calls[0][0].webSearchApiKeyTavily).toBe("new-key")
+  })
+
+  test("未配置项禁止清除，也不能清除未保存草稿", async () => {
+    render(<SearchKnowledgePage />)
+    const card = getCard("联网搜索")
+    const braveInput = within(card).getByLabelText("Brave API Key")
+    const clearBrave = within(card).getByRole("button", { name: "清除 Brave Key" })
+
+    expect(clearBrave).toBeDisabled()
+    await userEvent.type(braveInput, "draft")
+    expect(clearBrave).toBeDisabled()
+  })
+
+  test("已有 Key 且输入了替换草稿时，清除会丢弃草稿并按删除保存空串", async () => {
+    render(<SearchKnowledgePage />)
+    const card = getCard("联网搜索")
+    const keyInput = within(card).getByLabelText("Tavily API Key")
+
+    await userEvent.type(keyInput, "replacement-draft")
+    await userEvent.click(within(card).getByRole("button", { name: "清除 Tavily Key" }))
+    expect(keyInput).toHaveValue("")
+    expect(within(card).getByText(/保存后将删除设置中保存的 Tavily Key/)).toBeInTheDocument()
+    await saveSearchCard()
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1))
+    expect(updateSpy.mock.calls[0][0].webSearchApiKeyTavily).toBe("")
+  })
+
+  test("URL reader 密钥清除状态与按钮一致", async () => {
+    mockSystemSettings({
+      ...searchKnowledgeSettings,
+      urlReaderHasYoutubeApiKey: true,
+      urlReaderHasSupadataApiKey: false,
+      urlReaderHasJinaApiKey: false,
+    })
+    render(<SearchKnowledgePage />)
+    const card = getCard("联网搜索")
+    const jinaInput = within(card).getByLabelText("Jina Reader API Key（可选）")
+    const jinaClear = within(card).getByRole("button", { name: "清除 Jina Reader API Key（可选）" })
+    expect(jinaClear).toBeDisabled()
+
+    const youtubeInput = within(card).getByLabelText("YouTube Data API v3 Key")
+    const youtubeClear = within(card).getByRole("button", { name: "清除 YouTube Data API v3 Key" })
+    await userEvent.click(youtubeClear)
+    await userEvent.type(youtubeInput, "   ")
+    expect(within(card).getByRole("button", { name: "保存联网搜索设置" })).toBeDisabled()
+    await userEvent.type(youtubeInput, "yt-new")
+    await saveSearchCard()
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1))
+    expect(updateSpy.mock.calls[0][0].urlReaderYoutubeApiKey).toBe("yt-new")
+
+    await userEvent.type(jinaInput, "draft")
+    expect(jinaClear).toBeDisabled()
+  })
+
+  test("URL reader 已有 Key 且输入替换草稿时，清除丢弃草稿并按删除提交空串", async () => {
+    mockSystemSettings({
+      ...searchKnowledgeSettings,
+      urlReaderHasYoutubeApiKey: true,
+    })
+    render(<SearchKnowledgePage />)
+    const card = getCard("联网搜索")
+    const input = within(card).getByLabelText("YouTube Data API v3 Key")
+
+    await userEvent.type(input, "replacement-draft")
+    await userEvent.click(within(card).getByRole("button", { name: "清除 YouTube Data API v3 Key" }))
+    expect(input).toHaveValue("")
+    await saveSearchCard()
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1))
+    expect(updateSpy.mock.calls[0][0].urlReaderYoutubeApiKey).toBe("")
+  })
+
+  test("文案准确说明 Jina 第三方传输与默认关闭、Supadata 自动转写可能付费", () => {
+    render(<SearchKnowledgePage />)
+    const card = getCard("联网搜索")
+    const jinaGroup = within(card).getByRole("switch", { name: "启用 Jina Reader 云端网页回退" }).closest("[role=group]") as HTMLElement
+    expect(within(jinaGroup).getByText(/Jina Reader 会把目标网页地址发送给第三方/)).toBeInTheDocument()
+    expect(within(jinaGroup).getByText(/默认关闭/)).toBeInTheDocument()
+    expect(within(card).queryByText(/20 RPM|500 RPM|10M 输出 token/)).not.toBeInTheDocument()
+    const supadataGroup = within(card).getByRole("switch", { name: "允许 Supadata 无字幕时自动转写" }).closest("[role=group]") as HTMLElement
+    expect(within(supadataGroup).getByText(/默认使用 Supadata 原生字幕/)).toBeInTheDocument()
+    expect(within(supadataGroup).getByText(/mode=auto.*可能.*额外费用/)).toBeInTheDocument()
+    expect(within(card).queryByText(/固定 1 credit|2 credits\/分钟/)).not.toBeInTheDocument()
+  })
+
+  test("凭据区使用单列布局，避免三列拥挤", () => {
+    render(<SearchKnowledgePage />)
+    const card = getCard("联网搜索")
+    expect(card.querySelector(".xl\\:grid-cols-3")).toBeNull()
+    expect(within(card).getByLabelText("Tavily API Key").closest(".grid")).toBeNull()
+    expect(within(card).getByLabelText("YouTube Data API v3 Key").closest(".grid")).toBeNull()
   })
 })
 

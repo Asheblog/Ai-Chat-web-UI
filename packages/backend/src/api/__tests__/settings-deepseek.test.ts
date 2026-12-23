@@ -53,3 +53,36 @@ describe('DeepSeek system settings HTTP boundary', () => {
     expect(updateSystemSettings).not.toHaveBeenCalled()
   })
 })
+
+describe('URL reader system settings HTTP boundary', () => {
+  const setup = () => {
+    const updateSystemSettings = jest.fn(async () => undefined)
+    const app = createSettingsApi({ settingsFacade: { updateSystemSettings } as any, pythonRuntimeService: {} as any })
+    return { app, updateSystemSettings }
+  }
+
+  test.each(['new-reader-key', ''])('forwards explicit URL reader key %p and opt-in switches', async key => {
+    const { app, updateSystemSettings } = setup()
+    const payload = {
+      url_reader_youtube_api_key: key,
+      url_reader_supadata_api_key: key,
+      url_reader_jina_api_key: key,
+      url_reader_supadata_allow_auto: true,
+      url_reader_jina_fallback_enable: true,
+    }
+    const response = await app.request('/system', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
+    expect(response.status).toBe(200)
+    expect(updateSystemSettings).toHaveBeenCalledWith(payload)
+  })
+
+  test('does not synthesize omitted reader keys or accept internal vault references', async () => {
+    const { app, updateSystemSettings } = setup()
+    const response = await app.request('/system', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url_reader_jina_fallback_enable: false, url_reader_jina_secret_id: '99' }),
+    })
+    expect(response.status).toBe(200)
+    expect(updateSystemSettings).toHaveBeenCalledWith({ url_reader_jina_fallback_enable: false })
+  })
+})

@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useState } from "react"
 import { Globe } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -16,6 +16,7 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { useToast } from "@/components/ui/use-toast"
 import { FeatureCard } from "@/components/settings/components/feature-card"
+import { SystemSettingsRefreshError } from "@/api/settings"
 import { parseNumericInput } from "@/features/settings/shared"
 import type { SystemSettings, WebSearchBilingualMode, WebSearchEngine } from "@/types"
 import type { WebSearchScope } from "@aichat/shared"
@@ -33,6 +34,7 @@ import {
 } from "./web-search/search-execution-params"
 import {
   BILINGUAL_MODE_OPTIONS,
+  ENGINE_OPTIONS,
   RAW_CONTENT_ENGINES,
   SCOPE_OPTIONS,
   SUMMARY_ENGINES,
@@ -108,7 +110,7 @@ const readEngineKeyFlags = (settings: SystemSettings): Record<WebSearchEngine, b
  * 状态真源只有一份——`webSearchEnabledEngines` 的数组顺序既是启用集合也是优先级，
  * 独立的引擎顺序键已删除；双语也只有 `autoBilingualMode` 三态，不再有布尔开关。
  */
-export function WebSearchCard({ settings, update }: WebSearchCardProps) {
+export function WebSearchCard({ settings, update, refresh, isLoading }: WebSearchCardProps) {
   const { toast } = useToast()
 
   const [enabled, setEnabled] = useState(false)
@@ -128,8 +130,9 @@ export function WebSearchCard({ settings, update }: WebSearchCardProps) {
   const [keyDrafts, setKeyDrafts] = useState({ ...EMPTY_KEY_DRAFTS })
   const [keyClears, setKeyClears] = useState({ ...EMPTY_KEY_CLEARS })
   const [saving, setSaving] = useState(false)
+  const [needsRefresh, setNeedsRefresh] = useState(false)
 
-  const savedEngineKeyFlags = useMemo(() => readEngineKeyFlags(settings), [settings])
+  const savedEngineKeyFlags = readEngineKeyFlags(settings)
 
   useEffect(() => {
     setEnabled(readEnabled(settings))
@@ -148,11 +151,15 @@ export function WebSearchCard({ settings, update }: WebSearchCardProps) {
     setKeyClears({ ...EMPTY_KEY_CLEARS })
     setUrlReaderDrafts({ ...EMPTY_URL_READER_DRAFTS })
     setUrlReaderClears({ ...EMPTY_URL_READER_CLEARS })
+    setNeedsRefresh(false)
   }, [settings])
 
-  // 已保存的 Key 或本次草稿都算"可用"，清除标记优先
+  // 已保存的 Key 或本次草稿都算"可用"，清除确认优先；服务端无已保存项时不进入清除模式。
+  const engineClearPending = (engine: WebSearchEngine) =>
+    savedEngineKeyFlags[engine] && keyClears[engine]
   const engineHasKey = (engine: WebSearchEngine) =>
-    !keyClears[engine] && (savedEngineKeyFlags[engine] || keyDrafts[engine].trim() !== "")
+    !engineClearPending(engine) && (savedEngineKeyFlags[engine] || keyDrafts[engine].trim() !== "")
+  const engineCanClear = (engine: WebSearchEngine) => savedEngineKeyFlags[engine]
 
   const savedEngines = readEngines(settings)
   const savedExecution = readExecution(settings)
@@ -187,16 +194,19 @@ export function WebSearchCard({ settings, update }: WebSearchCardProps) {
     keyDrafts.metaso.trim() !== "" ||
     keyDrafts.exa.trim() !== "" ||
     keyDrafts.deepseek.trim() !== ""
-  const keyClearPending = Object.values(keyClears).some(Boolean)
+  const keyClearPending = ENGINE_OPTIONS.some((engine) => engineClearPending(engine.value))
 
-  const urlReaderHasKey = (kind: UrlReaderCredentialKind): boolean => {
-    if (urlReaderClears[kind]) return false
-    const saved =
+  const urlReaderSavedKey = (kind: UrlReaderCredentialKind): boolean =>
       kind === "youtube"
         ? Boolean(settings.urlReaderHasYoutubeApiKey)
         : kind === "supadata"
           ? Boolean(settings.urlReaderHasSupadataApiKey)
           : Boolean(settings.urlReaderHasJinaApiKey)
+  const urlReaderClearPending = (kind: UrlReaderCredentialKind): boolean =>
+    urlReaderSavedKey(kind) && urlReaderClears[kind]
+  const urlReaderHasKey = (kind: UrlReaderCredentialKind): boolean => {
+    if (urlReaderClearPending(kind)) return false
+    const saved = urlReaderSavedKey(kind)
     const draft = urlReaderDrafts[`${kind}ApiKey` as keyof UrlReaderEnhancementsDrafts]
     return saved || draft.trim() !== ""
   }
@@ -205,7 +215,7 @@ export function WebSearchCard({ settings, update }: WebSearchCardProps) {
     urlReaderDrafts.youtubeApiKey.trim() !== "" ||
     urlReaderDrafts.supadataApiKey.trim() !== "" ||
     urlReaderDrafts.jinaApiKey.trim() !== ""
-  const urlReaderKeyClearPending = Object.values(urlReaderClears).some(Boolean)
+  const urlReaderKeyClearPending = (["youtube", "supadata", "jina"] as const).some(urlReaderClearPending)
 
   const changed =
     enabled !== readEnabled(settings) ||
@@ -293,33 +303,41 @@ export function WebSearchCard({ settings, update }: WebSearchCardProps) {
     }
 
     if (keyDrafts.tavily.trim()) payload.webSearchApiKeyTavily = keyDrafts.tavily.trim()
-    else if (keyClears.tavily) payload.webSearchApiKeyTavily = ""
+    else if (engineClearPending("tavily")) payload.webSearchApiKeyTavily = ""
     if (keyDrafts.brave.trim()) payload.webSearchApiKeyBrave = keyDrafts.brave.trim()
-    else if (keyClears.brave) payload.webSearchApiKeyBrave = ""
+    else if (engineClearPending("brave")) payload.webSearchApiKeyBrave = ""
     if (keyDrafts.metaso.trim()) payload.webSearchApiKeyMetaso = keyDrafts.metaso.trim()
-    else if (keyClears.metaso) payload.webSearchApiKeyMetaso = ""
+    else if (engineClearPending("metaso")) payload.webSearchApiKeyMetaso = ""
     if (keyDrafts.exa.trim()) payload.webSearchApiKeyExa = keyDrafts.exa.trim()
-    else if (keyClears.exa) payload.webSearchApiKeyExa = ""
+    else if (engineClearPending("exa")) payload.webSearchApiKeyExa = ""
     if (keyDrafts.deepseek.trim()) payload.webSearchApiKeyDeepseek = keyDrafts.deepseek.trim()
-    else if (keyClears.deepseek) payload.webSearchApiKeyDeepseek = ""
+    else if (engineClearPending("deepseek")) payload.webSearchApiKeyDeepseek = ""
     payload.urlReaderSupadataAllowAuto = supadataAllowAuto
     payload.urlReaderJinaFallbackEnable = jinaFallbackEnable
     if (urlReaderDrafts.youtubeApiKey.trim()) payload.urlReaderYoutubeApiKey = urlReaderDrafts.youtubeApiKey.trim()
-    else if (urlReaderClears.youtube) payload.urlReaderYoutubeApiKey = ""
+    else if (urlReaderClearPending("youtube")) payload.urlReaderYoutubeApiKey = ""
     if (urlReaderDrafts.supadataApiKey.trim()) payload.urlReaderSupadataApiKey = urlReaderDrafts.supadataApiKey.trim()
-    else if (urlReaderClears.supadata) payload.urlReaderSupadataApiKey = ""
+    else if (urlReaderClearPending("supadata")) payload.urlReaderSupadataApiKey = ""
     if (urlReaderDrafts.jinaApiKey.trim()) payload.urlReaderJinaApiKey = urlReaderDrafts.jinaApiKey.trim()
-    else if (urlReaderClears.jina) payload.urlReaderJinaApiKey = ""
+    else if (urlReaderClearPending("jina")) payload.urlReaderJinaApiKey = ""
 
     setSaving(true)
-    try {
-      await update(payload)
+    const resetCredentialDrafts = () => {
       setKeyDrafts({ ...EMPTY_KEY_DRAFTS })
       setKeyClears({ ...EMPTY_KEY_CLEARS })
       setUrlReaderDrafts({ ...EMPTY_URL_READER_DRAFTS })
       setUrlReaderClears({ ...EMPTY_URL_READER_CLEARS })
+    }
+    try {
+      await update(payload)
+      resetCredentialDrafts()
       toast({ title: "联网搜索设置已保存" })
     } catch (error) {
+      if (error instanceof SystemSettingsRefreshError) {
+        resetCredentialDrafts()
+        setNeedsRefresh(true)
+        return
+      }
       // 保存失败时保留当前输入，只提示失败原因
       toast({
         title: "联网搜索设置保存失败",
@@ -351,10 +369,19 @@ export function WebSearchCard({ settings, update }: WebSearchCardProps) {
         />
       }
       footer={
-        <div className="flex justify-end">
-          <Button onClick={save} disabled={!changed || !valid || saving}>
-            {saving ? "保存中..." : "保存联网搜索设置"}
-          </Button>
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          {needsRefresh ? (
+            <>
+              <p role="status" className="text-sm text-muted-foreground">设置已保存，但未能刷新当前状态。</p>
+              <Button variant="outline" onClick={() => void refresh()} disabled={isLoading}>
+                {isLoading ? "刷新中..." : "刷新设置"}
+              </Button>
+            </>
+          ) : (
+            <Button onClick={save} disabled={!changed || !valid || saving}>
+              {saving ? "保存中..." : "保存联网搜索设置"}
+            </Button>
+          )}
         </div>
       }
     >
@@ -482,16 +509,25 @@ export function WebSearchCard({ settings, update }: WebSearchCardProps) {
         </div>
         <ApiKeyFields
           drafts={keyDrafts}
-          clears={keyClears}
+          clears={{
+            tavily: engineClearPending("tavily"),
+            brave: engineClearPending("brave"),
+            metaso: engineClearPending("metaso"),
+            exa: engineClearPending("exa"),
+            deepseek: engineClearPending("deepseek"),
+          }}
           hasKey={engineHasKey}
+          canClear={engineCanClear}
           onDraftChange={(engine, value) => {
             setKeyDrafts((prev) => ({ ...prev, [engine]: value }))
-            if (value) setKeyClears((prev) => ({ ...prev, [engine]: false }))
+            setKeyClears((prev) => ({ ...prev, [engine]: false }))
           }}
           onClear={(engine) => {
+            if (!engineCanClear(engine)) return
             setKeyDrafts((prev) => ({ ...prev, [engine]: "" }))
             setKeyClears((prev) => ({ ...prev, [engine]: true }))
           }}
+          onCancelClear={(engine) => setKeyClears((prev) => ({ ...prev, [engine]: false }))}
         />
       </div>
 
@@ -519,24 +555,35 @@ export function WebSearchCard({ settings, update }: WebSearchCardProps) {
 
       <UrlReaderEnhancements
         drafts={urlReaderDrafts}
-        clears={urlReaderClears}
+        clears={{
+          youtube: urlReaderClearPending("youtube"),
+          supadata: urlReaderClearPending("supadata"),
+          jina: urlReaderClearPending("jina"),
+        }}
         hasKey={{
           youtube: urlReaderHasKey("youtube"),
           supadata: urlReaderHasKey("supadata"),
           jina: urlReaderHasKey("jina"),
+        }}
+        canClear={{
+          youtube: urlReaderSavedKey("youtube"),
+          supadata: urlReaderSavedKey("supadata"),
+          jina: urlReaderSavedKey("jina"),
         }}
         supadataAllowAuto={supadataAllowAuto}
         jinaFallbackEnable={jinaFallbackEnable}
         onDraftChange={(kind, value) => {
           const fieldKey = `${kind}ApiKey` as keyof UrlReaderEnhancementsDrafts
           setUrlReaderDrafts((prev) => ({ ...prev, [fieldKey]: value }))
-          if (value) setUrlReaderClears((prev) => ({ ...prev, [kind]: false }))
+          setUrlReaderClears((prev) => ({ ...prev, [kind]: false }))
         }}
         onClear={(kind) => {
+          if (!urlReaderSavedKey(kind)) return
           const fieldKey = `${kind}ApiKey` as keyof UrlReaderEnhancementsDrafts
           setUrlReaderDrafts((prev) => ({ ...prev, [fieldKey]: "" }))
           setUrlReaderClears((prev) => ({ ...prev, [kind]: true }))
         }}
+        onCancelClear={(kind) => setUrlReaderClears((prev) => ({ ...prev, [kind]: false }))}
         onSupadataAllowAutoChange={setSupadataAllowAuto}
         onJinaFallbackEnableChange={setJinaFallbackEnable}
       />

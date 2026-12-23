@@ -27,3 +27,21 @@ export const combineAbortSignals = (
     },
   }
 }
+
+export const withAbortSignal = <T>(operation: () => Promise<T>, signal?: AbortSignal | null): Promise<T> => {
+  if (signal?.aborted) return Promise.reject(signal.reason)
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal?.reason)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const cleanup = () => signal?.removeEventListener('abort', onAbort)
+    try {
+      operation().then(
+        (value) => { cleanup(); resolve(value) },
+        (error) => { cleanup(); reject(error) },
+      )
+    } catch (error) {
+      cleanup()
+      reject(error)
+    }
+  })
+}
