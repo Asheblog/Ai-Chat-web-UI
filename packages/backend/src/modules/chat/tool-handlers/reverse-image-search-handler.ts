@@ -154,6 +154,7 @@ export class ReverseImageSearchToolHandler implements IToolHandler {
     toolCall: ToolCall,
     message: string,
     query = '',
+    errorCode = 'INVALID_REQUEST',
   ): ToolHandlerResult {
     const outcome = buildTerminalOutcome({
       status: 'failed',
@@ -178,7 +179,7 @@ export class ReverseImageSearchToolHandler implements IToolHandler {
       query,
       error: message,
       summary: '以图搜图请求参数无效',
-      details: { errorCode: 'INVALID_REQUEST', groupId: callId, retrievalOutcome: outcome },
+      details: { errorCode, groupId: callId, retrievalOutcome: outcome },
     })
     return {
       toolCallId: callId,
@@ -190,7 +191,7 @@ export class ReverseImageSearchToolHandler implements IToolHandler {
         content: JSON.stringify({
           query,
           error: message,
-          errorCode: 'INVALID_REQUEST',
+          errorCode,
           hits: [],
           retrievalOutcome: outcome,
           evidenceSummary,
@@ -277,7 +278,8 @@ export class ReverseImageSearchToolHandler implements IToolHandler {
     }
 
     const rawImageUrl = typeof args.image_url === 'string' ? args.image_url.trim() : ''
-    const hasUserImageIndex = args.user_image_index !== undefined && args.user_image_index !== null && args.user_image_index !== ''
+    const requestedIndex = args.user_image_index
+    const hasUserImageIndex = requestedIndex !== undefined
     if (rawImageUrl && hasUserImageIndex) {
       return this.buildInvalidResult(
         context,
@@ -300,19 +302,15 @@ export class ReverseImageSearchToolHandler implements IToolHandler {
       imageSource = 'url'
       imageInput = { url: rawImageUrl, ...(regionParsed.region ? { region: regionParsed.region } : {}) }
     } else {
-      let index = 1
-      if (hasUserImageIndex) {
-        const parsedIndex = parsePositiveInt(args.user_image_index)
-        if (parsedIndex === null) {
-          return this.buildInvalidResult(
-            context,
-            callId,
-            toolCall,
-            'user_image_index must be a positive integer (1-based)',
-            query,
-          )
-        }
-        index = parsedIndex
+      const index = requestedIndex === undefined ? 1 : requestedIndex
+      if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 1) {
+        return this.buildInvalidResult(
+          context,
+          callId,
+          toolCall,
+          'user_image_index must be a positive integer (1-based)',
+          query,
+        )
       }
       const userImages = context.userImages || []
       if (userImages.length === 0) {
@@ -372,56 +370,8 @@ export class ReverseImageSearchToolHandler implements IToolHandler {
     })
     const inspection = backoff.inspect(backoffKey)
     let probeLease: ReturnType<typeof backoff.acquireProbeLease> | undefined
-    if (inspection.blocked) {
-      const lease = backoff.acquireProbeLease(backoffKey, { allowCooling: true })
-      if (!lease) {
-        const outcome = buildTerminalOutcome({
-          status: 'failed',
-          reason: 'all_sources_cooling_down',
-          restriction: DEFAULT_RESTRICTION,
-          skippedEngines: [{ engine: 'deepseek', retryAfterMs: inspection.retryAfterMs }],
-          exhaustedOverride: 'all_cooling_down',
-        })
-        const evidenceSummary = buildEvidenceSummary({
-          source: 'search',
-          queries: query ? [query] : [],
-          hits: 0,
-          evidence: outcome.evidence,
-          engines: ['deepseek'],
-          failures: [],
-          truncated: 0,
-          restriction: DEFAULT_RESTRICTION,
-          timeRange: null,
-        })
-        context.sendToolEvent({
-          id: callId,
-          tool: this.toolName,
-          stage: 'error',
-          query,
-          error: 'DeepSeek search engine is cooling down after repeated failures',
-          details: { groupId: callId, errorCode: 'ALL_COOLING_DOWN', retrievalOutcome: outcome },
-        })
-        return {
-          toolCallId: callId,
-          toolName: this.toolName,
-          message: {
-            role: 'tool',
-            tool_call_id: toolCall.id,
-            name: this.toolName,
-            content: JSON.stringify({
-              query,
-              error: 'DeepSeek search engine is cooling down after repeated failures',
-              errorCode: 'ALL_COOLING_DOWN',
-              hits: [],
-              retrievalOutcome: outcome,
-              evidenceSummary,
-            }),
-          },
-        }
-      }
-      probeLease = lease
-    } else if (inspection.probe) {
-      const lease = backoff.acquireProbeLease(backoffKey)
+    if (inspection.blocked || inspection.probe) {
+      const lease = backoff.acquireProbeLease(backoffKey, { allowCooling: inspection.blocked })
       if (!lease) {
         const outcome = buildTerminalOutcome({
           status: 'failed',
@@ -484,7 +434,6 @@ export class ReverseImageSearchToolHandler implements IToolHandler {
         searchType: 'image_to_image',
         imageSource,
         ...(userImageIndex !== undefined ? { userImageIndex } : {}),
-        ...(imageSource === 'url' ? { imageUrl: rawImageUrl } : {}),
         ...(regionParsed.region ? { region: regionParsed.region } : {}),
         appliedLimit,
         ...(query ? { originalQuery: query } : {}),
@@ -653,6 +602,12 @@ export class ReverseImageSearchToolHandler implements IToolHandler {
       if (requestAborted()) {
         if (probeLease) backoff.releaseProbe(backoffKey, { lease: probeLease })
         return publishCancelled()
+      }
+      if (error instanceof DeepSeekToolError && (
+        error.code === 'INVALID_IMAGE' || error.code === 'INVALID_REGION' || error.code === 'DISALLOWED_URL'
+      )) {
+        if (probeLease) backoff.releaseProbe(backoffKey, { lease: probeLease })
+        return this.buildInvalidResult(context, callId, toolCall, error.message, query, error.code)
       }
       const isTimeout = timedOut && !requestAborted()
       const status = error instanceof DeepSeekToolError ? error.status : undefined

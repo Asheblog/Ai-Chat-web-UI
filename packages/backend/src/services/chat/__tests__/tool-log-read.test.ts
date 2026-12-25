@@ -136,6 +136,31 @@ describe('空 entries 信封的运行结果', () => {
 })
 
 describe('读取不虚构成功状态', () => {
+  test('roundtrips image evidence and rerankScore from persisted tool logs', () => {
+    const logs: ToolLogEntry[] = [
+      {
+        id: 'call_img', tool: 'reverse_image_search', stage: 'result', status: 'success', createdAt: 1000,
+        hits: [
+          {
+            title: 'Reverse A', url: 'https://example.com/a',
+            imageUrl: 'https://img.example.com/a.jpg',
+            thumbnailUrl: 'https://img.example.com/a-thumb.jpg',
+            originImageUrl: 'https://origin.example.com/a.jpg',
+            imageAlt: '匹配海报', rerankScore: 2.8,
+          },
+        ],
+      },
+    ]
+    const parsed = parseToolLogsPayloadJson(serializeToolLogsForPersistence(logs))
+    expect(parsed.entries[0].hits?.[0]).toMatchObject({
+      imageUrl: 'https://img.example.com/a.jpg',
+      thumbnailUrl: 'https://img.example.com/a-thumb.jpg',
+      originImageUrl: 'https://origin.example.com/a.jpg',
+      imageAlt: '匹配海报',
+      rerankScore: 2.8,
+    })
+  })
+
   test('缺 status 的旧记录保持 undefined，不从 stage 编造', () => {
     const parsed = parseToolLogsJson(
       JSON.stringify([

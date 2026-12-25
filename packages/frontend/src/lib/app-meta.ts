@@ -1,10 +1,10 @@
-export const APP_RELEASE_VERSION = '2.5.0'
+export const APP_RELEASE_VERSION = '2.6.0'
 
 // 未注入构建元数据时，使用引入该版本的提交。
-export const APP_HEAD_COMMIT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT?.trim() || 'f708161'
+export const APP_HEAD_COMMIT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT?.trim() || '963b07e'
 
 /** 构建提交或版本基线的北京时间（分钟精度） */
-export const APP_HEAD_COMMIT_AT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT_AT?.trim() || '2026-12-23 09:31'
+export const APP_HEAD_COMMIT_AT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT_AT?.trim() || '2026-12-25 23:41'
 
 /**
  * 系统版本标识：发布版本号 + 提交时间 + 短 commit。
@@ -23,11 +23,16 @@ export const PROJECT_HOST_PATH = 'github.com/Asheblog/Ai-Chat-web-UI'
 
 export const APP_COMMIT_BASE_URL = 'https://github.com/Asheblog/Ai-Chat-web-UI/commit'
 
-export const APP_UPDATE_DATE = '2026-12-23'
+export const APP_UPDATE_DATE = '2026-12-25'
 
-export const APP_UPDATE_SCOPE = 'v2.5.0 近期核心更新'
+export const APP_UPDATE_SCOPE = 'v2.6.0 近期核心更新'
 
 export const APP_UPDATE_NOTES = [
+  {
+    commit: '963b07e',
+    summary:
+      'DeepSeek 联网搜索支持按站点和日期筛选、用文字搜图和用图片找相似图。搜索过程面板可预览结果图片，临时链接不可用时会尝试其他地址。',
+  },
   {
     commit: 'f708161',
     summary:

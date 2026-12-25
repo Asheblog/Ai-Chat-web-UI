@@ -1,6 +1,6 @@
 import { BackendLogger as log } from './logger'
 import { WEB_SEARCH_ENGINE_IDS, type WebSearchEngine } from '@aichat/shared/web-search-contract'
-import { DeepSeekToolError, runDeepSeekSearch } from './deepseek-tools'
+import { buildDeepSeekTextQuery, DeepSeekToolError, runDeepSeekSearch } from './deepseek-tools'
 import { combineAbortSignals } from './abort-signal'
 
 export type WebSearchQueryLanguage = 'zh' | 'en' | 'unknown'
@@ -440,8 +440,8 @@ export const normalizeTimeRange = (timeRange?: WebSearchTimeRange): WebSearchTim
 }
 
 /**
- * 只有文档支持时间参数的引擎才下发：Tavily / Exa 支持单边，Brave 只支持双边区间，
- * Metaso / DeepSeek 没有文档参数，返回 false 并由本地日期过滤兜底。
+ * Tavily / Exa 支持单边，Brave 只支持双边区间；Metaso 仅能本地过滤。
+ * DeepSeek 文本搜索支持单边语法，实际是否下发取决于搜索范围和查询长度。
  */
 export const applyTimeRangeToEngineRequest = (
   engine: string,
@@ -1126,6 +1126,7 @@ const mergeHits = (
   flatHits: WebSearchHit[],
   limit: number,
   engineOrder: string[],
+  scope?: string,
 ): WebSearchHit[] => {
   const merged = new Map<
     string,
@@ -1137,7 +1138,9 @@ const mergeHits = (
   >()
 
   for (const hit of flatHits) {
-    const dedupeKey = normalizeUrlForDedupe(hit.url) || `${hit.engine || 'unknown'}::${hit.title || ''}`
+    const pageKey = normalizeUrlForDedupe(hit.url) || `${hit.engine || 'unknown'}::${hit.title || ''}`
+    const imageKey = isImageScopeOption(scope) && (hit.originImageUrl || hit.imageUrl || hit.thumbnailUrl)
+    const dedupeKey = imageKey ? JSON.stringify([pageKey, imageKey]) : pageKey
     const rank = typeof hit.rank === 'number' ? hit.rank : 99
     const engine = normalizeEngine(hit.engine || 'unknown')
     const score = scoreHit(hit, engine, rank, engineOrder)
@@ -1328,9 +1331,9 @@ export const runWebSearchParallel = async (
   const taskResults = await Promise.all(
     tasks.map(async (task): Promise<WebSearchTaskResult> => {
       const apiKey = (opts.apiKeys?.[task.engine] || '').trim()
-      const timeRangeApplied = timeRange
-        ? applyTimeRangeToEngineRequest(task.engine, timeRange)
-        : undefined
+      const timeRangeApplied = !timeRange ? undefined : task.engine === 'deepseek'
+        ? !isImageScopeOption(opts.scope) && buildDeepSeekTextQuery(task.query, opts.domains, timeRange) !== task.query
+        : applyTimeRangeToEngineRequest(task.engine, timeRange)
       const withTimeRange = (result: WebSearchTaskResult): WebSearchTaskResult =>
         timeRangeApplied === undefined ? result : { ...result, timeRangeApplied }
 
@@ -1412,7 +1415,7 @@ export const runWebSearchParallel = async (
     new Set(taskResults.map((result) => result.task.engine).filter(Boolean)),
   )
   const mergeOrder = normalizeEngineOrderForMerge(executedEngines, opts.engineOrder)
-  const mergedHits = mergeHits(taskResults.flatMap((result) => result.hits), opts.limit, mergeOrder)
+  const mergedHits = mergeHits(taskResults.flatMap((result) => result.hits), opts.limit, mergeOrder, opts.scope)
 
   return {
     hits: mergedHits,
@@ -1424,6 +1427,7 @@ export const mergeWebSearchParallelResults = (
   results: WebSearchParallelResult[],
   limit: number,
   engineOrder?: string[],
+  scope?: string,
 ): WebSearchParallelResult => {
   const mergedTasks = results.flatMap((result) => result.tasks)
   const enginesFromTasks = Array.from(
@@ -1435,7 +1439,7 @@ export const mergeWebSearchParallelResults = (
   )
   const mergeOrder = normalizeEngineOrderForMerge(enginesFromTasks, engineOrder)
   return {
-    hits: mergeHits(mergedTasks.flatMap((result) => result.hits), limit, mergeOrder),
+    hits: mergeHits(mergedTasks.flatMap((result) => result.hits), limit, mergeOrder, scope),
     tasks: mergedTasks,
   }
 }

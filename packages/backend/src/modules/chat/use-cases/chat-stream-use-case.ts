@@ -490,6 +490,7 @@ export const createChatStreamHandler = (deps: ChatStreamRoutesDeps) => {
         contextEnabled: resolvedContextEnabled,
         requestedSkills,
         deepResearchWebSearchActive: deepResearchSearchActive,
+        webSearchConfig: agentWebSearchConfig,
         ragContext,
         systemSettings: turnContext.systemSettings,
         historySnapshot: turnContext.history,

@@ -283,4 +283,35 @@ describe('S3：hit 字段按 shared 契约保留，删除项逐个计量', () =>
     const payload = readEnvelope(serializeToolLogsForPersistence(logs))
     expect(payload.coverage.persisted).toEqual({ status: 'complete', asOf: 1000 })
   })
+
+  test('imageUrl/thumbnailUrl/originImageUrl/imageAlt/rerankScore are retained and count as complete', () => {
+    const logs = [
+      entry({
+        id: 'call_img',
+        hits: [
+          {
+            title: 'Reverse A',
+            url: 'https://example.com/a',
+            imageUrl: 'https://img.example.com/a.jpg',
+            thumbnailUrl: 'https://img.example.com/a-thumb.jpg',
+            originImageUrl: 'https://origin.example.com/a.jpg',
+            imageAlt: '匹配海报',
+            rerankScore: 2.8,
+          },
+        ],
+      }),
+    ]
+    const json = serializeToolLogsForPersistence(logs)
+    const payload = readEnvelope(json)
+    const hit = (payload.entries as ToolLogEntry[])[0].hits?.[0] as unknown as Record<string, unknown>
+
+    expect(hit).toMatchObject({
+      imageUrl: 'https://img.example.com/a.jpg',
+      thumbnailUrl: 'https://img.example.com/a-thumb.jpg',
+      originImageUrl: 'https://origin.example.com/a.jpg',
+      imageAlt: '匹配海报',
+      rerankScore: 2.8,
+    })
+    expect(payload.coverage.persisted).toEqual({ status: 'complete', asOf: 1000 })
+  })
 })

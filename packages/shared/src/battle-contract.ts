@@ -119,6 +119,11 @@ export interface BattleWebSearchHit {
   title: string
   url: string
   snippet?: string
+  imageUrl?: string
+  thumbnailUrl?: string
+  originImageUrl?: string
+  imageAlt?: string
+  rerankScore?: number
 }
 
 export type BattleToolCallPhase =

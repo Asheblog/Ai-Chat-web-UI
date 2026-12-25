@@ -297,6 +297,54 @@ describe('createChatStreamHandler error handling', () => {
     expect(mockPrepare.mock.calls[0][0].currentUserMessageId).toBe(100)
   })
 
+  it('passes resolved agent webSearchConfig into prepare (settings overrides and vault key)', async () => {
+    const mockPrepare = jest.fn().mockRejectedValue(new Error('stop after wiring check'))
+    const secretVault = {
+      getSecretView: jest.fn(async () => ({
+        scope: 'system', scopeId: 'system', kind: 'api_key',
+        refType: 'web_search', refId: 'deepseek', hasValue: true,
+      })),
+      decryptById: jest.fn(async () => 'stream-deepseek-key'),
+    }
+    const deps = createMinimalDeps({
+      mockPrepare,
+      depsOverrides: {
+        secretVault,
+        prisma: {
+          ...createMinimalDeps().prisma,
+          systemSetting: {
+            findMany: jest.fn().mockResolvedValue([
+              { key: 'web_search_agent_enable', value: 'true' },
+              { key: 'web_search_enabled_engines', value: 'deepseek' },
+              { key: 'web_search_deepseek_secret_id', value: '7' },
+            ]),
+            findUnique: jest.fn().mockResolvedValue(null),
+          },
+        },
+      },
+    })
+    const { c } = createMockContext()
+    c.req.valid = jest.fn(() => ({
+      sessionId: 1,
+      content: 'hello',
+      clientMessageId: 'test-client-id',
+      skills: {
+        builtin: ['web-search'],
+        overrides: { 'web-search': { resultLimit: 2 } },
+      },
+    }))
+
+    await createChatStreamHandler(deps)(c)
+
+    const passed = mockPrepare.mock.calls[0][0].webSearchConfig
+    expect(passed).toMatchObject({
+      enabled: true,
+      engines: ['deepseek'],
+      apiKeys: { deepseek: 'stream-deepseek-key' },
+      resultLimit: 2,
+    })
+  })
+
   it('keeps the compression gate on when the account preference is enabled', async () => {
     const mockPrepare = jest.fn().mockRejectedValue(new Error('stop after wiring check'))
     const deps = createMinimalDeps({ mockPrepare })

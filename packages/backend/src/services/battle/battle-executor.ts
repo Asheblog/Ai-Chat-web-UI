@@ -220,13 +220,14 @@ export class BattleExecutor {
       images: promptImages || [],
       mode: emitDelta ? 'stream' : 'completion',
       personalPrompt: null,
+      webSearchConfig,
       // 对战必须不带历史：builder 只认入参，不再读 payload
       contextEnabled: false,
       extraSystemPrompts: extraPrompt ? [extraPrompt] : [],
     })
     this.normalizePreparedRequest(prepared)
 
-    if ((effectiveSkills.enabled ?? []).length > 0) {
+    if ((effectiveSkills.enabled ?? []).length > 0 || (effectiveSkills.builtin ?? []).length > 0) {
       return this.executeWithTools(
         prepared,
         {

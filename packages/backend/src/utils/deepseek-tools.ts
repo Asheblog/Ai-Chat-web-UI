@@ -365,11 +365,12 @@ const buildValidatedImagePayload = (image: DeepSeekImageInput | undefined): Reco
   return payload
 }
 
-const appendTextSearchSyntax = (
+export const buildDeepSeekTextQuery = (
   baseQuery: string,
-  domains: string[],
+  requestedDomains?: string[],
   timeRange?: { start?: string; end?: string },
 ): string => {
+  const domains = normalizeDomains(requestedDomains)
   const clauses: string[] = []
   if (domains.length > 0) {
     clauses.push(domains.map((domain) => `site:${domain}`).join(' OR '))
@@ -435,7 +436,7 @@ export const runDeepSeekSearch = async (
     payload.type = searchType
   }
   if (searchType === 'text') {
-    payload.query = appendTextSearchSyntax(normalizedQuery, domains, options.timeRange)
+    payload.query = buildDeepSeekTextQuery(normalizedQuery, options.domains, options.timeRange)
   } else if (searchType === 'text_to_image') {
     payload.query = normalizedQuery
   } else {

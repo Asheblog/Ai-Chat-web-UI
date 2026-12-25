@@ -51,7 +51,8 @@ import type { RequestGenerationOptions } from './request-options'
 import { BUILTIN_SKILL_SLUGS, normalizeRequestedSkills, type RequestedSkillsPayload } from '../modules/skills/types'
 import { buildTaskPlanningPrompt } from './task-planning'
 import { WEB_SEARCH_GUIDANCE_PROMPT, buildWebSearchGuidancePrompt } from './web-search-prompt'
-import { buildAgentWebSearchConfig, isDeepSeekReverseImageSearchAvailable } from './agent-tool-config'
+import { buildAgentWebSearchConfig, isDeepSeekReverseImageSearchAvailable, type AgentWebSearchConfig } from './agent-tool-config'
+import { resolveDeepseekSearchSettings } from '../services/settings/deepseek-search-credentials'
 import {
   loadSystemSettingsMap,
   type PreStreamHistorySnapshot,
@@ -113,6 +114,8 @@ export interface PrepareChatRequestParams {
   ragContext?: string | null
   /** 同 turn 由编排层注入，避免重复 systemSetting.findMany */
   systemSettings?: SystemSettingsMap | null
+  /** 调用方已解析密钥并应用技能 overrides 后的最终搜索配置，避免重复读库/解密。 */
+  webSearchConfig?: AgentWebSearchConfig | null
   /** 同 turn 历史快照，避免重复扫消息 */
   historySnapshot?: PreStreamHistorySnapshot | null
   /**
@@ -244,21 +247,27 @@ export class ChatRequestBuilder {
 
     const requestedSkills = params.requestedSkills ?? normalizeRequestedSkills(params.payload?.skills)
     const enabledSkillSet = new Set(requestedSkills.builtin)
-    const reverseImageSearchEnabled = isDeepSeekReverseImageSearchAvailable(
-      buildAgentWebSearchConfig(systemSettings),
-    )
+    const webSearchRequested = enabledSkillSet.has(BUILTIN_SKILL_SLUGS.WEB_SEARCH)
+    const deepResearchRequested = enabledSkillSet.has(BUILTIN_SKILL_SLUGS.DEEP_RESEARCH)
+    const deepResearchWebSearchActive = deepResearchRequested && params.deepResearchWebSearchActive === true
+    const reverseImageSearchEnabled =
+      (webSearchRequested || deepResearchWebSearchActive) &&
+      isDeepSeekReverseImageSearchAvailable(
+        params.webSearchConfig ??
+          buildAgentWebSearchConfig(await resolveDeepseekSearchSettings(systemSettings, this.secretVault)),
+      )
 
-    if (enabledSkillSet.has(BUILTIN_SKILL_SLUGS.WEB_SEARCH)) {
+    if (webSearchRequested) {
       systemPrompts.push({
         role: 'system',
         content: buildWebSearchGuidancePrompt({ reverseImageSearchEnabled }),
       })
     }
-    if (enabledSkillSet.has(BUILTIN_SKILL_SLUGS.DEEP_RESEARCH)) {
+    if (deepResearchRequested) {
       systemPrompts.push({
         role: 'system',
         content:
-          params.deepResearchWebSearchActive === true
+          deepResearchWebSearchActive
             ? `你现在处于深度研究（Deep Research）模式。第一步必须调用 research_plan 工具，把完整研究计划提交给用户确认；在收到用户批准之前，绝对不要调用 web_search、read_url 或任何其它工具。研究计划必须包含：title、objective、3-6 个 sub_questions（每个子问题附 1-3 个搜索 keywords）、estimated_tool_rounds 范围、deliverable 固定为 markdown_report_with_citations_pdf。用户批准计划后，交替使用 web_search 和 read_url 收集证据；至少读取若干篇搜索结果原文，并对冲突信息做交叉验证。工具返回的图片证据都只有图片 URL，不含任何识图描述，也不代表图片与正文的实际相关性：搜索结果的图片会附上引擎给出的标题/摘要，read_url 读取网页时图片段只有图片 URL（可能附带页面 alt 文本）。是否需要配图、配哪一张，要你结合标题/摘要（若有）与正文自行判断，拿不准就不要插入。若某个子问题需要新闻配图或现场图，可主动调用 web_search 并设置 scope="image" 来补充图片检索，返回的同样是图片 URL 与引擎标题/摘要。${reverseImageSearchEnabled ? '若需要查找参考图出处或按图搜相似图片，可调用 reverse_image_search（支持 user_image_index 或 image_url，自动路由至 DeepSeek 以图搜图）。' : ''}所有关键事实必须记录来源，并在最终报告中用 [1]、[2] 等编号逐段引用。报告必须使用 Markdown 写成完整文档，结构为：标题、摘要、研究背景、分节正文、结论、参考来源列表。应在相应小节使用 Markdown 图片语法插入 1-2 张最相关图片，例如 \`![图片描述](图片URL)\`；只能使用工具返回的图片 URL，不得编造或外链无关图片。报告完成后，必须调用 export_pdf，把完整 Markdown 报告、标题以及报告所用图片（images 参数）传给该工具生成 PDF；PDF 生成成功后在回答中告知用户可下载。`
             : '你现在处于深度研究（Deep Research）模式，但当前没有可用的联网搜索工具。不要调用 research_plan、web_search 或 read_url。请直接基于对话上下文和已有知识完成研究报告；报告必须使用 Markdown 写成完整文档，结构为：标题、摘要、研究背景、分节正文、结论、参考来源列表，并且必须在显著位置明确标注“本报告未经联网验证，基于模型已有知识生成”。报告完成后，调用 export_pdf 生成 PDF 并在回答中告知用户可下载。'
       })

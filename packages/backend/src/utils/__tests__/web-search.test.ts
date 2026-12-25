@@ -1,4 +1,4 @@
-import { runWebSearch } from '../web-search'
+import { runWebSearch, runWebSearchParallel } from '../web-search'
 import { DEEPSEEK_SEARCH_ENDPOINT } from '../deepseek-tools'
 
 describe('runWebSearch image mapping', () => {
@@ -7,6 +7,46 @@ describe('runWebSearch image mapping', () => {
   afterEach(() => {
     global.fetch = originalFetch
     jest.restoreAllMocks()
+  })
+
+  test('keeps different images from one source page without claiming provider date filtering', async () => {
+    global.fetch = jest.fn(async () => new Response(JSON.stringify({
+      results: ['a', 'b'].map((id) => ({
+        title: id,
+        url: 'https://example.com/gallery',
+        date: '2026-01-10',
+        image: { originurl: 'https://example.com/' + id + '.png' },
+      })),
+    }))) as typeof fetch
+
+    const result = await runWebSearchParallel({
+      engines: ['deepseek'],
+      apiKeys: { deepseek: 'test-key' },
+      queries: [{ query: '配图', queryLanguage: 'zh' }],
+      scope: 'image',
+      timeRange: { start: '2026-01-01' },
+      limit: 5,
+    })
+
+    expect(result.hits.map((hit) => hit.imageUrl)).toEqual([
+      'https://example.com/a.png',
+      'https://example.com/b.png',
+    ])
+    expect(result.tasks[0].timeRangeApplied).toBe(false)
+  })
+
+  test('does not claim provider date filtering when the query fills the DeepSeek limit', async () => {
+    global.fetch = jest.fn(async () => new Response(JSON.stringify({ results: [] }))) as typeof fetch
+
+    const result = await runWebSearchParallel({
+      engines: ['deepseek'],
+      apiKeys: { deepseek: 'test-key' },
+      queries: [{ query: '中'.repeat(10000), queryLanguage: 'zh' }],
+      timeRange: { start: '2026-01-01' },
+      limit: 5,
+    })
+
+    expect(result.tasks[0]).toMatchObject({ status: 'success', timeRangeApplied: false })
   })
 
   test('maps metaso image metadata fields', async () => {

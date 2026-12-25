@@ -80,6 +80,7 @@ export interface WebSearchHit {
   thumbnailUrl?: string
   originImageUrl?: string
   imageAlt?: string
+  rerankScore?: number
 }
 
 export interface WorkspaceArtifact {

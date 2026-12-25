@@ -129,7 +129,7 @@ export function ProcessOperationDetail({
         )}
       </Section>
 
-      {hits.length > 0 && (
+      {(hits.length > 0 || isImageSearch) && (
         <ProcessHitsSection
           hits={hits}
           isImageSearch={isImageSearch}

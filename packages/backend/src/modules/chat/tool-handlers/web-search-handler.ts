@@ -1274,6 +1274,7 @@ export class WebSearchToolHandler implements IToolHandler {
             [searchResult, escalationResult],
             appliedLimit,
             this.config.engines,
+            effectiveScope,
           )
           executedSearchTaskCount += countPlannedTasks(escalationPlans)
           escalationInfo = {

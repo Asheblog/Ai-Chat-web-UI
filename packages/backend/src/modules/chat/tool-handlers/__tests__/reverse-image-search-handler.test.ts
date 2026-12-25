@@ -106,6 +106,7 @@ describe('reverse_image_search registration and execution', () => {
       thumbnailUrl: 'https://ds-temp.example.com/watch-thumb',
       originImageUrl: 'https://origin.example.com/watch.png',
       imageAlt: '手表',
+      rerankScore: 2.8,
     })
     // 工具事件与返回结果不得包含 base64 原文
     expect(JSON.stringify(sendToolEvent.mock.calls)).not.toContain('aGVsbG8=')
@@ -129,6 +130,7 @@ describe('reverse_image_search registration and execution', () => {
     global.fetch = fetchMock
 
     const handler = new ReverseImageSearchToolHandler(createConfig())
+    const sendToolEvent = jest.fn()
     const okResult = await handler.handle(
       { id: 'call-2' },
       {
@@ -136,9 +138,10 @@ describe('reverse_image_search registration and execution', () => {
         region: { x_min: 0.2, y_min: 0.2, x_max: 0.8, y_max: 0.8 },
         count: 2,
       },
-      createContext(),
+      createContext({ sendToolEvent }),
     )
     expect(JSON.parse(okResult.message.content).hits).toEqual([])
+    expect(JSON.stringify(sendToolEvent.mock.calls)).not.toContain('https://example.com/a.webp')
 
     const conflict = await handler.handle(
       { id: 'call-3' },
@@ -163,6 +166,34 @@ describe('reverse_image_search registration and execution', () => {
       createContext({ userImages: [{ mime: 'image/svg+xml', data: 'PHN2Zz4=' }] }),
     )
     expect(JSON.parse(unsupportedMime.message.content).errorCode).toBe('INVALID_REQUEST')
+  })
+
+  it.each([1.5, '1 extra', null])('does not select an attachment for invalid index %s', async (index) => {
+    const fetchMock = jest.fn(async () => jsonResponse({ type: 'image_to_image', results: [] }))
+    global.fetch = fetchMock
+    const handler = new ReverseImageSearchToolHandler(createConfig())
+    const result = await handler.handle({ id: 'invalid-index' }, { user_image_index: index }, createContext({
+      userImages: [{ mime: 'image/png', data: 'aGVsbG8=' }],
+    }))
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(JSON.parse(result.message.content).retrievalOutcome.reason).toBe('invalid_request')
+  })
+
+  it('does not attribute a malformed attachment to a DeepSeek outage', async () => {
+    const fetchMock = jest.fn()
+    global.fetch = fetchMock
+    const handler = new ReverseImageSearchToolHandler(createConfig())
+    const result = await handler.handle({ id: 'invalid-image' }, {}, createContext({
+      userImages: [{ mime: 'image/png', data: 'invalid image bytes' }],
+      connectionId: 123,
+    }))
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(JSON.parse(result.message.content)).toMatchObject({
+      errorCode: 'INVALID_IMAGE',
+      retrievalOutcome: { reason: 'invalid_request', retryable: false },
+    })
   })
 
   it('classifies request timeout as TIMEOUT with timeout outcome', async () => {

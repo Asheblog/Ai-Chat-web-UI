@@ -117,6 +117,7 @@ export const slimHitsForModel = (hits: WebSearchHit[]) =>
     thumbnailUrl: hit.thumbnailUrl,
     originImageUrl: hit.originImageUrl,
     imageAlt: hit.imageAlt,
+    rerankScore: hit.rerankScore,
     engine: hit.engine,
     rank: hit.rank,
     sourceEngines: Array.isArray(hit.sourceEngines) ? hit.sourceEngines.slice(0, 3) : undefined,

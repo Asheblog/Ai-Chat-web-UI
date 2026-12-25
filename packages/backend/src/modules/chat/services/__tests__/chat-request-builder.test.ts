@@ -96,6 +96,98 @@ const buildBuilder = (overrides: {
 }
 
 describe('ChatRequestBuilder', () => {
+  it('injects reverse_image_search guidance when DeepSeek search key resolves from vault', async () => {
+    const { builder, prisma, tokenizer, resolveContextLimit, resolveCompletionLimit, secretVault } = buildBuilder()
+    secretVault.getSecretView = jest.fn(async () => ({
+      id: 7, scope: 'system', scopeId: 'system', kind: 'api_key',
+      refType: 'web_search', refId: 'deepseek', hasValue: true,
+    })) as any
+    secretVault.decryptById = jest.fn(async () => 'vault-deepseek-key') as any
+    prisma.message.findMany.mockResolvedValue([])
+    prisma.systemSetting.findMany.mockResolvedValue([])
+    prisma.modelCatalog.findMany.mockResolvedValue([])
+    tokenizer.truncateMessages.mockResolvedValue([{ role: 'user', content: 'hi' }])
+    tokenizer.countConversationTokens.mockResolvedValue(10)
+    resolveContextLimit.mockResolvedValue(4000)
+    resolveCompletionLimit.mockResolvedValue(500)
+
+    const prepared = await builder.prepare({
+      session: baseSession as any,
+      payload: { sessionId: 1, content: 'hi', skills: { builtin: ['web-search'] } } as any,
+      content: 'hi',
+      mode: 'stream',
+      requestedSkills: { builtin: ['web-search'], enabled: [] },
+      systemSettings: {
+        web_search_agent_enable: 'true',
+        web_search_enabled_engines: 'deepseek',
+        web_search_deepseek_secret_id: '7',
+      },
+    })
+
+    expect(secretVault.decryptById).toHaveBeenCalledWith(7)
+    expect(JSON.stringify(prepared.baseRequestBody.messages)).toContain('reverse_image_search')
+  })
+
+  it('uses explicit resolved webSearchConfig without re-resolving credentials', async () => {
+    const { builder, prisma, tokenizer, resolveContextLimit, resolveCompletionLimit, secretVault } = buildBuilder()
+    secretVault.getSecretView = jest.fn() as any
+    prisma.message.findMany.mockResolvedValue([])
+    prisma.systemSetting.findMany.mockResolvedValue([])
+    prisma.modelCatalog.findMany.mockResolvedValue([])
+    tokenizer.truncateMessages.mockResolvedValue([{ role: 'user', content: 'hi' }])
+    tokenizer.countConversationTokens.mockResolvedValue(10)
+    resolveContextLimit.mockResolvedValue(4000)
+    resolveCompletionLimit.mockResolvedValue(500)
+
+    const prepared = await builder.prepare({
+      session: baseSession as any,
+      payload: { sessionId: 1, content: 'hi', skills: { builtin: ['web-search'] } } as any,
+      content: 'hi',
+      mode: 'stream',
+      requestedSkills: { builtin: ['web-search'], enabled: [] },
+      systemSettings: {
+        web_search_agent_enable: 'false',
+        web_search_enabled_engines: 'deepseek',
+      },
+      webSearchConfig: {
+        enabled: true,
+        engines: ['deepseek'],
+        apiKeys: { deepseek: 'resolved-key' },
+        resultLimit: 4,
+        domains: [],
+        parallelMaxEngines: 3,
+        parallelMaxQueriesPerCall: 5,
+        parallelTimeoutMs: 30000,
+        autoBilingualMode: 'conditional',
+      },
+    })
+
+    expect(secretVault.getSecretView).not.toHaveBeenCalled()
+    expect(secretVault.decryptById).not.toHaveBeenCalledWith(7)
+    expect(JSON.stringify(prepared.baseRequestBody.messages)).toContain('reverse_image_search')
+  })
+
+  it('does not look up search credentials for a request without search skills', async () => {
+    const { builder, prisma, tokenizer, resolveContextLimit, resolveCompletionLimit, secretVault } = buildBuilder()
+    secretVault.getSecretView = jest.fn() as any
+    prisma.message.findMany.mockResolvedValue([])
+    prisma.modelCatalog.findMany.mockResolvedValue([])
+    tokenizer.truncateMessages.mockResolvedValue([{ role: 'user', content: 'hi' }])
+    tokenizer.countConversationTokens.mockResolvedValue(10)
+    resolveContextLimit.mockResolvedValue(4000)
+    resolveCompletionLimit.mockResolvedValue(500)
+
+    await builder.prepare({
+      session: baseSession as any,
+      payload: { content: 'hi' },
+      content: 'hi',
+      mode: 'stream',
+      systemSettings: { web_search_deepseek_secret_id: '7' },
+    })
+
+    expect(secretVault.getSecretView).not.toHaveBeenCalled()
+  })
+
   it.each(['azure_openai', 'ollama'])('rejects retired %s before loading history or credentials', async (provider) => {
     const { builder, prisma, secretVault } = buildBuilder()
     await expect(builder.prepare({

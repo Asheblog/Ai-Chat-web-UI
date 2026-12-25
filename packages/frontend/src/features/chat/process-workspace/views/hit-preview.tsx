@@ -3,6 +3,8 @@
 import { useState } from 'react'
 import { ExternalLink, ImageOff } from 'lucide-react'
 import type { WebSearchHit } from '@aichat/shared/chat-stream-contract'
+import { cn } from '@/lib/utils'
+import { ProcessEmptyState } from './notices'
 
 const isHttpUrl = (value: string | undefined): value is string => {
   if (!value) return false
@@ -12,6 +14,22 @@ const isHttpUrl = (value: string | undefined): value is string => {
   } catch {
     return false
   }
+}
+
+const LINK_CLASS =
+  'min-w-0 text-foreground underline-offset-2 hover:underline [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+
+function HitSourceLink({ hit }: { hit: WebSearchHit }) {
+  const label = hit.title || hit.url
+  const trimmed = hit.url.trim()
+  if (!isHttpUrl(trimmed)) {
+    return <span className={cn(LINK_CLASS, 'text-muted-foreground')}>{label}</span>
+  }
+  return (
+    <a href={trimmed} target="_blank" rel="noopener noreferrer" className={LINK_CLASS}>
+      {label}
+    </a>
+  )
 }
 
 const collectImageCandidates = (hit: WebSearchHit): string[] => {
@@ -107,19 +125,14 @@ function CompactHitItem({ hit }: { hit: WebSearchHit }) {
           fallbackLabel="预览已过期或无法加载"
         />
       ) : (
+        isHttpUrl(hit.url.trim()) && (
+          <ExternalLink aria-hidden className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground" />
+        )
+      )}
+      {thumb && isHttpUrl(hit.url.trim()) && (
         <ExternalLink aria-hidden className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground" />
       )}
-      {thumb && (
-        <ExternalLink aria-hidden className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground" />
-      )}
-      <a
-        href={hit.url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="min-w-0 text-foreground underline-offset-2 hover:underline [overflow-wrap:anywhere]"
-      >
-        {hit.title || hit.url}
-      </a>
+      <HitSourceLink hit={hit} />
     </li>
   )
 }
@@ -147,15 +160,10 @@ export function ProcessHitsSection({
         <ul className="flex flex-col gap-1">
           {visibleHits.map((hit, index) => (
             <li key={index} className="flex min-w-0 items-start gap-1 text-caption">
-              <ExternalLink aria-hidden className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground" />
-              <a
-                href={hit.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-w-0 text-foreground underline-offset-2 hover:underline [overflow-wrap:anywhere]"
-              >
-                {hit.title || hit.url}
-              </a>
+              {isHttpUrl(hit.url.trim()) && (
+                <ExternalLink aria-hidden className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground" />
+              )}
+              <HitSourceLink hit={hit} />
             </li>
           ))}
         </ul>
@@ -194,6 +202,9 @@ export function ProcessHitsSection({
       <p className="text-micro text-muted-foreground">
         部分图片为临时外链（有效期 7 天），过期后可直接访问来源页。
       </p>
+      {visibleHits.length === 0 ? (
+        <ProcessEmptyState title="本次检索未返回图片。" hint="可以调整描述后重试，或直接访问已给出的来源页。" />
+      ) : (
       <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {visibleHits.map((hit, index) => {
           const candidates = collectImageCandidates(hit)
@@ -209,20 +220,16 @@ export function ProcessHitsSection({
                 fallbackLabel="预览已过期或无法加载"
               />
               <div className="flex min-w-0 items-start gap-1">
-                <ExternalLink aria-hidden className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground" />
-                <a
-                  href={hit.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-w-0 text-foreground underline-offset-2 hover:underline [overflow-wrap:anywhere]"
-                >
-                  {hit.title || hit.url}
-                </a>
+                {isHttpUrl(hit.url.trim()) && (
+                  <ExternalLink aria-hidden className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground" />
+                )}
+                <HitSourceLink hit={hit} />
               </div>
             </li>
           )
         })}
       </ul>
+      )}
       <ToggleHitsButton
         hitsCount={hits.length}
         previewLimit={previewLimit}
