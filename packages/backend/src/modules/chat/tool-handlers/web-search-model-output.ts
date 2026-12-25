@@ -115,6 +115,8 @@ export const slimHitsForModel = (hits: WebSearchHit[]) =>
     snippet: truncateText(hit.snippet || hit.content || '', DEFAULT_MODEL_SNIPPET_CHARS),
     imageUrl: hit.imageUrl,
     thumbnailUrl: hit.thumbnailUrl,
+    originImageUrl: hit.originImageUrl,
+    imageAlt: hit.imageAlt,
     engine: hit.engine,
     rank: hit.rank,
     sourceEngines: Array.isArray(hit.sourceEngines) ? hit.sourceEngines.slice(0, 3) : undefined,

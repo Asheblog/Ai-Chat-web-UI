@@ -78,6 +78,8 @@ export interface WebSearchHit {
   snippet?: string
   imageUrl?: string
   thumbnailUrl?: string
+  originImageUrl?: string
+  imageAlt?: string
 }
 
 export interface WorkspaceArtifact {

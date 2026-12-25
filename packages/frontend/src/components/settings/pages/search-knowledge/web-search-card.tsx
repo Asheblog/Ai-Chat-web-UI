@@ -540,7 +540,7 @@ export function WebSearchCard({ settings, update, refresh, isLoading }: WebSearc
         </div>
         <SettingRow
           title="启用 DeepSeek Fetch 付费回退"
-          description="DeepSeek 支持网页搜索，不支持图片检索；搜索与 Fetch 调用都会产生 API 费用。"
+          description="DeepSeek 支持网页搜索与图片检索（以文搜图、以图搜图）；搜索与 Fetch 调用都会产生 API 费用。"
         >
           {(descriptionId) => (
             <Switch

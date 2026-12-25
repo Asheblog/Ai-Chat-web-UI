@@ -1,4 +1,4 @@
-import { WEB_SEARCH_GUIDANCE_PROMPT } from '../web-search-prompt'
+import { WEB_SEARCH_GUIDANCE_PROMPT, buildWebSearchGuidancePrompt } from '../web-search-prompt'
 
 describe('web search guidance prompt', () => {
   it('limits recent-news searches to a real time window and demands provenance', () => {
@@ -49,5 +49,18 @@ describe('web search guidance prompt', () => {
   it('keeps the read_url escalation for first-party verification', () => {
     expect(WEB_SEARCH_GUIDANCE_PROMPT).toContain('read_url')
     expect(WEB_SEARCH_GUIDANCE_PROMPT).toContain('网页正文证据')
+  })
+
+  it('includes text_to_image guidance and conditionally injects reverse_image_search guidance', () => {
+    expect(WEB_SEARCH_GUIDANCE_PROMPT).toContain('以文搜图')
+    expect(WEB_SEARCH_GUIDANCE_PROMPT).toContain('scope="image"')
+    expect(buildWebSearchGuidancePrompt({ reverseImageSearchEnabled: false })).toBe(
+      WEB_SEARCH_GUIDANCE_PROMPT,
+    )
+    const withReverse = buildWebSearchGuidancePrompt({ reverseImageSearchEnabled: true })
+    expect(withReverse).toContain('reverse_image_search')
+    expect(withReverse).toContain('user_image_index')
+    expect(withReverse).toContain('image_url')
+    expect(withReverse).toContain('region')
   })
 })

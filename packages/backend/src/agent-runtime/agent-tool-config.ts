@@ -60,6 +60,22 @@ export interface AgentWebSearchConfig {
 }
 
 /**
+ * DeepSeek 以图搜图能力是否可用：仅当联网搜索已启用、启用了 deepseek 引擎且有 API Key 时可用。
+ */
+export const isDeepSeekReverseImageSearchAvailable = (
+  config?: {
+    enabled?: boolean
+    engines?: string[]
+    apiKeys?: Partial<Record<string, string>> | Record<string, string | undefined>
+  } | null,
+): boolean => {
+  if (!config?.enabled) return false
+  const hasEngine = (config.engines || []).some((engine) => engine.trim().toLowerCase() === 'deepseek')
+  if (!hasEngine) return false
+  return Boolean((config.apiKeys?.deepseek || '').trim())
+}
+
+/**
  * Python 工具配置
  */
 export interface AgentPythonToolConfig {

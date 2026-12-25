@@ -6,6 +6,7 @@ import type { ProcessRecord } from '../model/process-model'
 import type { ProcessWorkspaceCommands } from '../types'
 import { ProcessChip } from './status'
 import { ResearchPlanSection } from './research-plan-section'
+import { ProcessHitsSection } from './hit-preview'
 
 const stringify = (value: unknown): string => {
   try {
@@ -83,6 +84,12 @@ export function ProcessOperationDetail({
   const resultJson = resultText ? null : formatValue(event.resultJson)
   const errorText = formatValue(event.error) ?? formatValue(event.details?.errorCode)
   const hits = Array.isArray(event.hits) ? event.hits : []
+  const isImageSearch =
+    record.tool === 'reverse_image_search' ||
+    record.identifier === 'reverse_image_search' ||
+    event.tool === 'reverse_image_search' ||
+    event.identifier === 'reverse_image_search' ||
+    event.details?.scope === 'image'
   const rawRecord = {
     id: record.id,
     callId: record.callId ?? null,
@@ -123,33 +130,13 @@ export function ProcessOperationDetail({
       </Section>
 
       {hits.length > 0 && (
-        <Section title={`命中 ${hits.length} 条`}>
-          <ul className="flex flex-col gap-1">
-            {(showAllHits ? hits : hits.slice(0, HITS_PREVIEW)).map((hit, index) => (
-              <li key={index} className="flex min-w-0 items-start gap-1 text-caption">
-                <ExternalLink aria-hidden className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground" />
-                <a
-                  href={hit.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-w-0 text-foreground underline-offset-2 hover:underline [overflow-wrap:anywhere]"
-                >
-                  {hit.title || hit.url}
-                </a>
-              </li>
-            ))}
-          </ul>
-          {hits.length > HITS_PREVIEW && (
-            <button
-              type="button"
-              onClick={() => setShowAllHits((current) => !current)}
-              aria-expanded={showAllHits}
-              className="mt-1 inline-flex min-h-11 w-full cursor-pointer items-center justify-center rounded-lg border border-border bg-surface px-2.5 text-caption font-medium text-foreground transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {showAllHits ? '收起命中' : `展开其余 ${hits.length - HITS_PREVIEW} 条命中`}
-            </button>
-          )}
-        </Section>
+        <ProcessHitsSection
+          hits={hits}
+          isImageSearch={isImageSearch}
+          showAllHits={showAllHits}
+          onToggleShowAll={() => setShowAllHits((current) => !current)}
+          previewLimit={HITS_PREVIEW}
+        />
       )}
 
       <RecoverySection record={record} />

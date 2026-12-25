@@ -38,7 +38,7 @@ const EXHAUSTION_REASONS: Record<string, RetrievalChainEndReason> = {
 export const RETRIEVAL_CHAIN_NO_PROGRESS_LIMIT = 2
 
 /** 只做检索的工具名：只有整轮都是这些工具，检索结果才足以判定整条链的命运 */
-const RETRIEVAL_TOOL_NAMES: ReadonlySet<string> = new Set(['web_search'])
+const RETRIEVAL_TOOL_NAMES: ReadonlySet<string> = new Set(['web_search', 'reverse_image_search'])
 
 export type RetrievalChainEndReason =
   | 'sources_cooling_down'

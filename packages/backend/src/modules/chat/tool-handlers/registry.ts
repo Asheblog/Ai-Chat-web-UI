@@ -12,6 +12,8 @@ import type {
   ToolHandlerFactoryParams,
 } from '../../../agent-runtime/tool-handler-types'
 import { WebSearchToolHandler } from './web-search-handler'
+import { ReverseImageSearchToolHandler } from './reverse-image-search-handler'
+import { isDeepSeekReverseImageSearchAvailable } from '../../../agent-runtime/agent-tool-config'
 import { PythonToolHandler } from './python-handler'
 import { UrlReaderToolHandler } from './url-reader-handler'
 import { WorkspaceGitCloneToolHandler } from './workspace-git-clone-handler'
@@ -195,6 +197,9 @@ export function createToolHandlerRegistry(params: ToolHandlerFactoryParams): Too
   // 注册 Web 搜索处理器
   if (params.webSearch?.enabled) {
     registry.register(new WebSearchToolHandler(params.webSearch))
+    if (isDeepSeekReverseImageSearchAvailable(params.webSearch)) {
+      registry.register(new ReverseImageSearchToolHandler(params.webSearch))
+    }
   }
 
   // 注册 URL Reader 处理器

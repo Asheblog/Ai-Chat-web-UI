@@ -259,8 +259,33 @@ describe('WebSearchToolHandler DeepSeek integration', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('skips DeepSeek for non-webpage scopes instead of treating it as a generic page engine', async () => {
-    const fetchMock = jest.fn() as jest.MockedFunction<typeof fetch>
+  it('includes DeepSeek in image scope (text_to_image) and skips it for video scope', async () => {
+    const fetchMock = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === DEEPSEEK_SEARCH_ENDPOINT) {
+        expect(JSON.parse(String(init?.body)).type).toBe('text_to_image')
+        return new Response(
+          JSON.stringify({
+            type: 'text_to_image',
+            results: [
+              {
+                title: 'DeepSeek 图片',
+                url: 'https://example.com/ds-img',
+                snippet: 's',
+                summary: 'ds summary',
+                content: [],
+                image: { image_alt: '图', url: 'https://ds-temp.example.com/1' },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response(
+        JSON.stringify({ results: [{ title: 'Tavily', url: 'https://example.com/tv', content: 's' }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }) as jest.MockedFunction<typeof fetch>
     global.fetch = fetchMock
 
     const handler = new WebSearchToolHandler(
@@ -277,8 +302,17 @@ describe('WebSearchToolHandler DeepSeek integration', () => {
     )
 
     const payload = JSON.parse(String(result.message.content))
-    expect(payload.engines).toEqual(['tavily'])
+    expect(payload.engines).toContain('deepseek')
+    expect(payload.engines).toContain('tavily')
     expect(payload.error).toBeUndefined()
+
+    const videoResult = await handler.handle(
+      { id: 'call_video_scope', function: { name: 'web_search', arguments: '{}' } },
+      { query: '视频搜索', scope: 'video' },
+      createContext() as any,
+    )
+    const videoPayload = JSON.parse(String(videoResult.message.content))
+    expect(videoPayload.engines).not.toContain('deepseek')
   })
 })
 

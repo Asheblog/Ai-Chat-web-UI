@@ -764,6 +764,7 @@ export const createChatStreamHandler = (deps: ChatStreamRoutesDeps) => {
           actorIdentifier: actor.identifier,
           actorUserId: actor.type === 'user' ? actor.id : null,
           requestSignal: c.req.raw.signal,
+          ...(images && images.length > 0 ? { currentUserImages: images } : {}),
           assistantMessageId,
           assistantClientMessageId,
           streamProgressPersistIntervalMs: STREAM_PROGRESS_PERSIST_INTERVAL_MS,

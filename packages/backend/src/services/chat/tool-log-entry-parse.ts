@@ -75,6 +75,12 @@ const normalizeHits = (hits: unknown): WebSearchHit[] | undefined => {
       if (!result.thumbnailUrl && typeof record.thumbnail === 'string') {
         result.thumbnailUrl = record.thumbnail
       }
+      if (!result.originImageUrl && typeof record.origin_image_url === 'string') {
+        result.originImageUrl = record.origin_image_url
+      }
+      if (!result.imageAlt && typeof record.image_alt === 'string') {
+        result.imageAlt = record.image_alt
+      }
       return result
     })
     .filter((hit): hit is WebSearchHit => hit !== null)

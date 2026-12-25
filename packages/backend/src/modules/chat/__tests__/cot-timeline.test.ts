@@ -104,6 +104,30 @@ describe('resolveToolDisplay / buildToolStepTitle', () => {
     ).toBe('图片检索：新闻配图')
   })
 
+  it('labels reverse_image_search as 以图搜图 with optional query', () => {
+    expect(resolveToolDisplay('reverse_image_search')).toEqual({
+      label: '以图搜图',
+      iconKey: 'search',
+    })
+    expect(
+      buildToolStepTitle({
+        id: 'evt-rev',
+        tool: 'reverse_image_search',
+        identifier: 'reverse_image_search',
+        status: 'success',
+        query: '找原图',
+      } as any),
+    ).toBe('以图搜图：找原图')
+    expect(
+      buildToolStepTitle({
+        id: 'evt-rev-no-q',
+        tool: 'reverse_image_search',
+        identifier: 'reverse_image_search',
+        status: 'success',
+      } as any),
+    ).toBe('以图搜图')
+  })
+
   test('web_search 使用 globe 与查询标题', () => {
     expect(resolveToolDisplay('web_search')).toEqual({ label: '联网搜索', iconKey: 'globe' })
     expect(

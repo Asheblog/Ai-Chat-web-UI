@@ -30,6 +30,9 @@ export interface WebSearchHit {
   content?: string
   imageUrl?: string
   thumbnailUrl?: string
+  originImageUrl?: string
+  imageAlt?: string
+  rerankScore?: number
   engine?: string
   query?: string
   queryLanguage?: WebSearchQueryLanguage
@@ -70,7 +73,7 @@ const CONTENT_KIND_WEIGHT: Record<WebSearchContentKind, number> = {
   snippet: 0,
 }
 
-const buildContentMetadata = (
+export const buildContentMetadata = (
   provider: string,
   kind: WebSearchContentKind,
   content: string,
@@ -450,6 +453,7 @@ export const applyTimeRangeToEngineRequest = (
   switch (normalizeEngine(engine)) {
     case 'tavily':
     case 'exa':
+    case 'deepseek':
       return hasAny
     case 'brave':
       return hasBoth
@@ -575,7 +579,12 @@ export const formatHitsForModel = (query: string, hits: WebSearchHit[]): string 
     ]
       .filter(Boolean)
       .join(' | ')
-    const imageText = (hit.imageUrl || hit.thumbnailUrl) ? `Image: ${hit.imageUrl || hit.thumbnailUrl}` : ''
+    const imageUrlText = (hit.imageUrl || hit.thumbnailUrl || hit.originImageUrl) ? `Image: ${hit.imageUrl || hit.thumbnailUrl || hit.originImageUrl}` : ''
+    const imageText = imageUrlText
+      ? hit.imageAlt && hit.imageAlt !== hit.title
+        ? `${imageUrlText} | ImageAlt: ${hit.imageAlt}`
+        : imageUrlText
+      : ''
     const top = `${idx + 1}. ${hit.title || 'Untitled'}\nURL: ${hit.url}\n${engineText} | ${languageText}${metaText ? ` | ${metaText}` : ''}\nSummary: ${snippet}`
     return imageText ? `${top}\n${imageText}`.trim() : top.trim()
   })
@@ -1024,18 +1033,34 @@ export const runWebSearch = async (query: string, opts: WebSearchOptions): Promi
     case 'exa':
       return runExaSearch(query, opts)
     case 'deepseek': {
-      if (isImageScopeOption(opts.scope)) {
-        throw new Error('DeepSeek web search does not support image scope')
-      }
+      const isImageScope = isImageScopeOption(opts.scope)
       const hits = await runDeepSeekSearch(query, {
         apiKey: opts.apiKey,
+        type: isImageScope ? 'text_to_image' : 'text',
         limit: opts.limit,
         domains: opts.domains,
         scope: opts.scope,
-        includeRawContent: Boolean(opts.includeRawContent || opts.deepseekNeedContent),
+        timeRange: isImageScope ? undefined : opts.timeRange,
+        includeRawContent: !isImageScope && Boolean(opts.includeRawContent || opts.deepseekNeedContent),
         oriQuestion: opts.oriQuestion,
         signal: opts.signal,
       })
+      if (isImageScope) {
+        return hits.map((hit): WebSearchHit => {
+          const snippet = hit.snippet || ''
+          return {
+            ...hit,
+            snippet,
+            ...(snippet
+              ? {
+                  contentKind: 'snippet' as const,
+                  contentSource: 'deepseek',
+                  contentMetadata: buildContentMetadata('deepseek', 'snippet', snippet),
+                }
+              : {}),
+          }
+        })
+      }
       // need_content 打开时 content 是页面正文；来源固定为 DeepSeek，与其它引擎命中无关
       return hits.map((hit): WebSearchHit => {
         const content = typeof hit.content === 'string' ? hit.content : ''
@@ -1129,6 +1154,12 @@ const mergeHits = (
     existing.engines.add(engine)
     // 正文来源与命中排序无关：排序高的引擎未必提供了正文，任何顺序都要保留真正的那份正文
     const contentProvenance = pickContentProvenance(existing.hit, hit)
+    const preserveImageFields = {
+      ...(existing.hit.imageUrl || !hit.imageUrl ? {} : { imageUrl: hit.imageUrl }),
+      ...(existing.hit.thumbnailUrl || !hit.thumbnailUrl ? {} : { thumbnailUrl: hit.thumbnailUrl }),
+      ...(existing.hit.originImageUrl || !hit.originImageUrl ? {} : { originImageUrl: hit.originImageUrl }),
+      ...(existing.hit.imageAlt || !hit.imageAlt ? {} : { imageAlt: hit.imageAlt }),
+    }
     if (score > existing.score) {
       existing.score = score
       existing.hit = {
@@ -1140,9 +1171,10 @@ const mergeHits = (
             : existing.hit.snippet,
         // 正文三元组只能整体取一个提供方，避免把摘要的 kind 换成别的引擎标签而"升级"成全文
         ...contentProvenance,
+        ...preserveImageFields,
       }
     } else {
-      existing.hit = { ...existing.hit, ...contentProvenance }
+      existing.hit = { ...existing.hit, ...contentProvenance, ...preserveImageFields }
     }
   }
 

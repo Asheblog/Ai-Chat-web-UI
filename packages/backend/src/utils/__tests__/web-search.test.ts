@@ -288,16 +288,61 @@ describe('runWebSearch deepseek adapter', () => {
     expect(hits[0].snippet).toBe('summary')
   })
 
-  test('rejects non-webpage scopes instead of returning generic web results', async () => {
+  test('supports text_to_image via image scope and maps image hits', async () => {
+    const fetchMock = jest.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body))
+      expect(body.type).toBe('text_to_image')
+      return new Response(
+        JSON.stringify({
+          type: 'text_to_image',
+          results: [
+            {
+              title: 'DS Image',
+              url: 'https://example.com/ds-img',
+              snippet: 'short',
+              summary: 'long summary',
+              content: [],
+              image: {
+                image_alt: '海报图',
+                url: 'https://ds-temp.example.com/img/1',
+                thumbnail_url: 'https://ds-temp.example.com/img/1-thumb',
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }) as jest.MockedFunction<typeof fetch>
+    global.fetch = fetchMock
+
+    const hits = await runWebSearch('image query', {
+      engine: 'deepseek',
+      apiKey: 'k',
+      limit: 3,
+      scope: 'image',
+    })
+
+    expect(hits).toHaveLength(1)
+    expect(hits[0]).toMatchObject({
+      url: 'https://example.com/ds-img',
+      imageUrl: 'https://ds-temp.example.com/img/1',
+      thumbnailUrl: 'https://ds-temp.example.com/img/1-thumb',
+      imageAlt: '海报图',
+      contentKind: 'snippet',
+      contentSource: 'deepseek',
+    })
+  })
+
+  test('rejects non-web/non-image scopes instead of returning generic web results', async () => {
     const fetchMock = jest.fn() as jest.MockedFunction<typeof fetch>
     global.fetch = fetchMock
 
     await expect(
-      runWebSearch('image query', {
+      runWebSearch('video query', {
         engine: 'deepseek',
         apiKey: 'k',
         limit: 3,
-        scope: 'image',
+        scope: 'video',
       }),
     ).rejects.toThrow(/scope/i)
     expect(fetchMock).not.toHaveBeenCalled()

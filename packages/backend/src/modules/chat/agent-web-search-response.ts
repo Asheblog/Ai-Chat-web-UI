@@ -3,6 +3,7 @@ import { Prisma, type ChatSession } from '@prisma/client';
 import { shouldIgnoreReasoningMeta } from '@aichat/shared/strip-tool-progress-from-reasoning';
 import { computeStreamMetrics } from '@aichat/shared/stream-metrics';
 import { prisma } from '../../db';
+import { extractLatestUserImagesFromMessages } from '../../utils/chat-images';
 import { BackendLogger as log } from '../../utils/logger';
 import { buildChatProviderRequest } from '../../utils/chat-provider';
 import { adaptProviderResponse } from '../../utils/anthropic';
@@ -179,6 +180,8 @@ export type AgentResponseParams = {
   actorIdentifier: string;
   actorUserId?: number | null;
   requestSignal?: AbortSignal;
+  /** 本轮用户上传的图片，供非视觉模型或未注入历史图的场景做以图搜图 */
+  currentUserImages?: Array<{ data: string; mime: string }>;
   assistantMessageId: number | null;
   assistantClientMessageId?: string | null;
   streamProgressPersistIntervalMs: number;
@@ -937,6 +940,10 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
       try {
         const workingMessages = JSON.parse(JSON.stringify(messagesPayload));
         const modelCapabilities = await resolveModelCapabilitiesForSession(prisma, session);
+        const resolvedUserImages =
+          Array.isArray(params.currentUserImages) && params.currentUserImages.length > 0
+            ? params.currentUserImages
+            : extractLatestUserImagesFromMessages(messagesPayload);
         const toolRegistry = await createSkillRegistry({
           requestedSkills,
           sessionId,
@@ -1336,6 +1343,7 @@ export const createAgentWebSearchResponse = async (params: AgentResponseParams):
                   connectionId: session.connection?.id ?? null,
                   modelRawId: session.modelRawId ?? null,
                   modelCapabilities,
+                  userImages: resolvedUserImages,
                   requestSignal: runSignal,
                   emitReasoning,
                   sendToolEvent,

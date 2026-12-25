@@ -12,6 +12,7 @@ import {
   buildToolRequest,
 } from '../../agent-runtime/tool-protocol'
 import { runToolOrchestration } from '../../agent-runtime/tool-orchestrator'
+import { extractLatestUserImagesFromMessages } from '../../utils/chat-images'
 import type { TaskTraceRecorder } from '../../utils/task-trace'
 import type { BattleUploadImage } from '@aichat/shared/battle-contract'
 import type { BattleModelInput, BattleModelSkills } from './battle-types'
@@ -710,6 +711,7 @@ export class BattleExecutor {
           connectionId: prepared.baseRequestBody?.connectionId ?? context.connectionId ?? null,
           modelRawId: prepared.providerRequest.rawModelId,
           modelCapabilities,
+          userImages: extractLatestUserImagesFromMessages(prepared.messagesPayload),
           requestSignal: context.requestSignal,
           emitReasoning: () => {},
           sendToolEvent: (payload) => {

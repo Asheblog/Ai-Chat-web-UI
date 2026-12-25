@@ -579,3 +579,13 @@ describe("文档与知识库：旧组合（知识库开、文档解析关）", (
     expect(within(card).getByRole("button", { name: "保存设置" })).toBeDisabled()
   })
 })
+
+describe("联网搜索：DeepSeek 图片能力文案", () => {
+  test("展示 DeepSeek 支持以文搜图与以图搜图说明", () => {
+    render(<SearchKnowledgePage />)
+    const card = getCard("联网搜索")
+    expect(
+      within(card).getByText(/DeepSeek 支持网页搜索与图片检索（以文搜图、以图搜图）/),
+    ).toBeInTheDocument()
+  })
+})

@@ -237,6 +237,7 @@ export const resolveToolDisplay = (tool?: string | null): ToolDisplayMeta => {
   const label = describeTool(id || null)
 
   if (id === 'web_search') return { label, iconKey: 'globe' }
+  if (id === 'reverse_image_search') return { label: '以图搜图', iconKey: 'search' }
   if (id === 'read_url') return { label, iconKey: 'file' }
   if (id === 'python_runner') return { label, iconKey: 'code' }
   if (id === 'get_time_info' || id.includes('time')) {
@@ -254,7 +255,7 @@ export const buildToolStepTitle = (event: ToolEvent): string => {
     (typeof event.query === 'string' && event.query.trim()) ||
     (typeof event.details?.originalQuery === 'string' && event.details.originalQuery.trim()) ||
     ''
-  if ((toolId === 'web_search' || toolId === 'read_url') && query) {
+  if ((toolId === 'web_search' || toolId === 'read_url' || toolId === 'reverse_image_search') && query) {
     return `${label}：${query}`
   }
   return label

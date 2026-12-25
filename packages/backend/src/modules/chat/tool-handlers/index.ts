@@ -32,6 +32,7 @@ export type {
 
 // 处理器实现
 export { WebSearchToolHandler } from './web-search-handler'
+export { ReverseImageSearchToolHandler } from './reverse-image-search-handler'
 export { PythonToolHandler } from './python-handler'
 export { UrlReaderToolHandler } from './url-reader-handler'
 export { WorkspaceGitCloneToolHandler } from './workspace-git-clone-handler'

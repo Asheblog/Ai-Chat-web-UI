@@ -438,3 +438,56 @@ export function isMessageAttachmentTableMissing(error: unknown): boolean {
       error.meta?.table === 'message_attachments')
   )
 }
+
+const DATA_IMAGE_URL_RE = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i
+
+/**
+ * 从消息数组中提取最近一条含图用户消息的图片附件（base64 / mime）。
+ * 供以图搜图等工具在非视觉模型或历史消息场景下直接拿到用户原图。
+ */
+export function extractLatestUserImagesFromMessages(
+  messages: unknown[],
+): Array<{ data: string; mime: string }> {
+  if (!Array.isArray(messages)) return []
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (!message || typeof message !== 'object') continue
+    const record = message as { role?: unknown; content?: unknown }
+    if (record.role !== 'user') continue
+    const content = record.content
+    const extracted: Array<{ data: string; mime: string }> = []
+    if (Array.isArray(content)) {
+      for (const part of content) {
+        if (!part || typeof part !== 'object') continue
+        const partRecord = part as Record<string, unknown>
+        if (partRecord.type === 'image_url') {
+          const imageUrl = partRecord.image_url
+          const rawUrl =
+            typeof imageUrl === 'string'
+              ? imageUrl
+              : imageUrl && typeof imageUrl === 'object'
+                ? (imageUrl as { url?: unknown }).url
+                : undefined
+          if (typeof rawUrl === 'string') {
+            const match = DATA_IMAGE_URL_RE.exec(rawUrl.trim())
+            if (match) {
+              const data = match[2].replace(/\s+/g, '')
+              if (data) extracted.push({ mime: match[1].toLowerCase(), data })
+            }
+          }
+        } else if (partRecord.type === 'image') {
+          const source = partRecord.source
+          if (source && typeof source === 'object') {
+            const sourceRecord = source as { media_type?: unknown; data?: unknown }
+            if (typeof sourceRecord.media_type === 'string' && typeof sourceRecord.data === 'string') {
+              const data = sourceRecord.data.replace(/\s+/g, '')
+              if (data) extracted.push({ mime: sourceRecord.media_type.toLowerCase(), data })
+            }
+          }
+        }
+      }
+    }
+    if (extracted.length > 0) return extracted
+  }
+  return []
+}

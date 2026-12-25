@@ -146,24 +146,300 @@ describe('runDeepSeekSearch', () => {
     expect(bodies[1].need_content).toBe(true)
   })
 
-  it('rejects queries longer than 128 Unicode code points without truncating or calling upstream', async () => {
+  it('rejects queries longer than 10000 Unicode code points without truncating or calling upstream', async () => {
     const fetchMock = jest.fn() as jest.MockedFunction<typeof fetch>
     global.fetch = fetchMock
 
     await expect(
-      runDeepSeekSearch('中'.repeat(129), { apiKey: 'k', limit: 3 }),
+      runDeepSeekSearch('中'.repeat(10001), { apiKey: 'k', limit: 3 }),
     ).rejects.toMatchObject({ code: 'INVALID_QUERY' })
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('rejects image scope instead of silently searching the web', async () => {
+  it('accepts queries longer than 128 code points up to 10000 code points', async () => {
+    let sentBody: Record<string, unknown> | undefined
+    global.fetch = jest.fn(async (_input, init) => {
+      sentBody = JSON.parse(String(init?.body))
+      return jsonResponse({ results: [] })
+    }) as typeof fetch
+
+    const longQuery = '中'.repeat(200)
+    await runDeepSeekSearch(longQuery, { apiKey: 'k', limit: 3 })
+    expect(sentBody?.query).toBe(longQuery)
+  })
+
+  it('pushes domains and timeRange as site:/after:/before: search syntax', async () => {
+    let sentBody: Record<string, unknown> | undefined
+    global.fetch = jest.fn(async (_input, init) => {
+      sentBody = JSON.parse(String(init?.body))
+      return jsonResponse({ results: [] })
+    }) as typeof fetch
+
+    await runDeepSeekSearch('DeepSeek V4', {
+      apiKey: 'k',
+      limit: 3,
+      domains: ['github.com', 'huggingface.co'],
+      timeRange: { start: '2025-01-01', end: '2026-06-01' },
+    })
+
+    expect(sentBody?.query).toBe(
+      'DeepSeek V4 site:github.com OR site:huggingface.co after:2025-01-01 before:2026-06-01',
+    )
+  })
+
+  it('drops appended search syntax when combined query exceeds 10000 code points', async () => {
+    let sentBody: Record<string, unknown> | undefined
+    global.fetch = jest.fn(async (_input, init) => {
+      sentBody = JSON.parse(String(init?.body))
+      return jsonResponse({ results: [] })
+    }) as typeof fetch
+
+    const query = '中'.repeat(9995)
+    await runDeepSeekSearch(query, {
+      apiKey: 'k',
+      limit: 2,
+      domains: ['example.com'],
+    })
+
+    expect(sentBody?.query).toBe(query)
+  })
+
+  it('still rejects unsupported non-image scopes', async () => {
     const fetchMock = jest.fn() as jest.MockedFunction<typeof fetch>
     global.fetch = fetchMock
 
     await expect(
-      runDeepSeekSearch('news image', { apiKey: 'k', limit: 3, scope: 'image' }),
+      runDeepSeekSearch('video query', { apiKey: 'k', limit: 3, scope: 'video' }),
     ).rejects.toMatchObject({ code: 'UNSUPPORTED_SCOPE' })
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('supports text_to_image via scope=image and maps image fields, interleaved content, and rerank_score', async () => {
+    const fetchMock = jest.fn(async (_input, init) => {
+      const body = JSON.parse(String(init?.body))
+      expect(body.type).toBe('text_to_image')
+      expect(body.query).toBe('DeepSeek V4 发布海报')
+      expect(body).not.toHaveProperty('image')
+      return jsonResponse({
+        type: 'text_to_image',
+        results: [
+          {
+            rerank_score: 2.1,
+            title: 'DeepSeek V4 发布海报',
+            url: 'https://example.com/posters/deepseek-v4',
+            snippet: '短摘要',
+            summary: '长摘要',
+            content: [
+              { type: 'text', text: 'DeepSeek V4 现已正式上线。' },
+              { type: 'image', img_url: 'https://img.example.com/a.png', img_alt: '海报' },
+              { type: 'text', text: '详情见官方公告。' },
+            ],
+            site_name: 'Example News',
+            date: '2026-06-01T08:00:00+08:00',
+            authority: 2,
+            image: {
+              originurl: 'https://img.example.com/deepseek-v4-poster.png',
+              image_alt: 'DeepSeek V4 发布海报',
+              url: 'https://ds-temp.example.com/img/1',
+              thumbnail_url: 'https://ds-temp.example.com/img/1-thumb',
+            },
+          },
+          {
+            rerank_score: 1.8,
+            title: '同一来源页第二张图',
+            url: 'https://example.com/posters/deepseek-v4',
+            snippet: '短摘要 2',
+            summary: '长摘要 2',
+            content: [],
+            image: {
+              originurl: 'https://img.example.com/deepseek-v4-second.png',
+              image_alt: '第二张海报',
+              url: 'https://ds-temp.example.com/img/2',
+              thumbnail_url: 'https://ds-temp.example.com/img/2-thumb',
+            },
+          },
+        ],
+      })
+    }) as jest.MockedFunction<typeof fetch>
+    global.fetch = fetchMock
+
+    const hits = await runDeepSeekSearch('DeepSeek V4 发布海报', {
+      apiKey: 'k',
+      limit: 5,
+      scope: 'image',
+    })
+
+    expect(hits).toHaveLength(2)
+    expect(hits[0]).toMatchObject({
+      title: 'DeepSeek V4 发布海报',
+      url: 'https://example.com/posters/deepseek-v4',
+      imageUrl: 'https://ds-temp.example.com/img/1',
+      thumbnailUrl: 'https://ds-temp.example.com/img/1-thumb',
+      originImageUrl: 'https://img.example.com/deepseek-v4-poster.png',
+      imageAlt: 'DeepSeek V4 发布海报',
+      rerankScore: 2.1,
+      content: 'DeepSeek V4 现已正式上线。\n\n详情见官方公告。',
+    })
+    expect(hits[1].imageUrl).toBe('https://ds-temp.example.com/img/2')
+  })
+
+  it('rejects image input for text_to_image instead of forwarding invalid payload', async () => {
+    const fetchMock = jest.fn() as jest.MockedFunction<typeof fetch>
+    global.fetch = fetchMock
+
+    await expect(
+      runDeepSeekSearch('poster', {
+        apiKey: 'k',
+        limit: 3,
+        type: 'text_to_image',
+        image: { url: 'https://example.com/a.png' },
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_IMAGE' })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('supports image_to_image with image.url, optional query, and region裁剪', async () => {
+    const fetchMock = jest.fn(async (_input, init) => {
+      const body = JSON.parse(String(init?.body))
+      expect(body).toEqual({
+        type: 'image_to_image',
+        query: '同风格海报',
+        count: 3,
+        need_content: false,
+        image: {
+          url: 'https://example.com/query.webp',
+          region: { x_min: 0.1, y_min: 0.2, x_max: 0.9, y_max: 0.8 },
+        },
+      })
+      return jsonResponse({
+        type: 'image_to_image',
+        results: [
+          {
+            rerank_score: 2.5,
+            title: '相似海报',
+            url: 'https://example.com/source-page',
+            snippet: 's',
+            summary: '匹配结果',
+            content: [],
+            image: {
+              image_alt: '相似图',
+              url: 'https://ds-temp.example.com/img/match',
+              thumbnail_url: null,
+            },
+          },
+        ],
+      })
+    }) as jest.MockedFunction<typeof fetch>
+    global.fetch = fetchMock
+
+    const hits = await runDeepSeekSearch('同风格海报', {
+      apiKey: 'k',
+      limit: 3,
+      type: 'image_to_image',
+      image: {
+        url: 'https://example.com/query.webp',
+        region: { x_min: 0.1, y_min: 0.2, x_max: 0.9, y_max: 0.8 },
+      },
+    })
+
+    expect(hits).toHaveLength(1)
+    expect(hits[0]).toMatchObject({
+      imageUrl: 'https://ds-temp.example.com/img/match',
+      thumbnailUrl: 'https://ds-temp.example.com/img/match',
+      imageAlt: '相似图',
+      rerankScore: 2.5,
+    })
+  })
+
+  it('supports image_to_image with image.base64 and omits empty query', async () => {
+    const fetchMock = jest.fn(async (_input, init) => {
+      const body = JSON.parse(String(init?.body))
+      expect(body.type).toBe('image_to_image')
+      expect(body.query).toBeUndefined()
+      expect(body.image).toEqual({ base64: 'aGVsbG8=' })
+      return jsonResponse({ type: 'image_to_image', results: [] })
+    }) as jest.MockedFunction<typeof fetch>
+    global.fetch = fetchMock
+
+    const hits = await runDeepSeekSearch('', {
+      apiKey: 'k',
+      limit: 3,
+      type: 'image_to_image',
+      image: { base64: 'aGVsbG8=' },
+    })
+    expect(hits).toEqual([])
+  })
+
+  it('rejects invalid image_to_image inputs before calling upstream (data: prefix, dual source, SSRF, bad region)', async () => {
+    const fetchMock = jest.fn() as jest.MockedFunction<typeof fetch>
+    global.fetch = fetchMock
+
+    await expect(
+      runDeepSeekSearch('', {
+        apiKey: 'k',
+        limit: 2,
+        type: 'image_to_image',
+        image: { base64: 'data:image/png;base64,aGVsbG8=' },
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_IMAGE' })
+
+    await expect(
+      runDeepSeekSearch('', {
+        apiKey: 'k',
+        limit: 2,
+        type: 'image_to_image',
+        image: { url: 'https://example.com/a.png', base64: 'aGVsbG8=' },
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_IMAGE' })
+
+    await expect(
+      runDeepSeekSearch('', {
+        apiKey: 'k',
+        limit: 2,
+        type: 'image_to_image',
+        image: { url: 'http://127.0.0.1:3000/secret.png' },
+      }),
+    ).rejects.toMatchObject({ code: 'DISALLOWED_URL' })
+
+    await expect(
+      runDeepSeekSearch('', {
+        apiKey: 'k',
+        limit: 2,
+        type: 'image_to_image',
+        image: {
+          url: 'https://example.com/a.png',
+          region: { x_min: 0.8, x_max: 0.2 },
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_REGION' })
+
+    await expect(
+      runDeepSeekSearch('', {
+        apiKey: 'k',
+        limit: 2,
+        type: 'image_to_image',
+        image: { base64: 'A'.repeat(Math.ceil((32 * 1024 * 1024 + 10) / 3) * 4) },
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_IMAGE' })
+
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('maps 503 busy status without leaking upstream error text', async () => {
+    global.fetch = jest.fn(async () =>
+      jsonResponse({ error: { message: 'secret upstream detail' } }, 503),
+    ) as typeof fetch
+
+    const error = await runDeepSeekSearch('', {
+      apiKey: 'k',
+      limit: 2,
+      type: 'image_to_image',
+      image: { url: 'https://example.com/a.png' },
+    }).catch((caught: unknown) => caught)
+
+    expect(error).toMatchObject({ code: 'HTTP_503', status: 503 })
+    expect((error as Error).message).toContain('preprocessing')
+    expect((error as Error).message).not.toContain('secret upstream detail')
   })
 
   it('filters result URLs by exact domain or subdomain', async () => {

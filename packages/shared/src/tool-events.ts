@@ -275,6 +275,7 @@ export const mergeAndSortToolEvents = (events: ToolEvent[]): ToolEvent[] => {
 export const describeTool = (tool?: string | null) => {
   if (!tool) return '工具调用'
   if (tool === 'web_search') return '联网搜索'
+  if (tool === 'reverse_image_search') return '以图搜图'
   if (tool === 'python_runner') return 'Python 工具'
   if (tool === 'read_url') return '网页读取'
   if (tool === 'get_time_info') return '时间信息'

@@ -279,14 +279,14 @@ const buildBilingualQueries = (
 
 const pickActiveEngines = (config: WebSearchHandlerConfig, scope?: string): string[] => {
   const normalizedScope = (scope || 'webpage').trim().toLowerCase()
-  const webOnly = normalizedScope !== 'webpage' && normalizedScope !== 'web'
+  const deepseekAllowed = normalizedScope === 'webpage' || normalizedScope === 'web' || normalizedScope === 'image'
   // 启用引擎数组本身就是优先顺序：先按顺序去重，再按 Key 与范围过滤
   const order = Array.from(
     new Set(
       (config.engines || [])
         .map((item) => item.trim().toLowerCase())
         .filter(Boolean)
-        .filter((engine) => !webOnly || engine !== 'deepseek'),
+        .filter((engine) => deepseekAllowed || engine !== 'deepseek'),
     ),
   )
   return order.filter((engine) => Boolean(config.apiKeys?.[engine]))
@@ -658,7 +658,7 @@ export class WebSearchToolHandler implements IToolHandler {
             scope: {
               type: 'string',
               enum: [...WEB_SEARCH_SCOPE_IDS],
-              description: 'Optional search scope/type. Use "image" only when the research needs news/evidence images; the backend will run image-capable engines and return their raw image urls.',
+              description: 'Optional search scope/type. Use "image" when the research needs pictures or news/evidence images (DeepSeek also supports text_to_image search); the backend will run image-capable engines and return their raw image urls.',
             },
             domains: {
               type: 'array',

@@ -413,7 +413,7 @@ describe('provider conformance: DeepSeek', () => {
       engine: 'deepseek',
       apiKey: 'k',
       limit: 2,
-      oriQuestion: 'x'.repeat(129),
+      oriQuestion: 'x'.repeat(10001),
     })
   })
 })

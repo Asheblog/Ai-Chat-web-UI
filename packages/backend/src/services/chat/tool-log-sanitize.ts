@@ -39,6 +39,11 @@ const RETAINED_HIT_FIELDS: ReadonlySet<string> = new Set([
   'thumbnailUrl',
   'thumbnail_url',
   'thumbnail',
+  'originImageUrl',
+  'origin_image_url',
+  'imageAlt',
+  'image_alt',
+  'rerankScore',
   'engine',
   'query',
   'queryLanguage',
@@ -128,6 +133,13 @@ const sanitizeHit = (hit: WebSearchHit): HitSanitizeResult => {
     readOptionalString(raw.thumbnail_url) ??
     readOptionalString(raw.thumbnail)
   if (thumbnailUrl) slim.thumbnailUrl = thumbnailUrl
+  const originImageUrl = readOptionalString(raw.originImageUrl) ?? readOptionalString(raw.origin_image_url)
+  if (originImageUrl) slim.originImageUrl = originImageUrl
+  const imageAlt = readOptionalString(raw.imageAlt) ?? readOptionalString(raw.image_alt)
+  if (imageAlt) slim.imageAlt = imageAlt
+  if (typeof raw.rerankScore === 'number' && Number.isFinite(raw.rerankScore)) {
+    slim.rerankScore = raw.rerankScore
+  }
 
   const engine = readOptionalString(raw.engine)
   if (engine) slim.engine = engine

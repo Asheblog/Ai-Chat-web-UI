@@ -44,6 +44,8 @@ export interface ToolCallContext {
   modelCapabilities?: {
     vision?: boolean
   }
+  /** 本轮或最近一条含图用户消息的原始图片附件（供以图搜图工具使用）。 */
+  userImages?: Array<{ data: string; mime: string }>
   /** Run-level cancellation signal (aborted only on explicit run/session cancel, not downstream HTTP SSE disconnect), matching battle-service.ts */
   requestSignal?: AbortSignal
   emitReasoning: (content: string, meta?: Record<string, unknown>) => void
