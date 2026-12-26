@@ -71,6 +71,9 @@
       "katex": "^0.19.1",
       "expo-font": "56.0.7",
       "@types/react-syntax-highlighter>@types/react": "^18.3.31"
+    },
+    "patchedDependencies": {
+      "app-builder-lib@26.18.0": "patches/app-builder-lib@26.18.0.patch"
     }
   }
 }

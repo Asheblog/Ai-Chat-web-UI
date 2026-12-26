@@ -1,0 +1,50 @@
+diff --git a/templates/nsis/include/installUtil.nsh b/templates/nsis/include/installUtil.nsh
+index 47367741632726ba0886ac516461dbe98b7aea58..e54f54d5744db24097b2da2a3dfe034088d30af6 100644
+--- a/templates/nsis/include/installUtil.nsh
++++ b/templates/nsis/include/installUtil.nsh
+@@ -202,8 +202,12 @@ Function uninstallOldVersion
+   ${if} ${isDeleteAppData}
+     StrCpy $0 "$0 --delete-app-data"
+   ${else}
+-    # always pass --updated flag - to ensure that if DELETE_APP_DATA_ON_UNINSTALL is defined, user data will be not removed
+-    StrCpy $0 "$0 --updated"
++    !ifmacrodef customLegacyUpgradeArgs
++      !insertmacro customLegacyUpgradeArgs $installationDir $0
++    !else
++      # always pass --updated flag - to ensure that if DELETE_APP_DATA_ON_UNINSTALL is defined, user data will be not removed
++      StrCpy $0 "$0 --updated"
++    !endif
+   ${endif}
+ 
+   StrCpy $uninstallerFileNameTemp "$PLUGINSDIR\old-uninstaller.exe"
+diff --git a/templates/nsis/installSection.nsh b/templates/nsis/installSection.nsh
+index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..3610bba6e94bb2cd986fffd6e6229262f64f6b71 100644
+--- a/templates/nsis/installSection.nsh
++++ b/templates/nsis/installSection.nsh
+@@ -32,9 +32,13 @@ StrCpy $appExe "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+   ${endif}
+   !insertmacro CHECK_APP_RUNNING
+ !else
+-  ${ifNot} ${UAC_IsInnerInstance}
++  !ifmacrodef customCheckAppRunning
+     !insertmacro CHECK_APP_RUNNING
+-  ${endif}
++  !else
++    ${ifNot} ${UAC_IsInnerInstance}
++      !insertmacro CHECK_APP_RUNNING
++    ${endif}
++  !endif
+ !endif
+ 
+ Var /GLOBAL keepShortcuts
+@@ -59,6 +63,10 @@ ${endIf}
+ 
+ SetOutPath $INSTDIR
+ 
++!ifmacrodef customBeforeInstallFiles
++  !insertmacro customBeforeInstallFiles
++!endif
++
+ !ifdef UNINSTALLER_ICON
+   File /oname=uninstallerIcon.ico "${UNINSTALLER_ICON}"
+ !endif

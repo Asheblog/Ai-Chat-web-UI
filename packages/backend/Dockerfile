@@ -42,6 +42,7 @@ WORKDIR /app
 
 # 复制 workspace 元数据（仅 package.json 与 lock 文件，用于缓存依赖安装层）
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY patches ./patches
 COPY packages/backend/package.json packages/backend/
 COPY packages/frontend/package.json packages/frontend/
 COPY packages/shared/package.json packages/shared/

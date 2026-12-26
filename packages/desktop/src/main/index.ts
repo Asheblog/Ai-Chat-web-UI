@@ -396,10 +396,6 @@ async function createWindow(): Promise<void> {
   window.on("maximize", () => persistWindowBoundsNow(window));
   window.on("unmaximize", () => persistWindowBoundsNow(window));
 
-  window.on("session-end", () => {
-    isQuitting = true;
-  });
-
   window.on("close", (event) => {
     persistWindowBoundsNow(window);
 
