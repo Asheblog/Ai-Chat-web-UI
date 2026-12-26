@@ -157,9 +157,7 @@ export function extractChangelogSection(changelogText, version) {
 export function releaseAssetNames(version) {
   return [
     `aichat-desktop-${version}-win-x64.exe`,
-    `aichat-desktop-${version}-mac-arm64.dmg`,
     `aichat-mobile-${version}-android.apk`,
-    `aichat-mobile-${version}-ios-unsigned.ipa`,
   ]
 }
 
@@ -171,26 +169,21 @@ export function buildUnifiedReleaseNotes({ tag, version, heading, body }) {
     throw new Error(`版本 ${normalized.tag} 的更新日志正文为空`)
   }
 
-  const [windows, macos, android, ios] = releaseAssetNames(normalized.version)
+  const [windows, android] = releaseAssetNames(normalized.version)
   const assetsTable = [
-    '## 四端安装包清单与校验说明',
+    '## 安装包清单与校验说明',
     '',
     '| 平台 | 安装包 | SHA-256 校验文件 | 说明 |',
     '| --- | --- | --- | --- |',
     `| Windows (x64) | \`${windows}\` | \`${windows}.sha256\` | 未签名 NSIS 安装包 |`,
-    `| macOS (Apple Silicon) | \`${macos}\` | \`${macos}.sha256\` | 未签名 DMG 镜像 |`,
     `| Android | \`${android}\` | \`${android}.sha256\` | 免付费自签名或正式证书签名 APK |`,
-    `| iOS / iPadOS (arm64) | \`${ios}\` | \`${ios}.sha256\` | 未签名 \`.ipa\`（供侧载安装） |`,
     '',
     '### 安装与签名提示',
     '',
     '- **Windows（`.exe`）**：当前产物未做代码签名，双击安装触发 Microsoft Defender SmartScreen 时，点击「**更多信息 → 仍要运行**」即可继续安装。',
-    '- **macOS（`.dmg`）**：当前产物未做代码签名与公证；将应用拖入「应用程序」后首次打开若被 Gatekeeper 拦下，请在「**系统设置 → 隐私与安全性**」中点击「**仍要打开**」。',
     '- **Android（`.apk`）**：未配置仓库正式签名 Secrets 时产物为**免付费自签名构建**，安装时允许「未知来源」即可；每次免密构建生成的临时证书互不相同，**不同证书之间无法覆盖升级**（跨版本安装需先卸载旧包，会清除应用内本地数据）。若仓库配置了全套 `AICHAT_ANDROID_KEYSTORE_*` Secrets，则会强制校验 `app.json` 原证书指纹并支持保留数据覆盖升级。',
-    '- **iOS（`.ipa`）**：未签名纯 `.ipa`，请通过 **TrollStore（巨魔）**、**AltStore**、**SideStore**、**Sideloadly** 或 **爱思助手** 侧载安装（无需 $99 Apple Developer 账号）。',
     '- **SHA-256 完整性校验（`*.sha256`）**：建议将安装包与同名 `.sha256` 文件下载至同一目录后核对摘要：',
     '  - Linux / Git Bash：`sha256sum -c <文件名>.sha256`',
-    '  - macOS：`shasum -a 256 -c <文件名>.sha256`',
     '  - Windows PowerShell：`Get-FileHash -Algorithm SHA256 <文件名>`（核对 `.sha256` 文件首列哈希）',
   ].join('\n')
 

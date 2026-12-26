@@ -107,7 +107,7 @@ test('extractChangelogSection rejects missing or empty sections', () => {
   )
 })
 
-test('buildUnifiedReleaseNotes appends four-platform artifact table and install guidance', () => {
+test('buildUnifiedReleaseNotes appends two-platform artifact table and install guidance', () => {
   const notes = buildUnifiedReleaseNotes({
     tag: 'v2.2.0',
     version: '2.2.0',
@@ -118,14 +118,12 @@ test('buildUnifiedReleaseNotes appends four-platform artifact table and install 
   assert.match(notes, /## v2\.2\.0 · 2026-12-02/)
   assert.match(notes, /- 统一合页发布/)
   assert.match(notes, /aichat-desktop-2\.2\.0-win-x64\.exe/)
-  assert.match(notes, /aichat-desktop-2\.2\.0-mac-arm64\.dmg/)
   assert.match(notes, /aichat-mobile-2\.2\.0-android\.apk/)
-  assert.match(notes, /aichat-mobile-2\.2\.0-ios-unsigned\.ipa/)
   assert.match(notes, /\.sha256/)
   assert.match(notes, /SmartScreen/)
-  assert.match(notes, /Gatekeeper/)
   assert.match(notes, /AICHAT_ANDROID_KEYSTORE_\*/)
-  assert.match(notes, /TrollStore/)
+  assert.doesNotMatch(notes, /mac-arm64\.dmg/)
+  assert.doesNotMatch(notes, /ios-unsigned\.ipa/)
 })
 
 test('release asset gate rejects wrong names and mismatched checksums', (t) => {
@@ -134,9 +132,7 @@ test('release asset gate rejects wrong names and mismatched checksums', (t) => {
   const script = new URL('./verify-release-assets.mjs', import.meta.url)
   const names = [
     'aichat-desktop-2.2.0-win-x64.exe',
-    'aichat-desktop-2.2.0-mac-arm64.dmg',
     'aichat-mobile-2.2.0-android.apk',
-    'aichat-mobile-2.2.0-ios-unsigned.ipa',
   ]
   // SHA-256 of the bytes 'abc'.
   const checksum = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'

@@ -1,6 +1,6 @@
 name: Desktop CI
 
-# 桌面端测试安装包：Windows x64 (NSIS) + macOS Apple Silicon (DMG)。
+# 桌面端测试安装包：仅 Windows x64 (NSIS)。
 # 只产出未签名测试包，不读取任何签名 Secrets，也不创建 GitHub Release。
 on:
   pull_request:
@@ -49,11 +49,6 @@ jobs:
             build_command: pnpm --filter @aichat/desktop dist:win
             artifact: aichat-desktop-windows-x64
             extension: exe
-          - name: macOS Apple Silicon (DMG)
-            os: macos-15
-            build_command: pnpm --filter @aichat/desktop dist:mac
-            artifact: aichat-desktop-macos-arm64
-            extension: dmg
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -134,29 +129,6 @@ jobs:
             throw ("expected x64 PE machine 0x8664, got 0x{0:X4}" -f $machine)
           }
           Write-Host "x64 payload ok: $($app.FullName)"
-
-      - name: Verify Apple Silicon architecture
-        if: matrix.os == 'macos-15'
-        shell: bash
-        run: |
-          set -euo pipefail
-          app_path="$(find packages/desktop/dist -maxdepth 2 -type d -name '*.app' -print | head -n 1)"
-          if [ -z "$app_path" ]; then
-            echo "::error::no .app bundle found in packages/desktop/dist"
-            exit 1
-          fi
-          exec_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app_path/Contents/Info.plist")"
-          archs="$(lipo -archs "$app_path/Contents/MacOS/$exec_name")"
-          echo "architectures: $archs"
-          case " $archs " in
-            *" arm64 "*) ;;
-            *)
-              echo "::error::expected arm64 application payload, got: $archs"
-              exit 1
-              ;;
-          esac
-          dmg="$(find packages/desktop/dist -maxdepth 1 -type f -name '*.dmg' -print | head -n 1)"
-          hdiutil verify "$dmg"
 
       - name: Upload test installer
         uses: actions/upload-artifact@v4

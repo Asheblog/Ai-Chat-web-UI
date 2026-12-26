@@ -355,10 +355,8 @@ describe("双端构建与发布配置", () => {
 
     const version = "2.2.0";
     const exe = "aichat-desktop-" + version + "-win-x64.exe";
-    const dmg = "aichat-desktop-" + version + "-mac-arm64.dmg";
     const apk = "aichat-mobile-" + version + "-android.apk";
-    const ipa = "aichat-mobile-" + version + "-ios-unsigned.ipa";
-    const platforms = [exe, dmg, apk, ipa];
+    const platforms = [exe, apk];
     fs.writeFileSync(
       path.join(work, "CHANGELOG.md"),
       `# 更新日志\n\n## v${version} · 2026-12-02\n\n- 统一合页发布回归测试\n`,
@@ -508,9 +506,7 @@ describe("双端构建与发布配置", () => {
 
     resetRemote();
     writeLocal(exe, "new-exe");
-    writeLocal(dmg, "new-dmg");
     writeLocal(apk, "new-apk");
-    writeLocal(ipa, "new-ipa");
 
     const fresh = runPublish("missing");
     expect(fresh.status, formatRun(fresh)).toBe(0);
@@ -529,15 +525,15 @@ describe("双端构建与发布配置", () => {
     const generatedNotes = fs.readFileSync(path.join(work, "release-notes.md"), "utf8");
     expect(generatedNotes).toContain("统一合页发布回归测试");
     expect(generatedNotes).toContain(exe);
-    expect(generatedNotes).toContain(dmg);
+    expect(generatedNotes).not.toContain("mac-arm64.dmg");
     expect(generatedNotes).toContain(apk);
-    expect(generatedNotes).toContain(ipa);
+    expect(generatedNotes).not.toContain("ios-unsigned.ipa");
 
     // 上传命令成功，但远端草稿仍未列出全部资产：拒绝公开。
     resetRemote();
-    const incompleteDraft = runPublish("missing", { unlistedAsset: ipa + ".sha256" });
+    const incompleteDraft = runPublish("missing", { unlistedAsset: apk + ".sha256" });
     expect(incompleteDraft.status, formatRun(incompleteDraft)).toBe(1);
-    expect(incompleteDraft.stdout).toContain(`草稿缺少 ${ipa} 或对应的校验文件，拒绝公开`);
+    expect(incompleteDraft.stdout).toContain(`草稿缺少 ${apk} 或对应的校验文件，拒绝公开`);
     expect(incompleteDraft.log).not.toContain("release edit");
     expect(incompleteDraft.draft).toBe("true");
 
@@ -555,11 +551,9 @@ describe("双端构建与发布配置", () => {
 
     // 只有已发布产物：按已发布字节补校验，绝不把新产物绑到旧校验上。
     resetRemote();
-    for (const name of [exe, dmg]) {
-      fs.copyFileSync(path.join(releaseAssets, name), path.join(store, name));
-      fs.copyFileSync(path.join(releaseAssets, name + ".sha256"), path.join(store, name + ".sha256"));
-      fs.appendFileSync(assetsList, name + "\n" + name + ".sha256\n");
-    }
+    fs.copyFileSync(path.join(releaseAssets, exe), path.join(store, exe));
+    fs.copyFileSync(path.join(releaseAssets, exe + ".sha256"), path.join(store, exe + ".sha256"));
+    fs.appendFileSync(assetsList, exe + "\n" + exe + ".sha256\n");
     publishFile(apk, "published-apk-bytes");
     const artifactOnly = runPublish("draft", { shellSetup: withoutSha256sum });
     expect(artifactOnly.status, formatRun(artifactOnly)).toBe(0);
@@ -572,63 +566,50 @@ describe("双端构建与发布配置", () => {
     );
     expect(uploads(artifactOnly.logLines), formatRun(artifactOnly)).toEqual([
       "uploaded " + apk + ".sha256",
-      "uploaded " + ipa,
-      "uploaded " + ipa + ".sha256",
     ]);
 
     // 只有已发布校验（含大小写十六进制）：待上传产物必须与历史 checksum 一致。
     for (const uppercase of [false, true]) {
       resetRemote();
-      for (const name of [exe, dmg]) {
-        fs.copyFileSync(path.join(releaseAssets, name), path.join(store, name));
-        fs.copyFileSync(
-          path.join(releaseAssets, name + ".sha256"),
-          path.join(store, name + ".sha256"),
-        );
-        fs.appendFileSync(assetsList, name + "\n" + name + ".sha256\n");
-      }
-      publishFile(apk, "published-apk-bytes");
-      publishChecksum(apk, "published-apk-bytes");
-      publishChecksum(ipa, "published-ipa-bytes", uppercase);
-      writeLocal(ipa, "published-ipa-bytes");
+      fs.copyFileSync(path.join(releaseAssets, exe), path.join(store, exe));
+      fs.copyFileSync(path.join(releaseAssets, exe + ".sha256"), path.join(store, exe + ".sha256"));
+      fs.appendFileSync(assetsList, exe + "\n" + exe + ".sha256\n");
+      publishChecksum(apk, "published-apk-bytes", uppercase);
+      writeLocal(apk, "published-apk-bytes");
       const shaOnlyMatch = runPublish("published", {
         shellSetup: uppercase ? withoutSha256sum : "",
       });
       expect(shaOnlyMatch.status, formatRun(shaOnlyMatch)).toBe(0);
       expect(shaOnlyMatch.stderr, formatRun(shaOnlyMatch)).toBe("");
-      expect(uploads(shaOnlyMatch.logLines), formatRun(shaOnlyMatch)).toEqual(["uploaded " + ipa]);
-      expect(fs.readFileSync(path.join(store, ipa + ".sha256"), "utf8").split(" ")[0]).toBe(
-        uppercase ? digestOf("published-ipa-bytes").toUpperCase() : digestOf("published-ipa-bytes"),
+      expect(uploads(shaOnlyMatch.logLines), formatRun(shaOnlyMatch)).toEqual(["uploaded " + apk]);
+      expect(fs.readFileSync(path.join(store, apk + ".sha256"), "utf8").split(" ")[0]).toBe(
+        uppercase ? digestOf("published-apk-bytes").toUpperCase() : digestOf("published-apk-bytes"),
       );
     }
 
     // 只有已发布校验且产物不匹配：fail closed，不上传任何不匹配产物，也不放行草稿发布。
     resetRemote();
-    for (const name of [exe, dmg]) {
-      fs.copyFileSync(path.join(releaseAssets, name), path.join(store, name));
-      fs.copyFileSync(path.join(releaseAssets, name + ".sha256"), path.join(store, name + ".sha256"));
-      fs.appendFileSync(assetsList, name + "\n" + name + ".sha256\n");
-    }
-    publishFile(apk, "published-apk-bytes");
+    fs.copyFileSync(path.join(releaseAssets, exe), path.join(store, exe));
+    fs.copyFileSync(path.join(releaseAssets, exe + ".sha256"), path.join(store, exe + ".sha256"));
+    fs.appendFileSync(assetsList, exe + "\n" + exe + ".sha256\n");
     publishChecksum(apk, "published-apk-bytes");
-    publishChecksum(ipa, "published-ipa-bytes");
-    writeLocal(ipa, "different-ipa-bytes");
+    writeLocal(apk, "different-apk-bytes");
     const shaOnlyMismatch = runPublish("draft", {
       shellSetup: 'rmdir() { command rmdir "$@"; echo "fixture: rmdir failed" >&2; return 74; }',
     });
     expect(shaOnlyMismatch.status, formatRun(shaOnlyMismatch)).toBe(1);
     expect(shaOnlyMismatch.stderr).toContain("fixture: rmdir failed");
     expect(shaOnlyMismatch.stdout).toContain("拒绝上传");
-    expect(fs.existsSync(path.join(store, ipa))).toBe(false);
+    expect(fs.existsSync(path.join(store, apk))).toBe(false);
     expect(uploads(shaOnlyMismatch.logLines)).toEqual([]);
     expect(shaOnlyMismatch.log).not.toContain("release edit");
     expect(shaOnlyMismatch.draft).toBe("true");
 
     // 本次产物与随附校验不匹配：连 GitHub Release 都不查询。
-    fs.writeFileSync(path.join(releaseAssets, ipa), "corrupt-ipa", "utf8");
+    fs.writeFileSync(path.join(releaseAssets, apk), "corrupt-apk", "utf8");
     const badLocalChecksum = runPublish("missing");
     expect(badLocalChecksum.status, formatRun(badLocalChecksum)).toBe(1);
-    expect(badLocalChecksum.stderr).toContain("checksum mismatch for " + ipa);
+    expect(badLocalChecksum.stderr).toContain("checksum mismatch for " + apk);
     expect(badLocalChecksum.log).toBe("");
   }, 30_000);
 

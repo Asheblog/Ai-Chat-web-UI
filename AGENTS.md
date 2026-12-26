@@ -31,5 +31,5 @@ single-context：全仓共用根目录 `GLOSSARY.md`，架构决定放 `docs/adr
 ### 统一合页发布规范
 
 - 桌面端与移动端合并为单一 GitHub Release 页面发布，不再使用 `desktop-v*` / `mobile-v*` 分离 Tag。
-- 统一在 `main` 推送 `vX.Y.Z` Tag，自动触发 `.github/workflows/release.yml` 与 `.github/workflows/docker-images.yml`，产出一个包含 Windows（`.exe`）/ macOS（`.dmg`）/ Android（`.apk`）/ iOS（未签名 `.ipa`）全端安装包及各自 `.sha256` 校验文件的 Release 页面，并同步推送对应 `:vX.Y.Z` Docker 镜像标签。`main` 更新 `:latest`；Tag 构建不覆盖 `:latest`。
+- 统一在 `main` 推送 `vX.Y.Z` Tag，自动触发 `.github/workflows/release.yml` 与 `.github/workflows/docker-images.yml`，产出一个包含 Windows（`.exe`）/ Android（`.apk`）两端安装包及各自 `.sha256` 校验文件的 Release 页面（暂不自动构建 macOS 与 iOS），并同步推送对应 `:vX.Y.Z` Docker 镜像标签。`main` 更新 `:latest`；Tag 构建不覆盖 `:latest`。
 - 发布前必须在 `CHANGELOG.md` 维护对应的 `## vX.Y.Z` 章节且保持全仓版本号一致；章节缺失或版本号不一致将被 `scripts/validate-release-versions.mjs` 与 `scripts/extract-release-notes.mjs` 拦截。详见 [ADR-0055](docs/adr/0055-unified-release-and-version-sync.md)。
