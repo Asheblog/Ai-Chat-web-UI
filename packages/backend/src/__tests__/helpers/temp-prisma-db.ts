@@ -16,10 +16,11 @@ const schemaPath = path.resolve(backendRoot, 'prisma/schema.prisma')
 
 export interface TempPrismaDatabase {
   prisma: PrismaClient
+  createClient: () => PrismaClient
   cleanup: () => Promise<void>
 }
 
-export function createTempPrismaDatabase(): TempPrismaDatabase {
+export function createTempPrismaDatabase({ connectionLimit }: { connectionLimit?: number } = {}): TempPrismaDatabase {
   const tmpDir = mkdtempSync(path.join(tmpdir(), 'aichat-temp-db-'))
   const dbPath = path.join(tmpDir, 'test.db')
   // Prisma 的 Windows schema engine 要求 sqlite 文件已存在
@@ -40,13 +41,12 @@ export function createTempPrismaDatabase(): TempPrismaDatabase {
     throw new Error(`prisma db push 失败: ${stderr ? stderr.toString() : String(error)}`)
   }
 
-  const clientUrl = `${dbUrl}?connection_limit=1`
-  const prisma = new PrismaClient({
-    datasources: { db: { url: clientUrl } },
-    transactionOptions: { maxWait: 15_000, timeout: 30_000 },
-  })
+  const clientUrl = connectionLimit === undefined ? dbUrl : `${dbUrl}?connection_limit=${connectionLimit}`
+  const createClient = () => new PrismaClient({ datasources: { db: { url: clientUrl } } })
+  const prisma = createClient()
   return {
     prisma,
+    createClient,
     cleanup: async () => {
       try {
         await prisma.$disconnect()

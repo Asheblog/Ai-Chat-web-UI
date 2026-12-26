@@ -70,21 +70,26 @@ const resolveEnvFallback = (spec: UrlReaderCredentialSpec, env: NodeJS.ProcessEn
   return ''
 }
 
-/** 密钥与引用在同一事务中写入；不向通用 SystemSetting 保存明文。 */
-export const URL_READER_TX_OPTIONS = { maxWait: 10_000, timeout: 15_000 } as const
+const URL_READER_TX_OPTIONS = { maxWait: 10_000, timeout: 15_000 } as const
 const MAX_SQLITE_TX_ATTEMPTS = 6
 const SQLITE_TX_RETRY_BASE_DELAY_MS = 20
 
 const isTransientSqliteLockError = (error: unknown): boolean => {
   if (!error || typeof error !== 'object') return false
-  const code = (error as { code?: unknown }).code
-  if (code === 'P2028' || code === 'P2034') return true
-  const message = (error as { message?: unknown }).message
-  return typeof message === 'string' && /database is locked|SQLITE_BUSY|SQLITE_LOCKED|Unable to start a transaction/i.test(message)
+  const { code, message, meta } = error as {
+    code?: string
+    message?: string
+    meta?: { context?: unknown }
+  }
+  if (code === 'P2034') return true
+  // Prisma 的 SQLite 引擎把 SQLITE_BUSY 映射成带 SQLite connector 上下文的 P1008。
+  if (code === 'P1008' && typeof meta?.context === 'string' && meta.context.includes('/sqlite-connector')) return true
+  return typeof message === 'string' && /database (?:table )?is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(message)
 }
 
 const waitMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
+/** 密钥与引用在同一事务中写入；不向通用 SystemSetting 保存明文。 */
 export async function saveUrlReaderCredential(
   prisma: PrismaClient,
   vault: Vault,

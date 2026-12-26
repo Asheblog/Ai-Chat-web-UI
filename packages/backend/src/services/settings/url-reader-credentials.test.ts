@@ -1,5 +1,6 @@
 jest.mock('../../db', () => ({ prisma: {} }))
 
+import { Prisma } from '@prisma/client'
 import { SecretVaultService } from '../secret-vault'
 import { SettingsService } from './settings-service'
 import { resolveUrlReaderCredentials, saveUrlReaderCredential } from './url-reader-credentials'
@@ -193,33 +194,35 @@ describe('URL reader encrypted credentials', () => {
     expect(secrets.size).toBe(0)
   })
 
-  test('retries saveUrlReaderCredential on transient SQLite lock errors', async () => {
+  const prismaError = (code: string, message: string, meta?: Record<string, unknown>) =>
+    new Prisma.PrismaClientKnownRequestError(message, { code, clientVersion: Prisma.prismaVersion.client, meta })
+
+  test.each([
+    prismaError('P1008', 'Operations timed out', {
+      time: 'N/A',
+      context: 'The database failed to respond to a query within the configured timeout — see https://pris.ly/d/sqlite-connector for more details. Database: test.db',
+    }),
+    prismaError('P2034', 'Transaction failed due to a write conflict or a deadlock'),
+    new Error('SQLITE_BUSY: database is locked'),
+  ])('retries a transient write conflict: %s', async error => {
     const { settings, prisma, vault } = createFixture()
-    const originalTx = prisma.$transaction.getMockImplementation()
-    let attempts = 0
-    prisma.$transaction.mockImplementation(async (callback: any) => {
-      attempts += 1
-      if (attempts === 1) {
-        const err: any = new Error('Unable to start a transaction in the given time.')
-        err.code = 'P2028'
-        throw err
-      }
-      if (attempts === 2) {
-        throw new Error('SQLITE_BUSY: database is locked')
-      }
-      return originalTx(callback)
-    })
+    prisma.$transaction.mockRejectedValueOnce(error)
 
     await saveUrlReaderCredential(prisma, vault, 'jina', 'retry-key')
-    expect(attempts).toBe(3)
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2)
     expect(settings.get('url_reader_jina_secret_id')).toMatch(/^\d+$/)
   })
 
-  test('does not retry saveUrlReaderCredential on non-lock errors', async () => {
+  test.each([
+    new Error('unexpected failure'),
+    prismaError('P2028', 'Transaction API error: Transaction already closed: expired transaction'),
+    prismaError('P2028', 'Transaction API error: Unable to start a transaction in the given time.'),
+    prismaError('P1008', 'Operations timed out', { time: '1000', context: 'unrelated timeout' }),
+  ])('propagates a non-lock failure without retrying: %s', async error => {
     const { prisma, vault } = createFixture()
-    prisma.$transaction.mockRejectedValueOnce(new Error('unexpected failure'))
+    prisma.$transaction.mockRejectedValueOnce(error)
 
-    await expect(saveUrlReaderCredential(prisma, vault, 'youtube', 'key')).rejects.toThrow('unexpected failure')
+    await expect(saveUrlReaderCredential(prisma, vault, 'youtube', 'key')).rejects.toBe(error)
     expect(prisma.$transaction).toHaveBeenCalledTimes(1)
   })
 })
