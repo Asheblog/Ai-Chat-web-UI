@@ -39,7 +39,7 @@ describe('AppInfoService', () => {
     const info = await service.getAppInfo()
     expect(info.mode).toBe('restricted')
     expect(info.features.registration).toBe(false)
-    expect(info.version).toBe('v2.6.1 · 2026-12-26 11:15 · 5681e0f')
+    expect(info.version).toBe('v2.6.1 · 2026-12-26 11:19 · 1a7d806')
   })
 
   it('uses trimmed process.env.APP_VERSION when explicit version is omitted', async () => {

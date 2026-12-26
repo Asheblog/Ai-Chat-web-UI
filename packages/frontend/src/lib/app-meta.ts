@@ -1,10 +1,10 @@
 export const APP_RELEASE_VERSION = '2.6.1'
 
 // 未注入构建元数据时，使用引入该版本的提交。
-export const APP_HEAD_COMMIT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT?.trim() || '5681e0f'
+export const APP_HEAD_COMMIT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT?.trim() || '1a7d806'
 
 /** 构建提交或版本基线的北京时间（分钟精度） */
-export const APP_HEAD_COMMIT_AT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT_AT?.trim() || '2026-12-26 11:15'
+export const APP_HEAD_COMMIT_AT = process.env.NEXT_PUBLIC_APP_HEAD_COMMIT_AT?.trim() || '2026-12-26 11:19'
 
 /**
  * 系统版本标识：发布版本号 + 提交时间 + 短 commit。
