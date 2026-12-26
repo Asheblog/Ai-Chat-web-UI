@@ -320,6 +320,31 @@ describe("chat-message-utils", () => {
     });
   });
 
+  it("非 Metaso 显式选择的网页与图片范围都随请求发送，不被服务端默认范围覆盖", () => {
+    for (const selectedScope of ["webpage", "image"] as const) {
+      const resolved = resolveWebSearchScope({
+        storedScope: selectedScope,
+        systemScope: "scholar",
+        canUseWebSearch: true,
+        isMetasoEngine: false,
+      });
+      const payload = buildComposerSkillsPayload({
+        webSearchEnabled: true,
+        canUseWebSearch: true,
+        pythonToolEnabled: false,
+        canUsePythonTool: false,
+        deepResearchEnabled: false,
+        hasWorkspaceFiles: false,
+        isMetasoEngine: false,
+        webSearchScope: resolved,
+        systemSettings: null,
+        skills: [],
+        enabledSkillIds: [],
+      });
+      expect(payload?.overrides?.["web-search"]).toEqual({ scope: selectedScope });
+    }
+  });
+
   it("刷新合并按事件 id 对齐：不同 id 共享 callId 不串并详情（ADR-0044）", () => {
     const inMemory: ChatMessage[] = [
       {

@@ -52,13 +52,13 @@ describe('历史列表投影', () => {
         stage: 'result',
         createdAt: 1000,
         hits: [{ title: 't', url: 'u' }],
-        details: { engine: 'tavily', excerpt: 'x' },
+        details: { engine: 'tavily', scope: 'image', excerpt: 'x' },
       },
     ]
     const slim = projectToolEventsForHistoryList(entries)
     expect(Array.isArray(slim)).toBe(true)
     expect(slim[0].hits).toBeUndefined()
-    expect(slim[0].details).toEqual({ engine: 'tavily', hitsCount: 1 })
+    expect(slim[0].details).toEqual({ engine: 'tavily', scope: 'image', hitsCount: 1 })
   })
 })
 

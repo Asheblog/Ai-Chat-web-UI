@@ -580,7 +580,7 @@ function RecoveryChips({ detail }: { detail: ToolDetailView }) {
 }
 
 function WebSearchInlinePreview({ detail }: { detail: ToolDetailView }) {
-  if (detail.isImageSearch && detail.webSearchHits.length === 0) {
+  if (detail.isImageSearchEmpty) {
     return <div className="cot-hit-empty">未找到匹配图片</div>;
   }
   if (detail.webSearchHits.length === 0) {
@@ -643,9 +643,10 @@ function HitThumbnail({
       </div>
     );
   }
+  // Search hits are public: use the CSP-approved media protocol without a profile or its credentials.
   return (
     <img
-      src={activeSrc}
+      src={`aichat-media://search-image?url=${encodeURIComponent(activeSrc)}`}
       alt={alt}
       loading="lazy"
       referrerPolicy="no-referrer"
@@ -671,8 +672,7 @@ function SearchHitCard({
   showFullSnippet: boolean;
 }) {
   const canOpen = isSafeExternalUrl(hit.url);
-  const candidates = collectHitImageCandidates(hit);
-  const showThumb = isImageSearch || candidates.length > 0;
+  const candidates = isImageSearch ? collectHitImageCandidates(hit) : [];
   return (
     <button
       className={isImageSearch ? "cot-hit-card cot-hit-card--image" : "cot-hit-card"}
@@ -682,7 +682,7 @@ function SearchHitCard({
       }}
       type="button"
     >
-      {showThumb ? (
+      {isImageSearch ? (
         <HitThumbnail
           key={candidates.join("|")}
           candidates={candidates}
@@ -953,7 +953,7 @@ function ToolDetailModal({
 
       <RecoveryChips detail={detail} />
 
-      {detail.toolKind === "web_search" && detail.isImageSearch && detail.webSearchHits.length === 0 ? (
+      {detail.isImageSearchEmpty ? (
         <div className="cot-hit-empty">未找到匹配图片</div>
       ) : null}
       {detail.toolKind === "web_search" && detail.webSearchHits.length > 0 ? (

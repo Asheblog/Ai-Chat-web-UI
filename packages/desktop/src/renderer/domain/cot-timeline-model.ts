@@ -125,6 +125,7 @@ export type ToolDetailView = {
   resultText: string | null;
   webSearchHits: NormalizedSearchHit[];
   isImageSearch?: boolean;
+  isImageSearchEmpty?: boolean;
   readUrl: ReadUrlDetail | null;
   python: PythonRunnerDetail | null;
   recovery: ToolOperationRecovery;
@@ -985,11 +986,12 @@ export function extractToolDetailView(record: ToolOperationRecord): ToolDetailVi
   const resultText = formatPrettyPayload(rawResultText) ?? formatPrettyPayload(event.resultJson);
 
   if (isSearchToolType(toolType)) {
-    const hits = normalizeHits(
-      Array.isArray(event.hits) && event.hits.length > 0 ? event.hits : resultJsonObj?.hits,
-    );
+    const rawHits = Array.isArray(event.hits) && event.hits.length > 0
+      ? event.hits : resultJsonObj?.hits ?? event.hits;
+    const hits = normalizeHits(rawHits);
     const isImageSearch =
       toolType === "reverse_image_search" || details?.scope === "image";
+    const reportedHits = details?.hitsCount ?? (Array.isArray(rawHits) ? rawHits.length : undefined);
     return {
       toolKind: "web_search",
       errorText,
@@ -997,6 +999,7 @@ export function extractToolDetailView(record: ToolOperationRecord): ToolDetailVi
       resultText,
       webSearchHits: hits,
       isImageSearch,
+      isImageSearchEmpty: isImageSearch && record.status === "success" && hits.length === 0 && reportedHits === 0,
       readUrl: null,
       python: null,
       recovery: record.recovery,

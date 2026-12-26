@@ -126,14 +126,14 @@ describe("CotTimeline", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "全部展开" }));
     expect(screen.getByText(/有效期 7 天/)).toBeInTheDocument();
-    const img1 = screen.getByRole("img", { name: "匹配海报" }) as HTMLImageElement;
-    expect(img1.src).toBe("https://ds-temp.example.com/thumb-1");
+    const img1 = screen.getByRole<HTMLImageElement>("img", { name: "匹配海报" });
+    expect(img1.src).toBe("aichat-media://search-image?url=https%3A%2F%2Fds-temp.example.com%2Fthumb-1");
     fireEvent.error(img1);
-    const img2 = screen.getByRole("img", { name: "匹配海报" }) as HTMLImageElement;
-    expect(img2.src).toBe("https://ds-temp.example.com/img-2");
+    const img2 = screen.getByRole<HTMLImageElement>("img", { name: "匹配海报" });
+    expect(img2.src).toBe("aichat-media://search-image?url=https%3A%2F%2Fds-temp.example.com%2Fimg-2");
     fireEvent.error(img2);
-    const img3 = screen.getByRole("img", { name: "匹配海报" }) as HTMLImageElement;
-    expect(img3.src).toBe("https://origin.example.com/img-3");
+    const img3 = screen.getByRole<HTMLImageElement>("img", { name: "匹配海报" });
+    expect(img3.src).toBe("aichat-media://search-image?url=https%3A%2F%2Forigin.example.com%2Fimg-3");
     fireEvent.error(img3);
     expect(screen.getByRole("img", { name: /预览已过期或无法加载：匹配海报/ })).toBeInTheDocument();
     expect(screen.getAllByText("原始来源页").length).toBeGreaterThan(0);
@@ -152,6 +152,7 @@ describe("CotTimeline", () => {
         status: "success",
         createdAt: 1700000000000,
         hits: [],
+        details: { hitsCount: 0 },
       },
     ];
     render(<CotTimeline defaultExpanded reasoningRaw="" toolEvents={zeroHitEvent} />);
@@ -183,5 +184,27 @@ describe("CotTimeline", () => {
     fireEvent.click(screen.getByRole("button", { name: "全部展开" }));
     const hitButton = screen.getByText("不安全来源").closest("button");
     expect(hitButton).toBeDisabled();
+  });
+
+  it("does not load page thumbnails in ordinary web search", () => {
+    render(<CotTimeline defaultExpanded reasoningRaw="" toolEvents={[{
+      id: "web", sessionId: 1, messageId: 11, callId: "web", tool: "web_search",
+      stage: "result", status: "success", createdAt: 1700000000000,
+      hits: [{ title: "网页来源", url: "https://example.com/page", thumbnailUrl: "https://example.com/favicon.png" }],
+    }]} />);
+    fireEvent.click(screen.getByRole("button", { name: "全部展开" }));
+    expect(screen.getAllByText("网页来源").length).toBeGreaterThan(0);
+    expect(screen.queryByRole("img", { name: "网页来源" })).not.toBeInTheDocument();
+  });
+
+  it.each(["running", "error", "history"])("does not show zero hits for %s image search", (state) => {
+    const status = state === "history" ? "success" : state === "error" ? "error" : "running";
+    render(<CotTimeline defaultExpanded reasoningRaw="" toolEvents={[{
+      id: "image", sessionId: 1, messageId: 11, callId: "image", tool: "reverse_image_search",
+      stage: status === "running" ? "start" : status === "error" ? "error" : "result",
+      status, createdAt: 1700000000000, details: state === "history" ? { hitsCount: 2 } : undefined,
+    }]} />);
+    if (status !== "running") fireEvent.click(screen.getByRole("button", { name: "全部展开" }));
+    expect(screen.queryByText("未找到匹配图片")).not.toBeInTheDocument();
   });
 });

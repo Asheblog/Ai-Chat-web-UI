@@ -845,7 +845,7 @@ function RecoveryChips({ detail, theme }: { detail: ToolDetailView; theme: AppTh
 }
 
 function WebSearchInlinePreview({ detail, theme }: { detail: ToolDetailView; theme: AppTheme }) {
-  if (detail.isImageSearch && detail.webSearchHits.length === 0) {
+  if (detail.isImageSearchEmpty) {
     return (
       <Text style={[styles.hitEmptyText, { color: theme.mutedForeground }]}>
         未找到匹配图片
@@ -958,8 +958,7 @@ function SearchHitCard({
   theme: AppTheme;
 }) {
   const canOpen = isSafeExternalUrl(hit.url);
-  const candidates = collectHitImageCandidates(hit);
-  const showThumb = isImageSearch || candidates.length > 0;
+  const candidates = isImageSearch ? collectHitImageCandidates(hit) : [];
   const handlePress = () => {
     if (!canOpen) return;
     Linking.openURL(hit.url).catch(() => {});
@@ -978,7 +977,7 @@ function SearchHitCard({
         },
       ]}
     >
-      {showThumb ? (
+      {isImageSearch ? (
         <HitThumbnail
           key={candidates.join("|")}
           candidates={candidates}
@@ -1315,7 +1314,7 @@ function ToolDetailModal({
 
       <RecoveryChips detail={detail} theme={theme} />
 
-      {detail.toolKind === "web_search" && detail.isImageSearch && detail.webSearchHits.length === 0 ? (
+      {detail.isImageSearchEmpty ? (
         <Text style={[styles.hitEmptyText, { color: theme.mutedForeground }]}>
           未找到匹配图片
         </Text>

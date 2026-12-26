@@ -279,14 +279,14 @@ const buildBilingualQueries = (
 
 const pickActiveEngines = (config: WebSearchHandlerConfig, scope?: string): string[] => {
   const normalizedScope = (scope || 'webpage').trim().toLowerCase()
-  const deepseekAllowed = normalizedScope === 'webpage' || normalizedScope === 'web' || normalizedScope === 'image'
+  const webOrImageScope = normalizedScope === 'webpage' || normalizedScope === 'web' || normalizedScope === 'image'
   // 启用引擎数组本身就是优先顺序：先按顺序去重，再按 Key 与范围过滤
   const order = Array.from(
     new Set(
       (config.engines || [])
         .map((item) => item.trim().toLowerCase())
         .filter(Boolean)
-        .filter((engine) => deepseekAllowed || engine !== 'deepseek'),
+        .filter((engine) => webOrImageScope || engine === 'metaso'),
     ),
   )
   return order.filter((engine) => Boolean(config.apiKeys?.[engine]))
@@ -1097,6 +1097,7 @@ export class WebSearchToolHandler implements IToolHandler {
               taskType: 'search',
               phase,
               engine,
+              scope: effectiveScope,
               queryLanguage: queryItem.queryLanguage || 'unknown',
               originalQuery: query,
               expandedQuery: queryItem.query,
@@ -1129,6 +1130,7 @@ export class WebSearchToolHandler implements IToolHandler {
               taskType: 'search',
               phase,
               engine: taskResult.task.engine,
+              scope: effectiveScope,
               queryLanguage: taskResult.task.queryLanguage,
               originalQuery: query,
               expandedQuery: taskResult.task.query,
@@ -1151,6 +1153,7 @@ export class WebSearchToolHandler implements IToolHandler {
             taskType: 'search',
             phase,
             engine: taskResult.task.engine,
+            scope: effectiveScope,
             queryLanguage: taskResult.task.queryLanguage,
             originalQuery: query,
             expandedQuery: taskResult.task.query,
@@ -1623,6 +1626,7 @@ export class WebSearchToolHandler implements IToolHandler {
           autoReadBatchDeadlineExceeded: autoReadBatch.deadlineExceeded,
           autoReadElapsedMs: autoReadBatch.batchElapsedMs,
           scope: effectiveScope,
+          ...(hits.length > 0 || retrievalOutcome.status === 'empty' ? { hitsCount: hits.length } : {}),
           requiredSources: routingPlan.requiredSources,
           highRisk: routingPlan.highRisk,
           escalationTriggered: escalationInfo.triggered,

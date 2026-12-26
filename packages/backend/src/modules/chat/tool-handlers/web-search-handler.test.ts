@@ -295,16 +295,21 @@ describe('WebSearchToolHandler DeepSeek integration', () => {
         parallelMaxEngines: 5,
       }) as any,
     )
+    const imageContext = createContext()
     const result = await handler.handle(
       { id: 'call_scope', function: { name: 'web_search', arguments: '{}' } },
       { query: '图片搜索', scope: 'image' },
-      createContext() as any,
+      imageContext as any,
     )
 
     const payload = JSON.parse(String(result.message.content))
     expect(payload.engines).toContain('deepseek')
     expect(payload.engines).toContain('tavily')
     expect(payload.error).toBeUndefined()
+    expect(imageContext.sendToolEvent).toHaveBeenCalledWith(expect.objectContaining({
+      stage: 'result',
+      details: expect.objectContaining({ taskType: 'search', engine: 'deepseek', scope: 'image' }),
+    }))
 
     const videoResult = await handler.handle(
       { id: 'call_video_scope', function: { name: 'web_search', arguments: '{}' } },
@@ -312,8 +317,106 @@ describe('WebSearchToolHandler DeepSeek integration', () => {
       createContext() as any,
     )
     const videoPayload = JSON.parse(String(videoResult.message.content))
-    expect(videoPayload.engines).not.toContain('deepseek')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(videoPayload.errorCode).toBe('NO_ACTIVE_ENGINE')
   })
+
+  it.each(['document', 'paper', 'scholar', 'video', 'podcast'])(
+    'runs only Metaso for %s scope when mixed engines are enabled',
+    async (scope) => {
+      const fetchMock = jest.fn(async () =>
+        new Response(
+          JSON.stringify({
+            webpages: [],
+            documents: [],
+            scholars: [],
+            images: [],
+            videos: [],
+            podcasts: [],
+            results: [],
+            web: { results: [] },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      ) as jest.MockedFunction<typeof fetch>
+      global.fetch = fetchMock
+
+      const handler = new WebSearchToolHandler(
+        createConfig({
+          engines: ['tavily', 'brave', 'metaso', 'exa', 'deepseek'],
+          apiKeys: {
+            tavily: `tavily-${scope}`,
+            brave: `brave-${scope}`,
+            metaso: `metaso-${scope}`,
+            exa: `exa-${scope}`,
+            deepseek: `deepseek-${scope}`,
+          },
+          autoReadAfterSearch: false,
+          autoBilingualMode: 'off',
+          parallelMaxEngines: 5,
+        }) as any,
+      )
+      const result = await handler.handle(
+        { id: `call_${scope}`, function: { name: 'web_search', arguments: '{}' } },
+        { query: '范围检索', scope },
+        createContext() as any,
+      )
+
+      const payload = JSON.parse(String(result.message.content))
+      expect(payload.error).toBeUndefined()
+      expect(payload.engines).toEqual(['metaso'])
+      expect(fetchMock.mock.calls.map(([input]) => new URL(String(input)).hostname)).toEqual([
+        'metaso.cn',
+      ])
+    },
+  )
+
+  it.each(['webpage', 'image'])(
+    'keeps all five engines for %s scope',
+    async (scope) => {
+      const fetchMock = jest.fn(async () =>
+        new Response(
+          JSON.stringify({
+            webpages: [],
+            documents: [],
+            scholars: [],
+            images: [],
+            videos: [],
+            podcasts: [],
+            results: [],
+            web: { results: [] },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      ) as jest.MockedFunction<typeof fetch>
+      global.fetch = fetchMock
+
+      const handler = new WebSearchToolHandler(
+        createConfig({
+          engines: ['tavily', 'brave', 'metaso', 'exa', 'deepseek'],
+          apiKeys: {
+            tavily: `tavily-${scope}`,
+            brave: `brave-${scope}`,
+            metaso: `metaso-${scope}`,
+            exa: `exa-${scope}`,
+            deepseek: `deepseek-${scope}`,
+          },
+          autoReadAfterSearch: false,
+          autoBilingualMode: 'off',
+          parallelMaxEngines: 5,
+        }) as any,
+      )
+      const result = await handler.handle(
+        { id: `call_${scope}`, function: { name: 'web_search', arguments: '{}' } },
+        { query: '范围检索', scope },
+        createContext() as any,
+      )
+
+      const payload = JSON.parse(String(result.message.content))
+      expect(payload.error).toBeUndefined()
+      expect(payload.engines).toEqual(['tavily', 'brave', 'metaso', 'exa', 'deepseek'])
+    },
+  )
 })
 
 describe('buildLanguageAwareSearchPlan', () => {

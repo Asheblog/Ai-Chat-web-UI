@@ -84,6 +84,7 @@ export const TOOL_LOG_PRESERVED_DETAIL_KEYS = [
   'groupId',
   'taskType',
   'engine',
+  'scope',
   'queryLanguage',
   'originalQuery',
   'expandedQuery',

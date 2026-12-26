@@ -461,11 +461,12 @@ export function buildComposerSkillsPayload(params: {
   if (params.webSearchEnabled && params.canUseWebSearch) {
     builtin.push("web-search", "url-reader");
     const webSearchOverride: Record<string, unknown> = {};
-    if (params.isMetasoEngine) {
-      webSearchOverride.scope = params.webSearchScope || "webpage";
-    } else if (params.webSearchScope === "image") {
-      webSearchOverride.scope = "image";
-    }
+    const resolvedScope = resolveWebSearchScope({
+      storedScope: params.webSearchScope,
+      canUseWebSearch: params.canUseWebSearch,
+      isMetasoEngine: params.isMetasoEngine,
+    });
+    webSearchOverride.scope = resolvedScope;
     if (params.systemSettings?.webSearchIncludeSummary) {
       webSearchOverride.includeSummary = true;
     }

@@ -1,6 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fetchSearchImage } from "./search-image-media";
 import { splitSseLines } from "@aichat/shared/sse-reader";
 import type {
   AuthUnauthorizedEvent,
@@ -2152,14 +2153,16 @@ export function createApiProxy(deps: ApiProxyDeps): ApiProxy {
       return new Response("Unsupported protocol", { status: 400 });
     }
 
-    const profileId = parsedReq.searchParams.get("profileId")?.trim() ?? "";
     const rawUrl = parsedReq.searchParams.get("url")?.trim() ?? "";
     if (!rawUrl) {
       return new Response("Missing url parameter", { status: 400 });
     }
+    if (parsedReq.hostname === "search-image") {
+      return fetchSearchImage(rawUrl, request.method, request.signal);
+    }
 
     const result = await fetchMedia({
-      profileId,
+      profileId: parsedReq.searchParams.get("profileId")?.trim() ?? "",
       rawUrl,
       method: request.method,
       headers: extractConditionalMediaHeaders(request.headers),
