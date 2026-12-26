@@ -229,7 +229,7 @@ describe("双端构建与发布配置", () => {
     const { resolveReleaseSigningMode } = require("../scripts/android-signing");
 
     if (process.platform === "win32" || !hasBash()) {
-      // shell 级回归依赖 POSIX bash 与路径语义，仅在 CI（ubuntu / macOS）执行；Windows 上跳过。
+      // shell 级回归依赖 POSIX Bash 与路径语义；CI 在 Ubuntu 上运行，Windows 跳过。
       return;
     }
 
@@ -323,7 +323,7 @@ describe("双端构建与发布配置", () => {
     const path = require("node:path");
     const { spawnSync } = require("node:child_process");
 
-    // 发布 job 在 Linux，iOS 测试仍需覆盖 macOS 自带的 Bash。
+    // 发布 job 在 Linux；在 macOS 本地运行测试时用系统 Bash。
     const bash = process.platform === "darwin" ? "/bin/bash" : "bash";
     const publishEnv = { ...process.env };
     // 夹具不访问网络；避免继承 Node 代理开关并把启动警告混进脚本 stderr。

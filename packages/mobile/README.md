@@ -59,5 +59,5 @@ pnpm --filter @aichat/mobile ios:build-unsigned-ipa
 
 ## GitHub Actions CI & Release
 
-- **`.github/workflows/mobile-ci.yml`**：PR / push `main`（或手动触发）自动运行类型检查、单元测试、Expo 配置校验，并分别在 `ubuntu-24.04` 构建 Android APK、在 `macos-26` 构建 iOS 未签名 `.ipa` 上传为 Artifacts。
-- **`.github/workflows/release.yml`**：推送统一 `v<version>` Tag（例如 `v2.2.0`，须与全仓版本包括 `packages/mobile/app.json`、`packages/mobile/package.json` 及 `CHANGELOG.md` 中 `## v<version>` 章节一致，且已合入 `main`），自动构建四端产物并在同一 GitHub Release 页面发布 Windows `.exe`、macOS `.dmg`、Android `.apk`、iOS `-ios-unsigned.ipa` 与各自 `.sha256` 校验文件。
+- **`.github/workflows/mobile-ci.yml`**：PR / push `main`（或手动触发）运行类型检查、单元测试和 Expo 配置校验，在 `ubuntu-24.04` 构建并上传 Android 试装 APK。iOS IPA 需按上文命令本地构建。
+- **`.github/workflows/release.yml`**：推送指向 `main` 已合入提交的 `vX.Y.Z` Tag，且全仓版本号与 `CHANGELOG.md` 对应章节一致时，在同一个 GitHub Release 发布 Windows `.exe`、Android `.apk` 及各自的 `.sha256` 校验文件。

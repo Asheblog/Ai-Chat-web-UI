@@ -4,7 +4,7 @@ status: accepted
 
 # 桌面正式发布改用未签名产物
 
-> 当前发布入口见 [ADR-0055](0055-unified-release-and-version-sync.md)。`release.yml` 不再引用旧签名 Environment；若恢复签名，须在统一工作流的两个桌面作业中重新声明 Environment，并更新其 Tag 规则。
+> 当前自动发布仅构建 Windows 桌面版，见 [ADR-0055](0055-unified-release-and-version-sync.md)。`release.yml` 不再引用旧签名 Environment；若恢复 Windows 签名，须在对应作业中重新声明 Environment 并更新其 Tag 规则。
 
 桌面正式发布原本要求两端分别通过代码签名与公证校验。维护者既没有 Windows 代码签名证书，也没有加入 Apple Developer Program，`desktop-signing-windows` / `desktop-signing-macos` 两个 Environment 的凭据一直为空；流水线会在 secret 预检步骤直接失败，正式发布这条路径事实上不可用。
 

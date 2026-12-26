@@ -144,12 +144,9 @@ export function extractClientReleaseNotes(rawBody: unknown, maxLength = 2000): s
   let text = rawBody.replace(/\r\n/g, '\n').trim()
   if (!text) return ''
 
-  const footerMarker = '\n---\n\n## 四端安装包清单与校验说明'
-  const footerIndex = text.indexOf(footerMarker)
+  const footerIndex = text.search(/(?:^|\n---\n\n)## (?:四端)?安装包清单与校验说明/)
   if (footerIndex !== -1) {
     text = text.slice(0, footerIndex).trim()
-  } else if (text.startsWith('## 四端安装包清单与校验说明')) {
-    text = ''
   }
 
   text = text.replace(/^##\s+v?\d+\.\d+\.\d+[^\n]*\n+/, '').trim()

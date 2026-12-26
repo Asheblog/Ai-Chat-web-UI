@@ -23,7 +23,7 @@ AI Chat 桌面客户端基于 Electron、React 18、Vite 与 TypeScript 构建�
 
 ## 下载与本地构建
 
-从 [Desktop CI](https://github.com/Asheblog/Ai-Chat-web-UI/actions/workflows/desktop-ci.yml) 的运行详情或 [GitHub Releases](https://github.com/Asheblog/Ai-Chat-web-UI/releases) 下载对应平台的安装包。当前产物未做代码签名：Windows 双击 `.exe` 并选择目录，SmartScreen 提示时点「更多信息 → 仍要运行」；macOS 打开 `.dmg` 后将应用拖到「应用程序」，首次启动若被拦下，去「系统设置 → 隐私与安全性」点「仍要打开」。
+从 [Desktop CI](https://github.com/Asheblog/Ai-Chat-web-UI/actions/workflows/desktop-ci.yml) 下载 Windows x64 测试包，或从 [GitHub Releases](https://github.com/Asheblog/Ai-Chat-web-UI/releases) 下载正式版。Windows 双击未签名的 `.exe`，SmartScreen 提示时点「更多信息 → 仍要运行」。macOS 安装包需按下方命令本地构建：打开 `.dmg` 后将应用拖到「应用程序」，首次启动若被拦下，去「系统设置 → 隐私与安全性」点「仍要打开」。
 
 在仓库根目录使用 **Node.js 22 LTS（≥22.12）** 与 **pnpm 8.15.0**：
 
@@ -42,7 +42,7 @@ pnpm --filter @aichat/desktop dist:mac  # 在 macOS 构建 Apple Silicon DMG
 
 ## 正式发布（统一 vX.Y.Z 合页发布）
 
-自 v2.2.0 起，桌面端与移动端合并至统一的 [Release 工作流](../../.github/workflows/release.yml) 发布（不再使用独立 `desktop-v*` / `mobile-v*` Tag）。推送指向 `main` 已合入提交的 `vX.Y.Z` Tag（例如 `v2.2.0`，或通过 `workflow_dispatch` 指定已有 Tag），工作流会先校验全仓版本号（根 `package.json`、`@aichat/shared`、`@aichat/backend`、`@aichat/frontend`、`packages/desktop/package.json`、`packages/mobile/package.json`、`packages/mobile/app.json` 及后端/前端默认版本常量）与 `CHANGELOG.md` 中对应 `## vX.Y.Z` 章节一致，再并行构建四端产物并由 `publish` 任务在同一 GitHub Release 页面发布 Windows x64 `.exe`、macOS arm64 `.dmg`、Android `.apk`、iOS `.ipa` 及其 `.sha256` 校验文件（同时触发 Docker 镜像打上 `:vX.Y.Z` 标签）。
+桌面端与移动端使用统一的 [Release 工作流](../../.github/workflows/release.yml)。推送指向 `main` 已合入提交的 `vX.Y.Z` Tag，或通过 `workflow_dispatch` 指定已有 Tag。工作流校验全仓版本号和 `CHANGELOG.md` 对应章节后，并行构建 Windows x64 `.exe` 和 Android `.apk`，再在同一 GitHub Release 发布两个安装包及各自的 `.sha256` 文件。推送 Tag 同时触发 `:vX.Y.Z` Docker 镜像构建。校验规则见 [ADR-0055](../../docs/adr/0055-unified-release-and-version-sync.md)。
 
 桌面端当前继续不签名也不公证（见 [ADR 0050](../../docs/adr/0050-desktop-release-ships-unsigned-artifacts.md) 与 [ADR 0053](../../docs/adr/0053-desktop-standalone-ink-mist-client.md)），统一发布作业不再受旧 `desktop-signing-*` Environment Tag 规则拦截；两个 Environment 与下表 7 个 Secret 名称保留在仓库设置里、凭据留空，未来恢复签名时可配好对应凭据并在工作流中启用签名与校验步骤。
 

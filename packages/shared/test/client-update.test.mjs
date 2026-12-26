@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { buildUnifiedReleaseNotes } from '../../../scripts/extract-release-notes.mjs'
 import {
   checkLatestClientUpdate,
   isTrustedReleaseUrl,
@@ -52,6 +53,15 @@ test('uses the matching tag page even if GitHub metadata points to another relea
   assert.equal(result.status, 'update-available')
   assert.equal(result.update.releaseUrl, `${releases}/tag/v2.4.0`)
   assert.equal(result.update.downloadUrl, download(win))
+})
+
+test('shows the generated release highlights without the installer section', async () => {
+  const highlights = '- 修复客户端更新检查'
+  const body = buildUnifiedReleaseNotes({ tag: 'v2.4.0', body: highlights })
+  const result = await check(async () => Response.json({ tag_name: 'v2.4.0', body, assets: [asset(win)] }))
+
+  assert.equal(result.status, 'update-available')
+  assert.equal(result.update.releaseNotes, highlights)
 })
 
 test('a forbidden response without a rate-limit indication retains its HTTP error', async () => {
