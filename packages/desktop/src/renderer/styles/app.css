@@ -2331,6 +2331,58 @@ button:disabled {
   border: 1px solid var(--border);
   background: var(--surface-subtle);
   text-align: left;
+  min-width: 0;
+}
+
+.cot-hit-card--image {
+  padding: 8px;
+}
+
+.cot-hit-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.cot-hit-thumb {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.cot-hit-thumb-fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border);
+  background: var(--surface);
+  color: var(--muted-fg);
+  font-size: 11px;
+  padding: 6px;
+  text-align: center;
+}
+
+.cot-hit-notice {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted-fg);
+}
+
+.cot-hit-empty {
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border);
+  background: var(--surface-subtle);
+  color: var(--muted-fg);
+  font-size: 12px;
 }
 
 .cot-hit-card:hover:not(:disabled) {
@@ -2345,6 +2397,8 @@ button:disabled {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .cot-hit-url {
@@ -2353,12 +2407,14 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 
 .cot-hit-snippet {
   font-size: 12px;
   line-height: 1.5;
   color: var(--muted-fg);
+  overflow-wrap: anywhere;
 }
 
 .research-plan-card {

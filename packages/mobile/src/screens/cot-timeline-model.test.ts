@@ -825,4 +825,62 @@ describe("cot-timeline-model", () => {
       expect(formatMessageTime(null)).toBe("");
     });
   });
+
+  describe("reverse_image_search & image search hits", () => {
+    it("classifies reverse_image_search as web_search with isImageSearch=true and preserves safe image fields", () => {
+      const evt = makeToolEvent({
+        id: "rev-1",
+        callId: "call-rev-1",
+        tool: "reverse_image_search",
+        identifier: "reverse_image_search",
+        query: "找原图",
+        hits: [
+          {
+            title: "原图页",
+            url: "https://example.com/src",
+            snippet: "匹配描述",
+            imageUrl: "https://ds-temp.example.com/img-2",
+            thumbnailUrl: "https://ds-temp.example.com/thumb-1",
+            originImageUrl: "https://origin.example.com/img-3",
+            imageAlt: "海报图",
+          } as any,
+          {
+            title: "非法图链",
+            url: "https://example.com/evil",
+            imageUrl: "javascript:alert(1)",
+            thumbnailUrl: "data:image/png;base64,abc",
+          } as any,
+        ],
+      });
+      const vm = buildCotTimelineViewModel({ reasoningRaw: "", toolEvents: [evt] });
+      const record = vm.index.records[0];
+      const detail = extractToolDetailView(record);
+      expect(detail.toolKind).toBe("web_search");
+      expect(detail.isImageSearch).toBe(true);
+      expect(detail.webSearchHits).toHaveLength(2);
+      expect(detail.webSearchHits[0]).toMatchObject({
+        title: "原图页",
+        imageUrl: "https://ds-temp.example.com/img-2",
+        thumbnailUrl: "https://ds-temp.example.com/thumb-1",
+        originImageUrl: "https://origin.example.com/img-3",
+        imageAlt: "海报图",
+      });
+      expect(detail.webSearchHits[1].imageUrl).toBeUndefined();
+      expect(detail.webSearchHits[1].thumbnailUrl).toBeUndefined();
+    });
+
+    it("marks web_search with scope=image as image search", () => {
+      const evt = makeToolEvent({
+        id: "ws-img-1",
+        callId: "call-ws-img-1",
+        details: { scope: "image" },
+        hits: [{ title: "图", url: "https://example.com/a", imageUrl: "https://ds-temp.example.com/1" } as any],
+      });
+      const vm = buildCotTimelineViewModel({ reasoningRaw: "", toolEvents: [evt] });
+      const detail = extractToolDetailView(vm.index.records[0]);
+      expect(detail.toolKind).toBe("web_search");
+      expect(detail.isImageSearch).toBe(true);
+      expect(detail.webSearchHits[0].imageUrl).toBe("https://ds-temp.example.com/1");
+    });
+  });
 });

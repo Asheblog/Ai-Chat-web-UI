@@ -270,7 +270,10 @@ export function ChatScreen({
     systemSettings?.webSearchEnabledEngines?.includes("metaso") &&
       systemSettings?.webSearchHasApiKeyMetaso,
   );
-  const showWebSearchScope = canUseWebSearch && isMetasoEngine;
+  const showWebSearchScope = canUseWebSearch;
+  const availableWebSearchScopes = isMetasoEngine
+    ? (["webpage", "document", "paper", "scholar", "image", "video", "podcast"] as const)
+    : (["webpage", "image"] as const);
   const canUseTrace = Boolean(isAdmin && systemSettings?.taskTraceEnabled);
 
   useEffect(() => {
@@ -1922,6 +1925,7 @@ export function ChatScreen({
         reasoningEnabled={reasoningEnabled}
         selectedKbIds={selectedKbIds}
         showWebSearchScope={showWebSearchScope}
+        availableWebSearchScopes={availableWebSearchScopes}
         skills={skills}
         systemPrompt={session.systemPrompt ?? ""}
         theme={theme}

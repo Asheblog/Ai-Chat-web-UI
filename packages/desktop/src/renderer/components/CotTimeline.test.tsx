@@ -90,4 +90,98 @@ describe("CotTimeline", () => {
     fireEvent.click(screen.getByRole("button", { name: "停止继续调用工具" }));
     expect(onStopTools).toHaveBeenCalledTimes(1);
   });
+
+  it("renders reverse_image_search thumbnails with fallback chain, 7-day notice, and expired placeholder", () => {
+    const reverseEvents: ToolEvent[] = [
+      {
+        id: "rev-1",
+        sessionId: 1,
+        messageId: 11,
+        callId: "call-rev-1",
+        tool: "reverse_image_search",
+        identifier: "reverse_image_search",
+        stage: "result",
+        status: "success",
+        query: "找原图",
+        createdAt: 1700000000000,
+        hits: [
+          {
+            title: "原始来源页",
+            url: "https://example.com/src",
+            snippet: "匹配描述",
+            imageUrl: "https://ds-temp.example.com/img-2",
+            thumbnailUrl: "https://ds-temp.example.com/thumb-1",
+            originImageUrl: "https://origin.example.com/img-3",
+            imageAlt: "匹配海报",
+          },
+        ],
+      },
+    ];
+    render(
+      <CotTimeline
+        defaultExpanded
+        reasoningRaw=""
+        toolEvents={reverseEvents}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "全部展开" }));
+    expect(screen.getByText(/有效期 7 天/)).toBeInTheDocument();
+    const img1 = screen.getByRole("img", { name: "匹配海报" }) as HTMLImageElement;
+    expect(img1.src).toBe("https://ds-temp.example.com/thumb-1");
+    fireEvent.error(img1);
+    const img2 = screen.getByRole("img", { name: "匹配海报" }) as HTMLImageElement;
+    expect(img2.src).toBe("https://ds-temp.example.com/img-2");
+    fireEvent.error(img2);
+    const img3 = screen.getByRole("img", { name: "匹配海报" }) as HTMLImageElement;
+    expect(img3.src).toBe("https://origin.example.com/img-3");
+    fireEvent.error(img3);
+    expect(screen.getByRole("img", { name: /预览已过期或无法加载：匹配海报/ })).toBeInTheDocument();
+    expect(screen.getAllByText("原始来源页").length).toBeGreaterThan(0);
+  });
+
+  it("shows empty state for zero-hit image search and disables unsafe source links", () => {
+    const zeroHitEvent: ToolEvent[] = [
+      {
+        id: "rev-empty",
+        sessionId: 1,
+        messageId: 12,
+        callId: "call-rev-empty",
+        tool: "reverse_image_search",
+        identifier: "reverse_image_search",
+        stage: "result",
+        status: "success",
+        createdAt: 1700000000000,
+        hits: [],
+      },
+    ];
+    render(<CotTimeline defaultExpanded reasoningRaw="" toolEvents={zeroHitEvent} />);
+    fireEvent.click(screen.getByRole("button", { name: "全部展开" }));
+    expect(screen.getByText("未找到匹配图片")).toBeInTheDocument();
+
+    cleanup();
+    const unsafeEvent: ToolEvent[] = [
+      {
+        id: "rev-unsafe",
+        sessionId: 1,
+        messageId: 13,
+        callId: "call-rev-unsafe",
+        tool: "reverse_image_search",
+        identifier: "reverse_image_search",
+        stage: "result",
+        status: "success",
+        createdAt: 1700000000000,
+        hits: [
+          {
+            title: "不安全来源",
+            url: "javascript:alert(1)",
+            imageUrl: "https://ds-temp.example.com/1",
+          },
+        ],
+      },
+    ];
+    render(<CotTimeline defaultExpanded reasoningRaw="" toolEvents={unsafeEvent} />);
+    fireEvent.click(screen.getByRole("button", { name: "全部展开" }));
+    const hitButton = screen.getByText("不安全来源").closest("button");
+    expect(hitButton).toBeDisabled();
+  });
 });

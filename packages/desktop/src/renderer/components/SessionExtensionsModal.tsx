@@ -19,11 +19,6 @@ const WEB_SEARCH_SCOPE_LABELS: Record<WebSearchScope, string> = {
   podcast: "播客",
 };
 
-const WEB_SEARCH_SCOPES = WEB_SEARCH_SCOPE_IDS.map((value) => ({
-  value,
-  label: WEB_SEARCH_SCOPE_LABELS[value],
-}));
-
 export function SessionExtensionsModal({
   visible,
   onClose,
@@ -36,6 +31,7 @@ export function SessionExtensionsModal({
   canUseWebSearch = true,
   webSearchDisabledNote,
   showWebSearchScope = false,
+  availableWebSearchScopes,
   webSearchScope = "webpage",
   onChangeWebSearchScope,
   pythonToolEnabled = false,
@@ -68,6 +64,7 @@ export function SessionExtensionsModal({
   canUseWebSearch?: boolean;
   webSearchDisabledNote?: string;
   showWebSearchScope?: boolean;
+  availableWebSearchScopes?: readonly WebSearchScope[];
   webSearchScope?: string;
   onChangeWebSearchScope?: (scope: string) => void;
   pythonToolEnabled?: boolean;
@@ -91,6 +88,13 @@ export function SessionExtensionsModal({
 }) {
   const [draftPrompt, setDraftPrompt] = useState(systemPrompt);
   const [savingPrompt, setSavingPrompt] = useState(false);
+  const scopeIds = availableWebSearchScopes && availableWebSearchScopes.length > 0
+    ? availableWebSearchScopes
+    : WEB_SEARCH_SCOPE_IDS;
+  const availableScopes = scopeIds.map((value) => ({
+    value,
+    label: WEB_SEARCH_SCOPE_LABELS[value],
+  }));
 
   useEffect(() => {
     setDraftPrompt(systemPrompt);
@@ -146,9 +150,9 @@ export function SessionExtensionsModal({
 
       {canUseWebSearch && webSearchEnabled && showWebSearchScope && onChangeWebSearchScope ? (
         <div className="field-group">
-          <span className="field-label">联网搜索范围 (Metaso)</span>
+          <span className="field-label">联网搜索范围</span>
           <div className="scope-pills">
-            {WEB_SEARCH_SCOPES.map((item) => {
+            {availableScopes.map((item) => {
               const active = webSearchScope === item.value;
               return (
                 <button

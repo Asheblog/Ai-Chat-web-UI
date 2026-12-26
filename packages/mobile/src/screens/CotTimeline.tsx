@@ -2,6 +2,7 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Image,
   Linking,
   Platform,
   Pressable,
@@ -844,6 +845,13 @@ function RecoveryChips({ detail, theme }: { detail: ToolDetailView; theme: AppTh
 }
 
 function WebSearchInlinePreview({ detail, theme }: { detail: ToolDetailView; theme: AppTheme }) {
+  if (detail.isImageSearch && detail.webSearchHits.length === 0) {
+    return (
+      <Text style={[styles.hitEmptyText, { color: theme.mutedForeground }]}>
+        未找到匹配图片
+      </Text>
+    );
+  }
   if (detail.webSearchHits.length === 0) {
     return <GenericInlinePreview detail={detail} theme={theme} />;
   }
@@ -854,11 +862,17 @@ function WebSearchInlinePreview({ detail, theme }: { detail: ToolDetailView; the
       <Text style={[styles.sectionLabel, { color: theme.mutedForeground }]}>
         搜索结果（共 {detail.webSearchHits.length} 条）
       </Text>
+      {detail.isImageSearch ? (
+        <Text style={[styles.hitNoticeText, { color: theme.mutedForeground }]}>
+          部分图片为临时外链（有效期 7 天），过期后可直接访问来源页。
+        </Text>
+      ) : null}
       <View style={styles.hitsList}>
         {hits.map((hit, idx) => (
           <SearchHitCard
             key={`${hit.url || hit.title}-${idx}`}
             hit={hit}
+            isImageSearch={detail.isImageSearch}
             showFullSnippet={false}
             theme={theme}
           />
@@ -868,16 +882,84 @@ function WebSearchInlinePreview({ detail, theme }: { detail: ToolDetailView; the
   );
 }
 
+function collectHitImageCandidates(hit: NormalizedSearchHit): string[] {
+  const raw = [hit.thumbnailUrl, hit.imageUrl, hit.originImageUrl];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    if (!isSafeExternalUrl(item)) continue;
+    const trimmed = item!.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+function HitThumbnail({
+  candidates,
+  alt,
+  theme,
+}: {
+  candidates: string[];
+  alt: string;
+  theme: AppTheme;
+}) {
+  const [candidateIndex, setCandidateIndex] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const activeSrc = candidates[candidateIndex];
+  if (failed || !activeSrc) {
+    return (
+      <View
+        accessibilityRole="image"
+        accessibilityLabel={`预览已过期或无法加载：${alt}`}
+        style={[
+          styles.hitThumbFallback,
+          { backgroundColor: theme.surface, borderColor: theme.border },
+        ]}
+      >
+        <MaterialCommunityIcons
+          color={theme.tertiaryForeground}
+          name="image-off-outline"
+          size={18}
+        />
+        <Text style={[styles.hitThumbFallbackText, { color: theme.mutedForeground }]}>
+          预览已过期或无法加载
+        </Text>
+      </View>
+    );
+  }
+  return (
+    <Image
+      source={{ uri: activeSrc }}
+      resizeMode="cover"
+      accessibilityLabel={alt}
+      style={[styles.hitThumb, { backgroundColor: theme.surface, borderColor: theme.border }]}
+      onError={() => {
+        if (candidateIndex + 1 < candidates.length) {
+          setCandidateIndex(candidateIndex + 1);
+        } else {
+          setFailed(true);
+        }
+      }}
+    />
+  );
+}
+
 function SearchHitCard({
   hit,
+  isImageSearch = false,
   showFullSnippet,
   theme,
 }: {
   hit: NormalizedSearchHit;
+  isImageSearch?: boolean;
   showFullSnippet: boolean;
   theme: AppTheme;
 }) {
   const canOpen = isSafeExternalUrl(hit.url);
+  const candidates = collectHitImageCandidates(hit);
+  const showThumb = isImageSearch || candidates.length > 0;
   const handlePress = () => {
     if (!canOpen) return;
     Linking.openURL(hit.url).catch(() => {});
@@ -896,6 +978,14 @@ function SearchHitCard({
         },
       ]}
     >
+      {showThumb ? (
+        <HitThumbnail
+          key={candidates.join("|")}
+          candidates={candidates}
+          alt={hit.imageAlt || hit.title || "搜索结果图片"}
+          theme={theme}
+        />
+      ) : null}
       <View style={styles.hitTitleRow}>
         <Text numberOfLines={2} style={[styles.hitTitle, { color: theme.foreground }]}>
           {hit.title}
@@ -1225,16 +1315,28 @@ function ToolDetailModal({
 
       <RecoveryChips detail={detail} theme={theme} />
 
+      {detail.toolKind === "web_search" && detail.isImageSearch && detail.webSearchHits.length === 0 ? (
+        <Text style={[styles.hitEmptyText, { color: theme.mutedForeground }]}>
+          未找到匹配图片
+        </Text>
+      ) : null}
+
       {detail.toolKind === "web_search" && detail.webSearchHits.length > 0 ? (
         <View style={styles.sectionBlock}>
           <Text style={[styles.sectionLabel, { color: theme.mutedForeground }]}>
             全部搜索命中（{detail.webSearchHits.length}）
           </Text>
+          {detail.isImageSearch ? (
+            <Text style={[styles.hitNoticeText, { color: theme.mutedForeground }]}>
+              部分图片为临时外链（有效期 7 天），过期后可直接访问来源页。
+            </Text>
+          ) : null}
           <View style={styles.hitsList}>
             {detail.webSearchHits.map((hit, idx) => (
               <SearchHitCard
                 key={`${hit.url || hit.title}-${idx}`}
                 hit={hit}
+                isImageSearch={detail.isImageSearch}
                 showFullSnippet
                 theme={theme}
               />
@@ -1675,6 +1777,40 @@ const styles = StyleSheet.create({
     minHeight: 44,
     padding: spacing.sm,
     rowGap: 3,
+  },
+  hitThumb: {
+    width: "100%",
+    aspectRatio: 4 / 3,
+    borderRadius: radii.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginBottom: 6,
+  },
+  hitThumbFallback: {
+    width: "100%",
+    aspectRatio: 4 / 3,
+    borderRadius: radii.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderStyle: "dashed",
+    alignItems: "center",
+    justifyContent: "center",
+    rowGap: 4,
+    padding: spacing.xs,
+    marginBottom: 6,
+  },
+  hitThumbFallbackText: {
+    fontSize: 11,
+    lineHeight: 15,
+    textAlign: "center",
+  },
+  hitNoticeText: {
+    fontSize: 11,
+    lineHeight: 15,
+    marginBottom: 4,
+  },
+  hitEmptyText: {
+    fontSize: 12,
+    lineHeight: 17,
+    paddingVertical: spacing.sm,
   },
   hitTitleRow: {
     alignItems: "flex-start",

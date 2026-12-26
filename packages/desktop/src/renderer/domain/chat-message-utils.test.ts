@@ -408,6 +408,37 @@ describe("chat-message-utils", () => {
         isMetasoEngine: true,
       }),
     ).toBe("webpage");
+    // 非 Metaso 引擎（如 DeepSeek / Tavily）允许 webpage 与 image，其它范围回落 webpage
+    expect(
+      resolveWebSearchScope({
+        storedScope: "",
+        systemScope: "image",
+        canUseWebSearch: true,
+        isMetasoEngine: false,
+      }),
+    ).toBe("image");
+    expect(
+      resolveWebSearchScope({
+        storedScope: "image",
+        systemScope: "scholar",
+        canUseWebSearch: true,
+        isMetasoEngine: false,
+      }),
+    ).toBe("image");
+    const nonMetasoImagePayload = buildComposerSkillsPayload({
+      webSearchEnabled: true,
+      canUseWebSearch: true,
+      pythonToolEnabled: false,
+      canUsePythonTool: false,
+      deepResearchEnabled: false,
+      hasWorkspaceFiles: false,
+      isMetasoEngine: false,
+      webSearchScope: "image",
+      systemSettings: null,
+      skills: [],
+      enabledSkillIds: [],
+    });
+    expect(nonMetasoImagePayload?.overrides?.["web-search"]).toEqual({ scope: "image" });
   });
 
   it("过程详情只 hydrate 一次，刷新仅重开失败项", () => {

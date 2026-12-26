@@ -29,11 +29,6 @@ const WEB_SEARCH_SCOPE_LABELS: Record<WebSearchScope, string> = {
   podcast: "播客",
 };
 
-const WEB_SEARCH_SCOPES = WEB_SEARCH_SCOPE_IDS.map((value) => ({
-  value,
-  label: WEB_SEARCH_SCOPE_LABELS[value],
-}));
-
 export function SessionExtensionsSheet({
   visible,
   onClose,
@@ -47,6 +42,7 @@ export function SessionExtensionsSheet({
   canUseWebSearch = true,
   webSearchDisabledNote,
   showWebSearchScope = false,
+  availableWebSearchScopes,
   webSearchScope = "webpage",
   onChangeWebSearchScope,
   pythonToolEnabled = false,
@@ -80,6 +76,7 @@ export function SessionExtensionsSheet({
   canUseWebSearch?: boolean;
   webSearchDisabledNote?: string;
   showWebSearchScope?: boolean;
+  availableWebSearchScopes?: readonly WebSearchScope[];
   webSearchScope?: string;
   onChangeWebSearchScope?: (scope: string) => void;
   pythonToolEnabled?: boolean;
@@ -103,6 +100,13 @@ export function SessionExtensionsSheet({
 }) {
   const [draftPrompt, setDraftPrompt] = useState(systemPrompt);
   const [savingPrompt, setSavingPrompt] = useState(false);
+  const scopeIds = availableWebSearchScopes && availableWebSearchScopes.length > 0
+    ? availableWebSearchScopes
+    : WEB_SEARCH_SCOPE_IDS;
+  const availableScopes = scopeIds.map((value) => ({
+    value,
+    label: WEB_SEARCH_SCOPE_LABELS[value],
+  }));
 
   useEffect(() => {
     setDraftPrompt(systemPrompt);
@@ -170,10 +174,10 @@ export function SessionExtensionsSheet({
       {canUseWebSearch && webSearchEnabled && showWebSearchScope && onChangeWebSearchScope ? (
         <View style={styles.section}>
           <Text style={[styles.sectionTitle, { color: theme.mutedForeground }]}>
-            联网搜索范围 (Metaso)
+            联网搜索范围
           </Text>
           <View style={styles.scopeWrap}>
-            {WEB_SEARCH_SCOPES.map((item) => {
+            {availableScopes.map((item) => {
               const active = webSearchScope === item.value;
               return (
                 <Pressable

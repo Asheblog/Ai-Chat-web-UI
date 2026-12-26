@@ -18,6 +18,7 @@ import {
   ExternalLink,
   FileText,
   Globe,
+  ImageOff,
   Lightbulb,
   Link2,
   Loader2,
@@ -579,37 +580,115 @@ function RecoveryChips({ detail }: { detail: ToolDetailView }) {
 }
 
 function WebSearchInlinePreview({ detail }: { detail: ToolDetailView }) {
+  if (detail.isImageSearch && detail.webSearchHits.length === 0) {
+    return <div className="cot-hit-empty">未找到匹配图片</div>;
+  }
   if (detail.webSearchHits.length === 0) {
     return <GenericInlinePreview detail={detail} />;
   }
   const hits = detail.webSearchHits.slice(0, INLINE_HITS_LIMIT);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-      <span className="field-label">搜索结果（共 {detail.webSearchHits.length} 条）</span>
-      {hits.map((hit, idx) => (
-        <SearchHitCard key={`${hit.url || hit.title}-${idx}`} hit={hit} showFullSnippet={false} />
-      ))}
+      <span className="field-label">{`搜索结果（共 ${detail.webSearchHits.length} 条）`}</span>
+      {detail.isImageSearch ? (
+        <p className="cot-hit-notice">部分图片为临时外链（有效期 7 天），过期后可直接访问来源页。</p>
+      ) : null}
+      <div className={detail.isImageSearch ? "cot-hit-grid" : undefined} style={detail.isImageSearch ? undefined : { display: "flex", flexDirection: "column", gap: 6 }}>
+        {hits.map((hit, idx) => (
+          <SearchHitCard
+            key={`${hit.url || hit.title}-${idx}`}
+            hit={hit}
+            isImageSearch={detail.isImageSearch}
+            showFullSnippet={false}
+          />
+        ))}
+      </div>
     </div>
+  );
+}
+
+function collectHitImageCandidates(hit: NormalizedSearchHit): string[] {
+  const raw = [hit.thumbnailUrl, hit.imageUrl, hit.originImageUrl];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    if (!isSafeExternalUrl(item)) continue;
+    const trimmed = item!.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+function HitThumbnail({
+  candidates,
+  alt,
+}: {
+  candidates: string[];
+  alt: string;
+}) {
+  const [candidateIndex, setCandidateIndex] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const activeSrc = candidates[candidateIndex];
+  if (failed || !activeSrc) {
+    return (
+      <div
+        role="img"
+        aria-label={`预览已过期或无法加载：${alt}`}
+        className="cot-hit-thumb-fallback"
+      >
+        <ImageOff size={16} />
+        <span>预览已过期或无法加载</span>
+      </div>
+    );
+  }
+  return (
+    <img
+      src={activeSrc}
+      alt={alt}
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      className="cot-hit-thumb"
+      onError={() => {
+        if (candidateIndex + 1 < candidates.length) {
+          setCandidateIndex(candidateIndex + 1);
+        } else {
+          setFailed(true);
+        }
+      }}
+    />
   );
 }
 
 function SearchHitCard({
   hit,
+  isImageSearch = false,
   showFullSnippet,
 }: {
   hit: NormalizedSearchHit;
+  isImageSearch?: boolean;
   showFullSnippet: boolean;
 }) {
   const canOpen = isSafeExternalUrl(hit.url);
+  const candidates = collectHitImageCandidates(hit);
+  const showThumb = isImageSearch || candidates.length > 0;
   return (
     <button
-      className="cot-hit-card"
+      className={isImageSearch ? "cot-hit-card cot-hit-card--image" : "cot-hit-card"}
       disabled={!canOpen}
       onClick={() => {
         if (canOpen) void openExternalUrl(hit.url);
       }}
       type="button"
     >
+      {showThumb ? (
+        <HitThumbnail
+          key={candidates.join("|")}
+          candidates={candidates}
+          alt={hit.imageAlt || hit.title || "搜索结果图片"}
+        />
+      ) : null}
       <div className="cot-hit-title">
         <span>{hit.title}</span>
         {canOpen ? <ExternalLink color="var(--signal-text)" size={13} /> : null}
@@ -874,12 +953,25 @@ function ToolDetailModal({
 
       <RecoveryChips detail={detail} />
 
+      {detail.toolKind === "web_search" && detail.isImageSearch && detail.webSearchHits.length === 0 ? (
+        <div className="cot-hit-empty">未找到匹配图片</div>
+      ) : null}
       {detail.toolKind === "web_search" && detail.webSearchHits.length > 0 ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           <span className="field-label">全部搜索命中（{detail.webSearchHits.length}）</span>
-          {detail.webSearchHits.map((hit, idx) => (
-            <SearchHitCard key={`${hit.url || hit.title}-${idx}`} hit={hit} showFullSnippet />
-          ))}
+          {detail.isImageSearch ? (
+            <p className="cot-hit-notice">部分图片为临时外链（有效期 7 天），过期后可直接访问来源页。</p>
+          ) : null}
+          <div className={detail.isImageSearch ? "cot-hit-grid" : undefined} style={detail.isImageSearch ? undefined : { display: "flex", flexDirection: "column", gap: 6 }}>
+            {detail.webSearchHits.map((hit, idx) => (
+              <SearchHitCard
+                key={`${hit.url || hit.title}-${idx}`}
+                hit={hit}
+                isImageSearch={detail.isImageSearch}
+                showFullSnippet
+              />
+            ))}
+          </div>
         </div>
       ) : null}
 

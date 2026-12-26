@@ -6,6 +6,7 @@ import {
   upsertToolEventFromChunk,
 } from "@aichat/shared/stream-message-reducer";
 import type { GeneratedImage } from "@aichat/shared/chat-stream-contract";
+import { WEB_SEARCH_SCOPE_IDS } from "@aichat/shared/web-search-contract";
 import { buildEventKey, mergeAndSortToolEvents, type ToolEvent } from "@aichat/shared/tool-events";
 
 import type { ChatMessage, ChatStreamChunk, StreamMessagePayload } from "../chat-types";
@@ -379,16 +380,23 @@ export function resetFailedCotDetailRequests(requests: CotDetailRequests): CotDe
  * 联网搜索范围：显式保存过的范围优先，其次系统设置；能力不可用或非 metaso 引擎固定 webpage。
  * 与 Web use-composer-feature-flags 的 stored || fromSetting || 'webpage' 一致。
  */
+export const NON_METASO_WEB_SEARCH_SCOPES = ["webpage", "image"] as const;
+
 export function resolveWebSearchScope(params: {
   storedScope?: string | null;
   systemScope?: string | null;
   canUseWebSearch: boolean;
   isMetasoEngine: boolean;
 }): string {
-  if (!params.canUseWebSearch || !params.isMetasoEngine) return "webpage";
+  if (!params.canUseWebSearch) return "webpage";
+  const allowed: readonly string[] = params.isMetasoEngine
+    ? WEB_SEARCH_SCOPE_IDS
+    : NON_METASO_WEB_SEARCH_SCOPES;
   const stored = params.storedScope?.trim();
-  if (stored) return stored;
-  return params.systemScope?.trim() || "webpage";
+  if (stored && allowed.includes(stored)) return stored;
+  const system = params.systemScope?.trim();
+  if (system && allowed.includes(system)) return system;
+  return "webpage";
 }
 
 /**
@@ -455,6 +463,8 @@ export function buildComposerSkillsPayload(params: {
     const webSearchOverride: Record<string, unknown> = {};
     if (params.isMetasoEngine) {
       webSearchOverride.scope = params.webSearchScope || "webpage";
+    } else if (params.webSearchScope === "image") {
+      webSearchOverride.scope = "image";
     }
     if (params.systemSettings?.webSearchIncludeSummary) {
       webSearchOverride.includeSummary = true;

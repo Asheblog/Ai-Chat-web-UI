@@ -93,6 +93,11 @@ export type NormalizedSearchHit = {
   url: string;
   host: string;
   snippet: string | null;
+  imageUrl?: string;
+  thumbnailUrl?: string;
+  originImageUrl?: string;
+  imageAlt?: string;
+  rerankScore?: number;
 };
 
 export type ReadUrlDetail = {
@@ -119,6 +124,7 @@ export type ToolDetailView = {
   argumentsText: string | null;
   resultText: string | null;
   webSearchHits: NormalizedSearchHit[];
+  isImageSearch?: boolean;
   readUrl: ReadUrlDetail | null;
   python: PythonRunnerDetail | null;
   recovery: ToolOperationRecovery;
@@ -127,7 +133,7 @@ export type ToolDetailView = {
   relation: ToolOperationRelation;
 };
 
-const MERGEABLE_TOOLS = new Set(["web_search", "read_url"]);
+const MERGEABLE_TOOLS = new Set(["web_search", "read_url", "reverse_image_search"]);
 
 function readNonEmptyString(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -472,13 +478,17 @@ function buildToolStep(record: ToolOperationRecord, index: ToolOperationIndex): 
   };
 }
 
+function isSearchToolType(toolType: string): boolean {
+  return toolType === "web_search" || toolType === "reverse_image_search";
+}
+
 function pushToolsAtOffset(
   steps: CotTimelineStep[],
   recordsAtOffset: ToolOperationRecord[],
   index: ToolOperationIndex,
   offsetKey: string,
 ) {
-  const searchRecords = recordsAtOffset.filter((r) => resolveRecordToolType(r) === "web_search");
+  const searchRecords = recordsAtOffset.filter((r) => isSearchToolType(resolveRecordToolType(r)));
   const readRecords = recordsAtOffset.filter((r) => resolveRecordToolType(r) === "read_url");
   const otherRecords = recordsAtOffset.filter((r) => !MERGEABLE_TOOLS.has(resolveRecordToolType(r)));
 
@@ -929,11 +939,33 @@ function normalizeHits(rawHits: unknown): NormalizedSearchHit[] {
     const title = readNonEmptyString(obj.title) ?? (url || "未命名结果");
     const snippet = readNonEmptyString(obj.snippet);
     if (!url && !title && !snippet) continue;
+    const raw = obj as unknown as Record<string, unknown>;
+    const pickImageUrl = (...values: unknown[]): string | undefined => {
+      for (const value of values) {
+        const candidate = readNonEmptyString(value);
+        if (candidate && isSafeExternalUrl(candidate)) return candidate;
+      }
+      return undefined;
+    };
+    const imageUrl = pickImageUrl(raw.imageUrl, raw.image_url);
+    const thumbnailUrl = pickImageUrl(raw.thumbnailUrl, raw.thumbnail_url, raw.thumbnail);
+    const originImageUrl = pickImageUrl(raw.originImageUrl, raw.origin_image_url);
+    const imageAlt = readNonEmptyString(raw.imageAlt) ?? readNonEmptyString(raw.image_alt) ?? undefined;
+    const rawRerank = raw.rerankScore;
+    const rerankScore =
+      typeof rawRerank === "number" && Number.isFinite(rawRerank) && rawRerank >= 0
+        ? rawRerank
+        : undefined;
     hits.push({
       title,
       url,
       host: url ? formatDisplayHost(url) : "",
       snippet,
+      ...(imageUrl ? { imageUrl } : {}),
+      ...(thumbnailUrl ? { thumbnailUrl } : {}),
+      ...(originImageUrl ? { originImageUrl } : {}),
+      ...(imageAlt ? { imageAlt } : {}),
+      ...(rerankScore !== undefined ? { rerankScore } : {}),
     });
   }
   return hits;
@@ -967,16 +999,19 @@ export function extractToolDetailView(record: ToolOperationRecord): ToolDetailVi
   const rawResultText = readNonEmptyString(event.resultText) ?? readNonEmptyString(details?.resultText);
   const resultText = formatPrettyPayload(rawResultText) ?? formatPrettyPayload(event.resultJson);
 
-  if (toolType === "web_search") {
+  if (isSearchToolType(toolType)) {
     const hits = normalizeHits(
       Array.isArray(event.hits) && event.hits.length > 0 ? event.hits : resultJsonObj?.hits,
     );
+    const isImageSearch =
+      toolType === "reverse_image_search" || details?.scope === "image";
     return {
       toolKind: "web_search",
       errorText,
       argumentsText,
       resultText,
       webSearchHits: hits,
+      isImageSearch,
       readUrl: null,
       python: null,
       recovery: record.recovery,
