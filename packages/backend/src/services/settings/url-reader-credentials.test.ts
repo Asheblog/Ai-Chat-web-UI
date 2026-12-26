@@ -192,4 +192,34 @@ describe('URL reader encrypted credentials', () => {
     expect(settings.get('url_reader_youtube_secret_id')).toBe('')
     expect(secrets.size).toBe(0)
   })
+
+  test('retries saveUrlReaderCredential on transient SQLite lock errors', async () => {
+    const { settings, prisma, vault } = createFixture()
+    const originalTx = prisma.$transaction.getMockImplementation()
+    let attempts = 0
+    prisma.$transaction.mockImplementation(async (callback: any) => {
+      attempts += 1
+      if (attempts === 1) {
+        const err: any = new Error('Unable to start a transaction in the given time.')
+        err.code = 'P2028'
+        throw err
+      }
+      if (attempts === 2) {
+        throw new Error('SQLITE_BUSY: database is locked')
+      }
+      return originalTx(callback)
+    })
+
+    await saveUrlReaderCredential(prisma, vault, 'jina', 'retry-key')
+    expect(attempts).toBe(3)
+    expect(settings.get('url_reader_jina_secret_id')).toMatch(/^\d+$/)
+  })
+
+  test('does not retry saveUrlReaderCredential on non-lock errors', async () => {
+    const { prisma, vault } = createFixture()
+    prisma.$transaction.mockRejectedValueOnce(new Error('unexpected failure'))
+
+    await expect(saveUrlReaderCredential(prisma, vault, 'youtube', 'key')).rejects.toThrow('unexpected failure')
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1)
+  })
 })

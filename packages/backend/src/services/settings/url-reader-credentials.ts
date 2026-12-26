@@ -71,6 +71,20 @@ const resolveEnvFallback = (spec: UrlReaderCredentialSpec, env: NodeJS.ProcessEn
 }
 
 /** 密钥与引用在同一事务中写入；不向通用 SystemSetting 保存明文。 */
+export const URL_READER_TX_OPTIONS = { maxWait: 10_000, timeout: 15_000 } as const
+const MAX_SQLITE_TX_ATTEMPTS = 6
+const SQLITE_TX_RETRY_BASE_DELAY_MS = 20
+
+const isTransientSqliteLockError = (error: unknown): boolean => {
+  if (!error || typeof error !== 'object') return false
+  const code = (error as { code?: unknown }).code
+  if (code === 'P2028' || code === 'P2034') return true
+  const message = (error as { message?: unknown }).message
+  return typeof message === 'string' && /database is locked|SQLITE_BUSY|SQLITE_LOCKED|Unable to start a transaction/i.test(message)
+}
+
+const waitMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
 export async function saveUrlReaderCredential(
   prisma: PrismaClient,
   vault: Vault,
@@ -80,47 +94,57 @@ export async function saveUrlReaderCredential(
   const spec = URL_READER_CREDENTIAL_SPECS[provider]
   const key = (value || '').trim()
   const encryptedValue = key ? vault.encrypt(key) : undefined
-  await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-    const setting = await tx.systemSetting.findUnique({ where: { key: spec.secretSettingKey } })
-    let id: number | undefined
-    const candidate = Number(setting?.value)
-    if (Number.isSafeInteger(candidate) && candidate > 0) {
-      const existing = await tx.secretVault.findUnique({ where: { id: candidate } })
-      try {
-        assertUrlReaderSecret(existing, provider, spec.label)
-        id = candidate
-      } catch {
-        // 管理员可以修复损坏引用；不触碰不属于读页能力的凭据。
-      }
-    }
-    if (encryptedValue) {
-      if (id) {
-        await tx.secretVault.update({ where: { id }, data: { encryptedValue } })
-      } else {
-        const record = await tx.secretVault.create({
-          data: {
-            scope: 'system',
-            scopeId: 'system',
-            kind: 'api_key',
-            label: spec.label,
-            refType: 'url_reader',
-            refId: provider,
-            encryptedValue,
-          },
+  for (let attempt = 1; attempt <= MAX_SQLITE_TX_ATTEMPTS; attempt += 1) {
+    try {
+      await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        const setting = await tx.systemSetting.findUnique({ where: { key: spec.secretSettingKey } })
+        let id: number | undefined
+        const candidate = Number(setting?.value)
+        if (Number.isSafeInteger(candidate) && candidate > 0) {
+          const existing = await tx.secretVault.findUnique({ where: { id: candidate } })
+          try {
+            assertUrlReaderSecret(existing, provider, spec.label)
+            id = candidate
+          } catch {
+            // 管理员可以修复损坏引用；不触碰不属于读页能力的凭据。
+          }
+        }
+        if (encryptedValue) {
+          if (id) {
+            await tx.secretVault.update({ where: { id }, data: { encryptedValue } })
+          } else {
+            const record = await tx.secretVault.create({
+              data: {
+                scope: 'system',
+                scopeId: 'system',
+                kind: 'api_key',
+                label: spec.label,
+                refType: 'url_reader',
+                refId: provider,
+                encryptedValue,
+              },
+            })
+            id = record.id
+          }
+        } else if (id) {
+          await tx.secretVault.delete({ where: { id } })
+          id = undefined
+        }
+        const reference = id ? String(id) : ''
+        await tx.systemSetting.upsert({
+          where: { key: spec.secretSettingKey },
+          create: { key: spec.secretSettingKey, value: reference },
+          update: { value: reference },
         })
-        id = record.id
+      }, URL_READER_TX_OPTIONS)
+      return
+    } catch (error) {
+      if (!isTransientSqliteLockError(error) || attempt >= MAX_SQLITE_TX_ATTEMPTS) {
+        throw error
       }
-    } else if (id) {
-      await tx.secretVault.delete({ where: { id } })
-      id = undefined
+      await waitMs(SQLITE_TX_RETRY_BASE_DELAY_MS * attempt)
     }
-    const reference = id ? String(id) : ''
-    await tx.systemSetting.upsert({
-      where: { key: spec.secretSettingKey },
-      create: { key: spec.secretSettingKey, value: reference },
-      update: { value: reference },
-    })
-  })
+  }
 }
 
 export async function hasUrlReaderCredential(

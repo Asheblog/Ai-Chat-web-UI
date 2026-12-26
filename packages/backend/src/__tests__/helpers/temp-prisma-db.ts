@@ -40,7 +40,11 @@ export function createTempPrismaDatabase(): TempPrismaDatabase {
     throw new Error(`prisma db push 失败: ${stderr ? stderr.toString() : String(error)}`)
   }
 
-  const prisma = new PrismaClient({ datasources: { db: { url: dbUrl } } })
+  const clientUrl = `${dbUrl}?connection_limit=1`
+  const prisma = new PrismaClient({
+    datasources: { db: { url: clientUrl } },
+    transactionOptions: { maxWait: 15_000, timeout: 30_000 },
+  })
   return {
     prisma,
     cleanup: async () => {
