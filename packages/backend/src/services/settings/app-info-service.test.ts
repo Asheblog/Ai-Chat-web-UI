@@ -28,7 +28,7 @@ describe('AppInfoService', () => {
     expect(info.limits.system_prompt_max_length).toBe(MAX_SYSTEM_PROMPT_LENGTH)
   })
 
-  it('returns restricted mode and the v2.6.0 release baseline when APP_VERSION is unset', async () => {
+  it('returns restricted mode and the v2.6.1 release baseline when APP_VERSION is unset', async () => {
     delete process.env.APP_VERSION
     const prisma = {
       systemSetting: {
@@ -39,7 +39,7 @@ describe('AppInfoService', () => {
     const info = await service.getAppInfo()
     expect(info.mode).toBe('restricted')
     expect(info.features.registration).toBe(false)
-    expect(info.version).toBe('v2.6.0 · 2026-12-25 23:41 · 963b07e')
+    expect(info.version).toBe('v2.6.1 · 2026-12-26 11:15 · 5681e0f')
   })
 
   it('uses trimmed process.env.APP_VERSION when explicit version is omitted', async () => {

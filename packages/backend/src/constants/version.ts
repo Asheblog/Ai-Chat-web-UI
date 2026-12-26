@@ -1,9 +1,9 @@
-export const APP_SEMVER = '2.6.0'
+export const APP_SEMVER = '2.6.1'
 
 // 未注入构建元数据时，使用引入该版本的提交。
-export const APP_HEAD_COMMIT = '963b07e'
+export const APP_HEAD_COMMIT = '5681e0f'
 
-export const APP_HEAD_COMMIT_AT = '2026-12-25 23:41'
+export const APP_HEAD_COMMIT_AT = '2026-12-26 11:15'
 
 export const DEFAULT_APP_VERSION = `v${APP_SEMVER} · ${APP_HEAD_COMMIT_AT} · ${APP_HEAD_COMMIT}`
 

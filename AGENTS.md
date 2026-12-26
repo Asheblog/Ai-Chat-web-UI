@@ -33,3 +33,4 @@ single-context：全仓共用根目录 `GLOSSARY.md`，架构决定放 `docs/adr
 - 桌面端与移动端合并为单一 GitHub Release 页面发布，不再使用 `desktop-v*` / `mobile-v*` 分离 Tag。
 - 统一在 `main` 推送 `vX.Y.Z` Tag，自动触发 `.github/workflows/release.yml` 与 `.github/workflows/docker-images.yml`，产出一个包含 Windows（`.exe`）/ Android（`.apk`）两端安装包及各自 `.sha256` 校验文件的 Release 页面（暂不自动构建 macOS 与 iOS），并同步推送对应 `:vX.Y.Z` Docker 镜像标签。`main` 更新 `:latest`；Tag 构建不覆盖 `:latest`。
 - 发布前必须在 `CHANGELOG.md` 维护对应的 `## vX.Y.Z` 章节且保持全仓版本号一致；章节缺失或版本号不一致将被 `scripts/validate-release-versions.mjs` 与 `scripts/extract-release-notes.mjs` 拦截。详见 [ADR-0055](docs/adr/0055-unified-release-and-version-sync.md)。
+- **自动打包发版原则**：凡是涉及客户端修复、需要打包分发的功能改动或明确交付的版本更新，在完成评审与合并推送到 `main` 后，**不要再向用户询问是否打标或发版**，直接同步全仓版本号、`packages/mobile/app.json`（递增 Android `versionCode` / iOS `buildNumber`）、`CHANGELOG.md` 及版本基线测试，合入 `main` 后立即打并推送对应的 `vX.Y.Z` Tag 自动触发 `.github/workflows/release.yml` 与 `.github/workflows/docker-images.yml` 构建，最后直接汇报 Tag、Commit SHA 与流水线状态。
